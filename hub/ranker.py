@@ -1072,9 +1072,17 @@ def profile(settings: dict) -> str:
         return text
     def line(g: dict) -> str:
         bits = [f"estado {g.get('estado') or 8}/10"]
+        if g.get("anio"):
+            bits.append(f"año {g['anio']}")
+        if g.get("acabado"):
+            bits.append(str(g["acabado"]))
+        if g.get("pastillas"):
+            bits.append(f"pastillas {g['pastillas']}")
         if g.get("venta") and g.get("precio_venta"):
             bits.append(f"la tengo publicada a la venta en ${g['precio_venta']:,}".replace(",", "."))
         bits.append({"si": "disponible para permuta", True: "disponible para permuta", "muy_buena": "la permuto solo por una oferta muy buena"}.get(g.get("permuta"), "NO la permuto"))
+        if g.get("valor_permuta"):
+            bits.append(f"en permuta la valoro en ${g['valor_permuta']:,}".replace(",", "."))
         return f"- {g['marca']} {g['modelo']} ({', '.join(bits)}){': ' + g['notas'] if g.get('notas') else ''}"
     names = {g["id"]: f"{g['marca']} {g['modelo']}" for g in gs}
     roles = settings.get("my_roles") or []

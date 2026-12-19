@@ -266,7 +266,11 @@ def get_settings() -> dict[str, Any]:
             out[key] = LEGACY_MODEL_MAP[val]
     if out.get("llm_provider") not in ("google", "google_hybrid"):
         out["llm_provider"] = "google_hybrid"
-    offer = [g["valor_ejemplar"] for g in out.get("my_guitars") or [] if g.get("permuta") in (True, "si") and g.get("valor_ejemplar")]
+    offer = [
+        int(g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual") or 0)
+        for g in out.get("my_guitars") or []
+        if g.get("permuta") in (True, "si") and (g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual"))
+    ]
     if offer:
         out["trade_max_clp"] = int(out.get("budget_max_clp") or 0) + sum(offer)
         out["trade_auto"] = True

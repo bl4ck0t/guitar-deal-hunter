@@ -1914,6 +1914,13 @@ function bind() {
       $("#f-q").focus();
       return;
     }
+    if ($("#setup-modal") && !$("#setup-modal").classList.contains("hidden")) {
+      if (e.key === "Escape") return closeSetupModal();
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+      if (e.key === "ArrowRight") setSetupPhotoIdx(state.setupPhotoIdx + 1);
+      if (e.key === "ArrowLeft") setSetupPhotoIdx(state.setupPhotoIdx - 1);
+      return;
+    }
     if ($("#modal").classList.contains("hidden")) return;
     if (e.key === "Escape") return closeModal();
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
@@ -2271,19 +2278,102 @@ function bindTrades() {
 
 // ------------------------------------------------------------------ mi setup
 const pesos = (n) => (n ? clp(n) : "—");
+state.setupModalId = null;
+state.setupModalEdit = false;
+state.setupPhotoIdx = 0;
+state.setupPickerOpen = false;
+state.setupPickerQuery = "";
+state.setupPickerRows = [];
+state.setupPickerLoading = false;
+
+function setupGallery(g) {
+  const items = [];
+  const ownNames = Array.isArray(g.fotos_propias) && g.fotos_propias.length
+    ? g.fotos_propias
+    : (g.foto_propia ? [String(g.foto_propia).split("?")[0]] : []);
+  const ownItems = ownNames.map((fn) => ({
+    kind: "own",
+    name: fn,
+    src: `/api/setup/${encodeURIComponent(g.id)}/foto/${encodeURIComponent(fn)}`,
+    tag: "Tu foto",
+    title: "Foto subida por ti",
+  }));
+  const refItems = [];
+  if (g.foto_auto?.url) {
+    refItems.push({
+      kind: "auto",
+      name: "auto",
+      url: g.foto_auto.url,
+      src: img(g.foto_auto.url),
+      tag: g.foto_auto.tuya ? "Tu aviso" : "Referencia",
+      title: g.foto_auto.de || "Foto de referencia",
+    });
+  } else if (g.foto) {
+    refItems.push({
+      kind: "auto",
+      name: "auto",
+      url: g.foto,
+      src: img(g.foto),
+      tag: "Referencia",
+      title: g.nombre || `${g.marca} ${g.modelo}`,
+    });
+  }
+  if (g.cover_mode === "auto" && refItems.length) {
+    items.push(...refItems, ...ownItems);
+  } else {
+    items.push(...ownItems, ...refItems);
+  }
+  return items;
+}
+
+function setupFramed(src, lazy = true) {
+  const attrs = `src="${esc(src)}" alt="" ${lazy ? 'loading="lazy"' : ""} decoding="async"`;
+  return `<div class="frame"><img class="frame-bg" aria-hidden="true" ${attrs} onerror="this.remove()"><img class="frame-img" ${attrs} onerror="this.parentNode.remove()"></div>`;
+}
+
+function setupSpecsList(g) {
+  const out = [];
+  const add = (label, val) => {
+    const clean = String(val ?? "").trim();
+    if (clean) out.push([label, clean]);
+  };
+  add("Año", g.anio);
+  add("Acabado", g.acabado);
+  add("Origen", g.origen);
+  if (g.cuerdas) add("Cuerdas", `${g.cuerdas} cuerdas`);
+  add("Puente", g.puente);
+  add("Pastillas", g.pastillas);
+  add("Estuche", g.estuche);
+  add("Serie", g.serial);
+  return out;
+}
+
+function setupGuitarRoles(gid) {
+  return (state.roles || []).filter((r) => (r.guitarras || []).includes(gid));
+}
+
 async function loadSetup(data) {
   const d = data || (await api("/api/setup"));
-  state.setup = d.guitars;
+  state.setup = d.guitars || [];
+  state.roles = d.roles || [];
   $("#setup-sum").innerHTML = `
     <div><small>Tu setup vale</small><b>${pesos(d.total)}</b>${d.sin_tasar ? `<span class="muted">${d.sin_tasar} sin tasar</span>` : ""}</div>
     <div><small>Disponible para permuta</small><b>${pesos(d.en_permuta)}</b></div>
     <div><small>Puedes comprar hasta</small><b>${pesos(d.alcance_permuta || d.presupuesto)}</b><span class="muted">${pesos(d.presupuesto)} en plata${d.en_permuta ? ` + ${pesos(d.en_permuta)} en guitarras` : ""}</span></div>`;
+  const cnt = $("#setup-count");
+  if (cnt) cnt.textContent = `${state.setup.length} ${state.setup.length === 1 ? "guitarra" : "guitarras"} · clic en cualquiera para ver o editar`;
   $("#setup-value-all").disabled = !d.sin_tasar || state.jobRunning;
-  $("#setup-photos-all").disabled = state.jobRunning || !d.guitars.some((g) => !g.foto_propia && !g.foto_auto?.url);
-  $("#setup-grid").innerHTML = d.guitars.map(setupCard).join("") || `<p class="muted">Agrega tus guitarras abajo.</p>`;
-  state.roles = d.roles;
-  $("#setup-roles").innerHTML = d.roles.map((r, i) => roleHTML(r, i, d.roles.length, d.guitars)).join("") || `<p class="muted">Todavía no tienes roles. Agrega el primero abajo.</p>`;
-  $("#roles-reco-all").disabled = state.jobRunning || !d.roles.some((r) => !r.recomendaciones || r.recomendaciones.desactualizada);
+  $("#setup-photos-all").disabled = state.jobRunning || !state.setup.some((g) => !setupGallery(g).length);
+  $("#setup-grid").innerHTML = state.setup.map(setupCard).join("") || `<div class="empty"><h3>Sin guitarras todavía</h3><p>Agrega tu primera guitarra abajo para empezar tu colección.</p></div>`;
+  $("#setup-roles").innerHTML = state.roles.map((r, i) => roleHTML(r, i, state.roles.length, state.setup)).join("") || `<p class="muted">Todavía no tienes roles. Agrega el primero abajo.</p>`;
+  $("#roles-reco-all").disabled = state.jobRunning || !state.roles.some((r) => !r.recomendaciones || r.recomendaciones.desactualizada);
+  if (state.setupModalId) {
+    if (state.setup.some((x) => x.id === state.setupModalId)) {
+      if (!state.setupModalEdit) renderSetupModal();
+    } else {
+      closeSetupModal();
+    }
+  }
 }
 
 const LEVEL_CLS = { Entrada: "l1", Intermedio: "l2", Alto: "l3", Tope: "l4" };
@@ -2308,7 +2398,10 @@ function roleHTML(r, i, n, gs) {
     </header>
     <div class="role-have">
       <h4>Lo que tienes</h4>
-      <div class="role-chips">${r.tienes.map((g) => `<span class="gchip">${g.foto ? `<img src="${img(g.foto)}" alt="">` : "🎸"}<b>${esc(g.nombre)}</b>${g.valor ? `<small>${clp(g.valor)}</small>` : ""}<button data-ract="unassign" data-gid="${esc(g.id)}" title="Quitar de este rol">✕</button></span>`).join("")
+      <div class="role-chips">${r.tienes.map((g) => {
+        const pic = g.foto_propia ? `/api/setup/${encodeURIComponent(g.id)}/foto/${encodeURIComponent(g.foto_propia)}` : (g.foto ? img(g.foto) : "");
+        return `<span class="gchip gchip-click" data-open-setup="${esc(g.id)}">${pic ? `<img src="${esc(pic)}" alt="">` : "🎸"}<b>${esc(g.nombre)}</b>${g.valor ? `<small>${clp(g.valor)}</small>` : ""}<button type="button" data-ract="unassign" data-gid="${esc(g.id)}" title="Quitar de este rol">✕</button></span>`;
+      }).join("")
         || `<span class="muted">Nada todavía: este rol está por cubrir.</span>`}
         ${free.length ? `<select data-ract="assign"><option value="">＋ Asignar una guitarra tuya…</option>${free.map((g) => `<option value="${esc(g.id)}">${esc(g.marca)} ${esc(g.modelo)}</option>`).join("")}</select>` : ""}
       </div>
@@ -2337,90 +2430,494 @@ async function saveRoles(list) {
 const roleList = () => state.roles.map(({ id, nombre, descripcion, guitarras }) => ({ id, nombre, descripcion, guitarras: [...(guitarras || [])] }));
 
 function setupCard(g) {
-  const v = g.venta_sugerida || {}, tp = v.tu_precio;
-  const sure = { alta: "certeza alta", media: "certeza media" }[g.certeza] || "certeza baja";
+  const gallery = setupGallery(g);
+  const cover = gallery[0];
+  const val = g.valor_efectivo || g.valor_ejemplar || g.valor_manual || 0;
+  const tp = g.venta_sugerida?.tu_precio;
+  const userSpecs = setupSpecsList(g).map(([, v]) => v);
+  const specsLine = (userSpecs.length ? userSpecs : (g.specs || [])).slice(0, 4).join(" · ");
+  const roles = setupGuitarRoles(g.id);
+  const title = `${g.marca} ${g.modelo}`;
+  const subTitle = g.nombre && g.nombre.toLowerCase() !== title.toLowerCase() ? g.nombre : "";
+  return `<article class="card scard" data-gid="${esc(g.id)}">
+    <div class="thumb">
+      <div class="thumb-img">
+        <div class="noimg">🎸</div>
+        ${cover ? setupFramed(cover.src) : ""}
+      </div>
+      <div class="badges">
+        ${g.venta ? `<span class="badge new">$ A la venta</span>` : ""}
+        ${g.permuta === "si" || g.permuta === true ? `<span class="badge fb">⇄ Permuta</span>` : g.permuta === "muy_buena" ? `<span class="badge">⇄ Oferta muy buena</span>` : ""}
+        ${gallery.length > 1 ? `<span class="badge photos">📷 ${gallery.length}</span>` : ""}
+      </div>
+      <div class="card-actions">
+        <button type="button" class="icon-btn" data-sact="edit" title="Editar ficha">✎</button>
+        <button type="button" class="icon-btn" data-sact="picker" title="Buscar o subir foto">📷</button>
+      </div>
+      <span class="photo-tag">${cover ? esc(cover.tag) : "Sin foto · clic para elegir"}</span>
+      <span class="scard-cond" title="Estado de conservación">${g.estado}/10</span>
+    </div>
+    <div class="card-body scard-body">
+      <div class="scard-title-row">
+        <div class="card-title">${esc(title)}</div>
+        ${subTitle ? `<span class="scard-sub">${esc(subTitle)}</span>` : ""}
+      </div>
+      <div class="price-row">
+        ${val
+          ? `<span class="price">${clp(val)}</span><span class="scard-val-tag">${g.valor_ejemplar ? "valor Hub" : "valor manual"}</span>`
+          : `<span class="pending">Sin tasar todavía</span>`}
+        ${g.venta && g.precio_venta ? `<span class="reach in">Pub. ${clp(g.precio_venta)}${tp ? ` (${tp.diff > 0 ? "+" : ""}${tp.diff}%)` : ""}</span>` : ""}
+      </div>
+      ${specsLine ? `<div class="scard-specs">${esc(specsLine)}</div>` : ""}
+      ${g.notas ? `<div class="scard-notes">${esc(g.notas)}</div>` : `<div class="scard-notes muted">Sin notas todavía. Haz clic para agregar detalles, upgrades o historia.</div>`}
+      <div class="card-foot scard-foot">
+        <span class="scard-roles">${roles.length ? roles.map((r) => `★ ${esc(r.nombre)}`).join(" · ") : "Abrir ficha completa →"}</span>
+        <button type="button" class="btn sm ghost" data-sact="value" ${state.jobRunning ? "disabled" : ""} title="Tasar con datos del mercado">${g.valor_ejemplar ? "↻ Tasar" : "✦ Tasar"}</button>
+      </div>
+    </div>
+  </article>`;
+}
+
+function openSetupModal(gid, { edit = false, picker = false } = {}) {
+  const g = state.setup.find((x) => x.id === gid);
+  if (!g) return;
+  state.setupModalId = gid;
+  state.setupModalEdit = !!edit;
+  state.setupPhotoIdx = 0;
+  state.setupPickerOpen = !!picker;
+  state.setupPickerQuery = `${g.marca} ${g.modelo}${g.acabado ? ` ${g.acabado}` : ""}`;
+  state.setupPickerRows = [];
+  state.setupPickerLoading = false;
+  renderSetupModal();
+  $("#setup-modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  if (picker) loadSetupPhotoCandidates(gid, state.setupPickerQuery);
+}
+
+function closeSetupModal() {
+  $("#setup-modal")?.classList.add("hidden");
+  if ($("#modal")?.classList.contains("hidden")) document.body.style.overflow = "";
+  state.setupModalId = null;
+  state.setupModalEdit = false;
+  state.setupPickerOpen = false;
+}
+
+function setSetupPhotoIdx(i) {
+  const g = state.setup.find((x) => x.id === state.setupModalId);
+  const gal = g ? setupGallery(g) : [];
+  if (!gal.length) return;
+  state.setupPhotoIdx = (i + gal.length) % gal.length;
+  renderSetupModal();
+}
+
+async function loadSetupPhotoCandidates(gid, q = "") {
+  state.setupPickerOpen = true;
+  state.setupPickerLoading = true;
+  if (q) state.setupPickerQuery = q;
+  renderSetupModal();
+  try {
+    const res = await api(`/api/setup/${encodeURIComponent(gid)}/photo-candidates?q=${encodeURIComponent(q || "")}`);
+    if (state.setupModalId !== gid) return;
+    state.setupPickerQuery = res.query || q;
+    state.setupPickerRows = res.candidates || [];
+  } catch (err) {
+    toast(err.message || "No pude buscar fotos", true);
+    state.setupPickerRows = [];
+  } finally {
+    if (state.setupModalId === gid) {
+      state.setupPickerLoading = false;
+      renderSetupModal();
+    }
+  }
+}
+
+function renderSetupModal() {
+  const g = state.setup.find((x) => x.id === state.setupModalId);
+  if (!g) return;
+  const gal = setupGallery(g);
+  if (state.setupPhotoIdx >= gal.length) state.setupPhotoIdx = 0;
+  const active = gal[state.setupPhotoIdx] || null;
+  const val = g.valor_efectivo || g.valor_ejemplar || g.valor_manual || 0;
+  const v = g.venta_sugerida || {};
+  const tp = v.tu_precio;
   const b = g.respaldo || {};
-  return `<article class="tcard scard" data-gid="${esc(g.id)}">
-    <div class="tcard-photo"><div class="noimg">🎸</div>${setupPhoto(g)}
-      <label class="btn sm photo-up" title="Subir tu propia foto">📷<input type="file" accept="image/*" data-up hidden></label></div>
-    <div class="tcard-body">
-      <div class="scard-flags">${g.permuta === "si" || g.permuta === true ? `<span class="reach mid">⇄ Para permuta</span>` : g.permuta === "muy_buena" ? `<span class="reach out">⇄ Solo oferta muy buena</span>` : ""}${g.venta ? `<span class="reach in">$ A la venta</span>` : ""}</div>
-      <h3>${esc(g.nombre || `${g.marca} ${g.modelo}`)}</h3>
-      ${g.specs?.length ? `<p class="tcard-specs muted">${esc(g.specs.join(" · "))}</p>` : ""}
-      ${g.valor_ejemplar ? `
-        <div class="tcard-value"><span class="price">${clp(g.valor_ejemplar)}</span><span class="muted">vale hoy (estado ${g.estado}/10, ${sure}${b.usd?.length ? `, afuera US$${[...new Set(b.usd)].join("–")}` : ""}${g.avisos_chile ? `, ${g.avisos_chile} publicadas en Chile` : ""})</span></div>
-        <div class="tnums snums">
-          <div><small>Publícala en</small><b>${clp(v.publicar)}</b></div>
-          <div><small>Venta rápida</small><b>${clp(v.rapida)}</b></div>
-          ${tp ? `<div><small>Tu precio</small><b class="${Math.abs(tp.diff) <= 12 ? "pos" : "neg"}">${clp(g.precio_venta)} · ${tp.diff > 0 ? "+" : ""}${tp.diff}%</b><span class="muted">${esc(tp.nota)}</span></div>` : ""}
+  const sureLabel = { alta: "Certeza alta", media: "Certeza media" }[g.certeza] || (g.valor_ejemplar ? "Certeza baja" : "Valor manual");
+  const userSpecs = setupSpecsList(g);
+  const hubSpecs = (g.specs || []).filter((s) => s && !userSpecs.some(([, uv]) => s.toLowerCase().includes(uv.toLowerCase())));
+  const permLabel = g.permuta === "si" || g.permuta === true ? "Disponible para permuta" : g.permuta === "muy_buena" ? "Solo oferta muy buena" : "No se permuta";
+
+  const pickerHTML = state.setupPickerOpen ? `
+    <div class="setup-picker">
+      <form id="setup-picker-form" class="setup-picker-bar">
+        <input id="setup-picker-q" type="search" value="${esc(state.setupPickerQuery)}" placeholder="Ej: Ibanez GRG220DX, Gibson Les Paul Studio 1994…">
+        <button class="btn sm primary" type="submit" ${state.setupPickerLoading ? "disabled" : ""}>Buscar</button>
+        <button class="btn sm ghost" type="button" data-smact="picker-close">Cerrar</button>
+      </form>
+      ${state.setupPickerLoading
+        ? `<p class="muted" style="margin:10px 0;font-size:12.5px"><span class="spinner"></span> Buscando fotos limpias en Reverb y tus avisos…</p>`
+        : state.setupPickerRows.length
+          ? `<div class="setup-picker-grid">${state.setupPickerRows.map((c, idx) => `
+              <button type="button" class="spick-item" data-spick="${idx}" title="${esc(c.title)}">
+                <img src="${esc(img(c.url))}" alt="" loading="lazy" onerror="this.closest('.spick-item').remove()">
+                <span class="spick-src">${esc(c.source)}</span>
+              </button>`).join("")}</div>`
+          : `<p class="muted" style="margin:8px 0 0;font-size:12.5px">Sin resultados para «${esc(state.setupPickerQuery)}». Prueba acortando el modelo (ej. solo «Ibanez GRG220»), sube tu foto o copia una imagen de Google y pégala con <b>Ctrl+V</b>.</p>`}
+    </div>` : "";
+
+  const viewBodyHTML = `
+    <div class="setup-val-box">
+      <div class="setup-val-head">
+        <div>
+          <span class="eyebrow" style="margin:0">VALORACIÓN DE MERCADO</span>
+          <div class="price-row" style="margin-top:4px">
+            <span class="price">${val ? clp(val) : "Sin tasar"}</span>
+            ${val ? `<span class="reach ${g.valor_ejemplar ? "in" : "mid"}">${esc(sureLabel)}</span>` : ""}
+            ${g.valor_permuta ? `<span class="reach mid">En permuta: ${clp(g.valor_permuta)}</span>` : ""}
+          </div>
         </div>
-        <p class="muted" style="font-size:12px;margin:0">Tasada ${timeAgo(g.tasada_at)}</p>`
-      : `<p class="muted">Sin tasar todavía.</p>`}
-      <div class="scard-edit">
-        <label>Estado <input type="number" min="1" max="10" data-f="estado" value="${g.estado}"></label>
-        <label>Permuta <select data-f="permuta">${[["si", "Sí"], ["muy_buena", "Solo por una oferta muy buena"], ["no", "No"]].map(([k, t]) => `<option value="${k}" ${(g.permuta === true ? "si" : g.permuta || "no") === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
-        <label class="chk"><input type="checkbox" data-f="venta" ${g.venta ? "checked" : ""}> A la venta</label>
-        <label ${g.venta ? "" : "hidden"}>Precio publicado <input type="number" step="10000" min="0" data-f="precio_venta" value="${g.precio_venta || ""}"></label>
-        <textarea data-f="notas" rows="2" placeholder="Notas: cambios, daños, estuche… (los agentes las leen)">${esc(g.notas || "")}</textarea>
+        <button type="button" class="btn sm primary" data-smact="value" ${state.jobRunning ? "disabled" : ""}>${g.valor_ejemplar ? "↻ Re-tasar" : "✦ Tasar ahora"}</button>
+      </div>
+      ${val ? `
+        <p class="muted" style="margin:6px 0 0;font-size:12.5px">
+          ${g.valor_ejemplar
+            ? `Estado ${g.estado}/10${b.usd?.length ? ` · afuera US$${[...new Set(b.usd)].join("–")}` : ""}${g.avisos_chile ? ` · ${g.avisos_chile} publicadas en Chile` : ""}${g.tasada_at ? ` · tasada ${timeAgo(g.tasada_at)}` : ""}`
+            : `Usando tu valor manual estimado (estado ${g.estado}/10).`}
+        </p>
+        <div class="tnums snums" style="margin-top:10px">
+          <div><small>Publícala en</small><b>${clp(v.publicar)}</b></div>
+          <div><small>Valor justo</small><b>${clp(v.justo)}</b></div>
+          <div><small>Venta rápida</small><b>${clp(v.rapida)}</b></div>
+          ${tp ? `<div><small>Tu precio publicado</small><b class="${Math.abs(tp.diff) <= 12 ? "pos" : "neg"}">${clp(g.precio_venta)} · ${tp.diff > 0 ? "+" : ""}${tp.diff}%</b><span class="muted">${esc(tp.nota)}</span></div>` : ""}
+        </div>`
+      : `<p class="muted" style="margin:8px 0 0;font-size:13px">${g.tasada_at ? "No se encontraron suficientes avisos comparables para calcular un precio automático. Puedes reintentar o ingresar tu valor estimado manual en «Editar ficha»." : "Pulsa «Tasar ahora» para investigar especificaciones y precio real en Chile/Reverb, o edita un valor manual."}</p>`}
+    </div>
+
+    ${(userSpecs.length || hubSpecs.length) ? `
+    <div class="block">
+      <h4>Ficha técnica</h4>
+      <div class="ident">
+        ${userSpecs.map(([k, v]) => `<span><b>${esc(k)}</b>${esc(v)}</span>`).join("")}
+        ${hubSpecs.map((s) => `<span>${esc(s)}</span>`).join("")}
+      </div>
+    </div>` : ""}
+
+    <div class="block">
+      <h4>Roles que cubre en tu setup</h4>
+      <div class="setup-role-toggles">
+        ${state.roles.length
+          ? state.roles.map((r) => {
+              const has = (r.guitarras || []).includes(g.id);
+              return `<button type="button" class="btn sm ${has ? "primary" : "ghost"}" data-smact="toggle-role" data-rid="${esc(r.id)}">${has ? "✓ " : "＋ "}${esc(r.nombre)}</button>`;
+            }).join("")
+          : `<span class="muted" style="font-size:13px">Aún no has creado roles abajo en Mi setup.</span>`}
+      </div>
+    </div>
+
+    <div class="block">
+      <h4>Mis notas y detalles</h4>
+      ${g.notas
+        ? `<div class="desc">${esc(g.notas)}</div>`
+        : `<p class="muted" style="margin:0;font-size:13px">Sin notas todavía. Pulsa «Editar ficha» para registrar año, upgrades, historia, detalles estéticos o condiciones de venta/permuta.</p>`}
+    </div>`;
+
+  const editBodyHTML = `
+    <form id="setup-edit-form" class="form setup-edit-form">
+      <div class="setup-form-grid">
+        <label>Marca *<input name="marca" required maxlength="60" value="${esc(g.marca)}"></label>
+        <label>Modelo *<input name="modelo" required maxlength="80" value="${esc(g.modelo)}"></label>
+        <label>Año<input name="anio" maxlength="12" placeholder="ej. 2015" value="${esc(g.anio || "")}"></label>
+        <label>Acabado / color<input name="acabado" maxlength="60" placeholder="ej. Black Onyx, Ebony" value="${esc(g.acabado || "")}"></label>
+        <label>Origen<input name="origen" maxlength="40" placeholder="ej. Japón, USA, China" value="${esc(g.origen || "")}"></label>
+        <label>Cuerdas<input name="cuerdas" type="number" min="4" max="12" placeholder="6, 7, 8…" value="${g.cuerdas || ""}"></label>
+        <label>Puente<input name="puente" maxlength="80" placeholder="ej. Edge Zero, Tune-o-matic" value="${esc(g.puente || "")}"></label>
+        <label>Pastillas / upgrades<input name="pastillas" maxlength="120" placeholder="ej. DiMarzio Air Norton / Tone Zone" value="${esc(g.pastillas || "")}"></label>
+        <label>Estuche / extras<input name="estuche" maxlength="80" placeholder="ej. Hardcase original J.Custom" value="${esc(g.estuche || "")}"></label>
+        <label>Nº de serie<input name="serial" maxlength="60" placeholder="ej. F15xxxxx" value="${esc(g.serial || "")}"></label>
+        <label>Estado (1–10)<input name="estado" type="number" min="1" max="10" value="${g.estado}"></label>
+        <label>Permuta
+          <select name="permuta">
+            ${[["no", "No la permuto"], ["si", "Sí, disponible para permuta"], ["muy_buena", "Solo por oferta muy buena"]].map(([k, t]) =>
+              `<option value="${k}" ${(g.permuta === true ? "si" : g.permuta || "no") === k ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
+        </label>
+        <label>Valor estimado manual (CLP, opc.)<input name="valor_manual" type="number" step="10000" min="0" placeholder="si no hay tasación" value="${g.valor_manual || ""}"></label>
+        <label>Valor en permuta (CLP, opc.)<input name="valor_permuta" type="number" step="10000" min="0" placeholder="ej. 1600000" value="${g.valor_permuta || ""}"></label>
+      </div>
+      <div class="setup-sale-row">
+        <label class="chk"><input type="checkbox" name="venta" id="se-venta" ${g.venta ? "checked" : ""}> Publicada a la venta</label>
+        <label id="se-precio-wrap" ${g.venta ? "" : "hidden"}>Precio publicado (CLP)<input name="precio_venta" type="number" step="10000" min="0" placeholder="ej. 1450000" value="${g.precio_venta || ""}"></label>
+      </div>
+      <label>Notas completas (los agentes de IA las leen para evaluar permutas y ofertas)
+        <textarea name="notas" rows="5" maxlength="1500" placeholder="Historia, upgrades, detalles, qué permutas aceptarías…">${esc(g.notas || "")}</textarea>
+      </label>
+      <div class="actions" style="justify-content:space-between;margin-top:4px">
+        <div class="actions">
+          <button class="btn primary" type="submit">Guardar cambios</button>
+          <button class="btn ghost" type="button" data-smact="cancel-edit">Cancelar</button>
+        </div>
+        <button class="btn ghost danger" type="button" data-smact="delete">🗑 Eliminar guitarra</button>
+      </div>
+    </form>`;
+
+  $("#setup-modal-card").innerHTML = `
+    <button class="icon-btn modal-close" data-sclose title="Cerrar (Esc)">✕</button>
+    <div class="gallery setup-gallery">
+      <div class="gallery-main">
+        ${active ? setupFramed(active.src, false) : `<div class="noimg" style="font-size:80px;opacity:.22">🎸</div>`}
+        ${gal.length > 1 ? `<button type="button" class="gal-nav prev" data-sgal="-1">‹</button><button type="button" class="gal-nav next" data-sgal="1">›</button>
+          <span class="gal-count">${state.setupPhotoIdx + 1} / ${gal.length}</span>` : ""}
+        ${active ? `<span class="photo-tag">${esc(active.tag)} · ${esc(active.title)}</span>` : ""}
+      </div>
+      ${gal.length > 1 ? `<div class="thumbs">${gal.map((p, i) => `<img src="${esc(p.src)}" data-sidx="${i}" class="${i === state.setupPhotoIdx ? "on" : ""}" loading="lazy">`).join("")}</div>` : ""}
+      <div class="setup-photo-tools">
+        <label class="btn sm primary" title="También puedes pegar cualquier imagen con Ctrl+V">📷 Subir fotos<input id="setup-modal-upload" type="file" accept="image/*" multiple hidden></label>
+        <button type="button" class="btn sm ${state.setupPickerOpen ? "primary" : ""}" data-smact="picker-toggle">🔍 Buscar foto web</button>
+        ${active && state.setupPhotoIdx > 0 ? `<button type="button" class="btn sm ghost" data-smact="make-cover">★ Usar de portada</button>` : ""}
+        ${active ? `<button type="button" class="btn sm ghost danger" data-smact="del-photo" title="Quitar esta foto">Quitar foto</button>` : ""}
+      </div>
+      ${pickerHTML}
+    </div>
+    <div class="detail">
+      <div>
+        <div class="meta-line" style="margin-bottom:8px">
+          <span class="badge" style="background:var(--surface-2)">Estado ${g.estado}/10</span>
+          ${g.anio ? `<span>${esc(g.anio)}</span>` : ""}
+          ${g.origen ? `<span>📍 ${esc(g.origen)}</span>` : ""}
+          <span>${esc(permLabel)}</span>
+          ${g.venta && g.precio_venta ? `<span class="reach in">$ Publicada en ${clp(g.precio_venta)}</span>` : ""}
+        </div>
+        <h1>${esc(g.marca)} ${esc(g.modelo)}</h1>
+        ${g.nombre && g.nombre.toLowerCase() !== `${g.marca} ${g.modelo}`.toLowerCase() ? `<p class="orig-title">Ficha detectada: ${esc(g.nombre)}</p>` : ""}
       </div>
       <div class="actions">
-        <button class="btn sm" data-sact="value" ${state.jobRunning ? "disabled" : ""}>${g.valor_ejemplar ? "↻ Volver a tasar" : "✦ Tasar"}</button>
-        <button class="btn sm ghost" data-sact="photo" ${state.jobRunning ? "disabled" : ""} title="El agente de fotos busca otra">📷 Otra foto</button>
-        <button class="btn sm ghost" data-sact="del">Quitar</button>
+        <button type="button" class="btn ${state.setupModalEdit ? "ghost" : "primary"}" data-smact="toggle-edit">${state.setupModalEdit ? "← Ver ficha" : "✎ Editar ficha"}</button>
+        <button type="button" class="btn" data-smact="picker-toggle">🔍 Elegir foto</button>
+        ${!state.setupModalEdit ? `<button type="button" class="btn ghost danger" data-smact="delete">Eliminar</button>` : ""}
       </div>
-    </div></article>`;
+      ${state.setupModalEdit ? editBodyHTML : viewBodyHTML}
+    </div>`;
 }
 
-// Tu foto manda; después la del modelo tasado; después una de referencia sacada de los avisos.
-function setupPhoto(g) {
-  const own = g.foto_propia && `/api/setup/${encodeURIComponent(g.id)}/foto?${g.foto_propia.split("?")[1] || ""}`;
-  const local = (u) => `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${u}" alt=""><img class="frame-img" src="${u}" alt=""></div>`;
-  if (own) return local(own);
-  const a = g.foto_auto;
-  if (a?.url) return framed(a.url) + `<span class="photo-tag" title="${esc(`${a.de}${a.por_que ? ` · ${a.por_que}` : ""}`)}">${a.tuya ? "Foto de tu aviso" : "Foto de referencia"}</span>`;
-  if (g.foto) return framed(g.foto);
-  return a ? `<span class="photo-tag">No encontré foto de este modelo: sube la tuya 📷</span>` : "";
+async function uploadSetupFiles(gid, files) {
+  const imgs = [...files].filter((f) => f.type.startsWith("image/")).slice(0, 6);
+  if (!imgs.length) return;
+  let lastData = null;
+  for (let i = 0; i < imgs.length; i++) {
+    try {
+      const b64 = await shrink(imgs[i]);
+      lastData = await api(`/api/setup/${encodeURIComponent(gid)}/foto`, { method: "POST", body: { image: b64, make_cover: i === 0 } });
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
+  if (lastData) {
+    state.setupPhotoIdx = 0;
+    await loadSetup(lastData);
+    renderSetupModal();
+    toast(imgs.length === 1 ? "Foto guardada ✓" : `${imgs.length} fotos guardadas ✓`);
+  }
 }
 
-let setupTimer = null;
 async function saveSetup(list) {
-  try { loadSetup(await api("/api/setup", { method: "PUT", body: { guitars: list } })); api("/api/settings").then((s) => { state.money = s; }); }
-  catch (e) { toast(e.message, true); loadSetup(); }
-}
-function setupEdit(gid, field, value) {
-  const list = state.setup.map((g) => (g.id === gid ? { ...g, [field]: value } : g));
-  state.setup = list;
-  clearTimeout(setupTimer);
-  setupTimer = setTimeout(() => saveSetup(list), field === "notas" || field === "precio_venta" || field === "estado" ? 700 : 0);
+  try {
+    const res = await api("/api/setup", { method: "PUT", body: { guitars: list } });
+    loadSetup(res);
+    api("/api/settings").then((s) => { state.money = s; });
+    return res;
+  } catch (e) {
+    toast(e.message, true);
+    loadSetup();
+    return null;
+  }
 }
 
 function bindSetup() {
   const grid = $("#setup-grid");
-  grid.addEventListener("change", (e) => {
-    const el = e.target.closest("[data-f]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
-    if (!el || !gid || el.matches("[data-up]")) return;
-    setupEdit(gid, el.dataset.f, el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value);
-  });
-  grid.addEventListener("change", async (e) => {
-    const inp = e.target.closest("input[data-up]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
-    if (!inp || !gid || !inp.files[0]) return;
-    try { loadSetup(await api(`/api/setup/${gid}/foto`, { method: "POST", body: { image: await shrink(inp.files[0]) } })); toast("Foto guardada"); }
-    catch (err) { toast(err.message, true); }
-  });
-  grid.addEventListener("input", (e) => {
-    const el = e.target.closest("textarea[data-f]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
-    if (el && gid) setupEdit(gid, "notas", el.value);
-  });
   grid.addEventListener("click", (e) => {
-    const b = e.target.closest("[data-sact]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
-    if (!b || !gid) return;
-    if (b.dataset.sact === "del") {
-      const g = state.setup.find((x) => x.id === gid);
-      if (confirm(`¿Quitar ${g.marca} ${g.modelo} de tu setup?`)) saveSetup(state.setup.filter((x) => x.id !== gid));
-    }
-    if (b.dataset.sact === "value") startJob("/api/setup/tasar", { ids: [gid] });
-    if (b.dataset.sact === "photo") startJob("/api/setup/fotos", { ids: [gid] });
+    const card = e.target.closest("[data-gid]");
+    if (!card) return;
+    const gid = card.dataset.gid;
+    const act = e.target.closest("[data-sact]")?.dataset.sact;
+    if (act === "edit") return openSetupModal(gid, { edit: true });
+    if (act === "picker") return openSetupModal(gid, { picker: true });
+    if (act === "value") return startJob("/api/setup/tasar", { ids: [gid] });
+    openSetupModal(gid);
   });
+
+  const sm = $("#setup-modal");
+  sm.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-sclose]")) return closeSetupModal();
+    const gNav = e.target.closest("[data-sgal]");
+    if (gNav) return setSetupPhotoIdx(state.setupPhotoIdx + Number(gNav.dataset.sgal));
+    const tIdx = e.target.closest("[data-sidx]");
+    if (tIdx) return setSetupPhotoIdx(Number(tIdx.dataset.sidx));
+
+    const pick = e.target.closest("[data-spick]");
+    if (pick && state.setupModalId) {
+      const cand = state.setupPickerRows[Number(pick.dataset.spick)];
+      if (!cand) return;
+      try {
+        const res = await api(`/api/setup/${encodeURIComponent(state.setupModalId)}/foto-cover`, {
+          method: "PUT",
+          body: { url: cand.url, source: cand.source, title: cand.title, mine: !!cand.mine },
+        });
+        state.setupPhotoIdx = 0;
+        state.setupPickerOpen = false;
+        await loadSetup(res);
+        renderSetupModal();
+        toast("Foto actualizada ✓");
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+
+    const btn = e.target.closest("[data-smact]");
+    const act = btn?.dataset.smact;
+    const gid = state.setupModalId;
+    if (!act || !gid) return;
+    const g = state.setup.find((x) => x.id === gid);
+    if (!g) return;
+
+    if (act === "toggle-edit") {
+      state.setupModalEdit = !state.setupModalEdit;
+      renderSetupModal();
+      return;
+    }
+    if (act === "cancel-edit") {
+      state.setupModalEdit = false;
+      renderSetupModal();
+      return;
+    }
+    if (act === "picker-toggle") {
+      if (state.setupPickerOpen) {
+        state.setupPickerOpen = false;
+        renderSetupModal();
+      } else {
+        loadSetupPhotoCandidates(gid, state.setupPickerQuery || `${g.marca} ${g.modelo}`);
+      }
+      return;
+    }
+    if (act === "picker-close") {
+      state.setupPickerOpen = false;
+      renderSetupModal();
+      return;
+    }
+    if (act === "value") {
+      startJob("/api/setup/tasar", { ids: [gid] });
+      return;
+    }
+    if (act === "make-cover") {
+      const gal = setupGallery(g);
+      const cur = gal[state.setupPhotoIdx];
+      if (!cur) return;
+      try {
+        const body = cur.kind === "own"
+          ? { own_name: cur.name }
+          : { url: cur.url, source: cur.tag, title: cur.title };
+        const res = await api(`/api/setup/${encodeURIComponent(gid)}/foto-cover`, { method: "PUT", body });
+        state.setupPhotoIdx = 0;
+        await loadSetup(res);
+        renderSetupModal();
+        toast("Portada actualizada ✓");
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === "del-photo") {
+      const gal = setupGallery(g);
+      const cur = gal[state.setupPhotoIdx];
+      if (!cur || !confirm("¿Quitar esta foto?")) return;
+      try {
+        const res = await api(`/api/setup/${encodeURIComponent(gid)}/foto/${encodeURIComponent(cur.name)}`, { method: "DELETE" });
+        state.setupPhotoIdx = 0;
+        await loadSetup(res);
+        renderSetupModal();
+        toast("Foto quitada.");
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === "toggle-role") {
+      const rid = btn.dataset.rid;
+      const list = roleList();
+      const role = list.find((x) => x.id === rid);
+      if (!role) return;
+      if (role.guitarras.includes(gid)) role.guitarras = role.guitarras.filter((x) => x !== gid);
+      else role.guitarras.push(gid);
+      await saveRoles(list);
+      renderSetupModal();
+      return;
+    }
+    if (act === "delete") {
+      if (!confirm(`¿Eliminar ${g.marca} ${g.modelo} de tu setup?`)) return;
+      try {
+        const res = await api(`/api/setup/${encodeURIComponent(gid)}`, { method: "DELETE" });
+        closeSetupModal();
+        await loadSetup(res);
+        api("/api/settings").then((s) => { state.money = s; });
+        toast("Guitarra eliminada del setup.");
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+
+  sm.addEventListener("change", (e) => {
+    if (e.target.id === "setup-modal-upload" && e.target.files?.length && state.setupModalId) {
+      uploadSetupFiles(state.setupModalId, e.target.files);
+      e.target.value = "";
+      return;
+    }
+    if (e.target.id === "se-venta") {
+      const wrap = $("#se-precio-wrap");
+      if (wrap) wrap.hidden = !e.target.checked;
+    }
+  });
+
+  sm.addEventListener("submit", async (e) => {
+    if (e.target.id === "setup-picker-form" && state.setupModalId) {
+      e.preventDefault();
+      loadSetupPhotoCandidates(state.setupModalId, ($("#setup-picker-q")?.value || "").trim());
+      return;
+    }
+    if (e.target.id === "setup-edit-form" && state.setupModalId) {
+      e.preventDefault();
+      const f = e.target;
+      const patch = {
+        marca: f.marca.value.trim(),
+        modelo: f.modelo.value.trim(),
+        anio: f.anio.value.trim(),
+        acabado: f.acabado.value.trim(),
+        origen: f.origen.value.trim(),
+        cuerdas: f.cuerdas.value ? Number(f.cuerdas.value) : null,
+        puente: f.puente.value.trim(),
+        pastillas: f.pastillas.value.trim(),
+        estuche: f.estuche.value.trim(),
+        serial: f.serial.value.trim(),
+        estado: Number(f.estado.value) || 8,
+        permuta: f.permuta.value,
+        valor_manual: Number(f.valor_manual.value) || 0,
+        valor_permuta: Number(f.valor_permuta.value) || 0,
+        venta: !!f.venta.checked,
+        precio_venta: f.venta.checked ? (Number(f.precio_venta.value) || 0) : 0,
+        notas: f.notas.value.trim(),
+      };
+      try {
+        const res = await api(`/api/setup/${encodeURIComponent(state.setupModalId)}`, { method: "PATCH", body: patch });
+        state.setupModalEdit = false;
+        await loadSetup(res);
+        api("/api/settings").then((s) => { state.money = s; });
+        renderSetupModal();
+        toast("Ficha guardada ✓");
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+
+  // Pegar fotos directamente con Ctrl+V cuando la ficha de una guitarra de Mi setup está abierta.
+  document.addEventListener("paste", (e) => {
+    if (!state.setupModalId || $("#setup-modal")?.classList.contains("hidden")) return;
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (files.length) {
+      e.preventDefault();
+      uploadSetupFiles(state.setupModalId, files);
+    }
+  });
+
   $("#setup-value-all").addEventListener("click", () => startJob("/api/setup/tasar", {}));
   $("#setup-photos-all").addEventListener("click", () => startJob("/api/setup/fotos", {}));
   const roles = $("#setup-roles");
@@ -2428,14 +2925,18 @@ function bindSetup() {
     const open = e.target.closest("[data-open]");
     if (open) return openListing(open.dataset.open);
     const b = e.target.closest("button[data-ract]"), rid = e.target.closest("[data-rid]")?.dataset.rid;
-    if (!b || !rid) return;
-    const list = roleList(), i = list.findIndex((r) => r.id === rid), act = b.dataset.ract;
-    if (act === "up" || act === "down") { const j = act === "up" ? i - 1 : i + 1; [list[i], list[j]] = [list[j], list[i]]; return saveRoles(list); }
-    if (act === "edit") { state.roleEdit = rid; return loadSetup(); }
-    if (act === "cancel") { state.roleEdit = null; return loadSetup(); }
-    if (act === "del" && confirm(`¿Borrar el rol «${list[i].nombre}»? Tus guitarras no se borran.`)) return saveRoles(list.filter((r) => r.id !== rid));
-    if (act === "unassign") { list[i].guitarras = list[i].guitarras.filter((g) => g !== b.dataset.gid); return saveRoles(list); }
-    if (act === "reco") return startJob("/api/setup/recomendar", { ids: [rid] });
+    if (b && rid) {
+      const list = roleList(), i = list.findIndex((r) => r.id === rid), act = b.dataset.ract;
+      if (act === "up" || act === "down") { const j = act === "up" ? i - 1 : i + 1; [list[i], list[j]] = [list[j], list[i]]; return saveRoles(list); }
+      if (act === "edit") { state.roleEdit = rid; return loadSetup(); }
+      if (act === "cancel") { state.roleEdit = null; return loadSetup(); }
+      if (act === "del" && confirm(`¿Borrar el rol «${list[i].nombre}»? Tus guitarras no se borran.`)) return saveRoles(list.filter((r) => r.id !== rid));
+      if (act === "unassign") { list[i].guitarras = list[i].guitarras.filter((g) => g !== b.dataset.gid); return saveRoles(list); }
+      if (act === "reco") return startJob("/api/setup/recomendar", { ids: [rid] });
+      return;
+    }
+    const gchip = e.target.closest("[data-open-setup]");
+    if (gchip) openSetupModal(gchip.dataset.openSetup);
   });
   roles.addEventListener("change", (e) => {
     const s = e.target.closest("select[data-ract=assign]"), rid = e.target.closest("[data-rid]")?.dataset.rid;
@@ -2457,10 +2958,22 @@ function bindSetup() {
     saveRoles([...roleList(), { nombre: f.nombre.value.trim(), descripcion: f.descripcion.value.trim(), guitarras: [] }]);
     f.reset();
   });
-  $("#setup-add").addEventListener("submit", (e) => {
+  $("#setup-add").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
-    saveSetup([...state.setup, { marca: f.marca.value.trim(), modelo: f.modelo.value.trim(), estado: Number(f.estado.value) || 8, permuta: false, venta: false, precio_venta: 0, notas: "" }]);
+    const prevIds = new Set(state.setup.map((x) => x.id));
+    const res = await saveSetup([...state.setup, {
+      marca: f.marca.value.trim(),
+      modelo: f.modelo.value.trim(),
+      anio: (f.anio?.value || "").trim(),
+      estado: Number(f.estado.value) || 8,
+      permuta: "no",
+      venta: false,
+      precio_venta: 0,
+      notas: "",
+    }]);
     f.reset();
+    const added = (res?.guitars || []).find((x) => !prevIds.has(x.id));
+    if (added) openSetupModal(added.id, { picker: true });
   });
 }

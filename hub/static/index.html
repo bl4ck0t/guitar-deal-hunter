@@ -402,18 +402,22 @@
       </div>
       <div class="setup-head">
         <div class="tnums" id="setup-sum"></div>
-        <button id="setup-photos-all" class="btn">Buscar fotos</button>
+        <button id="setup-photos-all" class="btn">📷 Buscar fotos</button>
         <button id="setup-value-all" class="btn primary">✦ Tasar las que faltan</button>
       </div>
-      <p class="muted" style="font-size:13px">Lo que marques «para permuta» suma a cuánto puedes comprar. Tu setup también lo leen los agentes: saben qué tienes, qué vendes y qué entregarías.</p>
-      <h2 class="roles-head">Mis guitarras</h2>
+      <p class="muted" style="font-size:13px">Haz clic en cualquier guitarra para abrir su ficha completa, editar todos sus datos o elegir fotos de Reverb / tus avisos. Lo que marques «para permuta» suma a cuánto puedes comprar.</p>
+      <div class="roles-head">
+        <h2>Mis guitarras</h2>
+        <span class="muted" id="setup-count"></span>
+      </div>
       <div id="setup-grid" class="setup-grid"></div>
       <form id="setup-add" class="panel setup-add">
         <b>＋ Agregar guitarra</b>
-        <input name="marca" placeholder="Marca (Ibanez)" required maxlength="60">
-        <input name="modelo" placeholder="Modelo (RG8420ZD J.Custom)" required maxlength="80">
+        <input name="marca" placeholder="Marca (ej. Ibanez)" required maxlength="60">
+        <input name="modelo" placeholder="Modelo (ej. GRG220DX)" required maxlength="80">
+        <input name="anio" placeholder="Año (opc.)" maxlength="12" style="width:105px">
         <label>Estado <input name="estado" type="number" min="1" max="10" value="8"></label>
-        <button class="btn primary" type="submit">Agregar</button>
+        <button class="btn primary" type="submit">Agregar y abrir ficha</button>
       </form>
       <div class="roles-head" style="margin-top:32px">
         <h2>Mis roles</h2>
@@ -694,6 +698,12 @@
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close></div>
     <div class="modal-card" id="modal-card"></div>
+  </div>
+
+  <!-- ======================= FICHA MI SETUP ======================= -->
+  <div id="setup-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-sclose></div>
+    <div class="modal-card setup-modal-card" id="setup-modal-card"></div>
   </div>
 
   <!-- ======================= LOGIN NUBE ======================= -->

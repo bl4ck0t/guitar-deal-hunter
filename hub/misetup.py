@@ -1,19 +1,64 @@
-"""«Mi setup»: tus guitarras, lo que valen, en cuánto venderlas y cuáles entregarías en permuta.
+"""«Mi setup»: tus guitarras, ficha técnica, galería de fotos, tasación y roles.
 
 Se guarda en los ajustes (my_guitars). Tasar usa los mismos agentes que las permutas
-(investigador + tasador, con lo ya investigado reutilizado); las cuentas de venta las hace el código.
+(investigador + tasador, con lo ya investigado reutilizado); la búsqueda visual de fotos
+combina tus avisos del Hub con la API pública oficial de Reverb (0 cuota IA).
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import re
 import secrets
+from pathlib import Path
+from typing import Any
 
-from . import db, jobs, trade
+import httpx
+
+from . import db, jobs, photos, trade
 
 PERMUTA = ("si", "muy_buena", "no")  # sí / solo por una oferta muy buena / no
-EDITABLE = ("marca", "modelo", "estado", "notas", "permuta", "venta", "precio_venta")
-VALUED = ("key", "valor_clp", "valor_ejemplar", "certeza", "respaldo", "avisos_chile", "foto", "nombre", "specs", "tasada_at")
+EDITABLE = (
+    "marca",
+    "modelo",
+    "anio",
+    "acabado",
+    "origen",
+    "cuerdas",
+    "puente",
+    "pastillas",
+    "estuche",
+    "serial",
+    "estado",
+    "notas",
+    "permuta",
+    "valor_manual",
+    "valor_permuta",
+    "venta",
+    "precio_venta",
+)
+VALUED = (
+    "key",
+    "valor_clp",
+    "valor_ejemplar",
+    "certeza",
+    "respaldo",
+    "avisos_chile",
+    "foto",
+    "nombre",
+    "specs",
+    "tasada_at",
+)
+_OWN_PHOTO_RE = re.compile(r"^[0-9a-f]{8}(?:_[0-9a-f]{6})?\.(?:jpg|png|webp)$")
+_PARTS_EXCLUDE = re.compile(
+    r"\b(?:neck only|body only|pickups? only|humbucker|case only|gig ?bag|bridge only|tremolo arm|pickguard|knob|strap|bass guitar|acoustic|manual|catalog|brochure|poster|t-shirt|shirt)\b",
+    re.I,
+)
+_QUERY_FILLER = re.compile(
+    r"\b(?:bar[ií]tona?s?|el[eé]ctricas?|guitarras?|negras?|blancas?|rojas?|azules?|usadas?|nuevas?)\b",
+    re.I,
+)
 
 
 def _seed(settings: dict) -> list[dict]:
@@ -24,8 +69,21 @@ def _seed(settings: dict) -> list[dict]:
     out = []
     for n in names:
         brand, _, model = n.partition(" ")
-        g = {"id": secrets.token_hex(4), "marca": brand, "modelo": model or brand, "estado": 8, "notas": "", "permuta": False, "venta": False, "precio_venta": 0}
-        ads = re.search(re.escape(model or brand) + r"[^$\n]{0,40}\$\s*([\d.]+)", text.split("MIS PROPIOS AVISOS", 1)[-1]) if "MIS PROPIOS AVISOS" in text else None
+        g = {
+            "id": secrets.token_hex(4),
+            "marca": brand,
+            "modelo": model or brand,
+            "estado": 8,
+            "notas": "",
+            "permuta": "no",
+            "venta": False,
+            "precio_venta": 0,
+        }
+        ads = (
+            re.search(re.escape(model or brand) + r"[^$\n]{0,40}\$\s*([\d.]+)", text.split("MIS PROPIOS AVISOS", 1)[-1])
+            if "MIS PROPIOS AVISOS" in text
+            else None
+        )
         if ads:
             g.update(venta=True, precio_venta=int(ads[1].replace(".", "")))
         out.append(g)
@@ -40,32 +98,71 @@ def guitars() -> list[dict]:
     return s["my_guitars"]
 
 
+def effective_value(g: dict) -> int:
+    """Valor vigente de la guitarra: tasación del Hub si existe; si no, valor manual ingresado por el usuario."""
+    return int(g.get("valor_ejemplar") or g.get("valor_manual") or 0)
+
+
+def trade_value(g: dict) -> int:
+    """Valor en permuta (manual si lo definiste, si no el valor vigente)."""
+    return int(g.get("valor_permuta") or effective_value(g) or 0)
+
+
 def sale(g: dict) -> dict:
     """En cuánto venderla, a partir de lo que vale este ejemplar."""
-    v = g.get("valor_ejemplar")
+    v = effective_value(g)
     if not v:
         return {}
     r = lambda x: int(round(x / 10000) * 10000)
-    out = {"publicar": r(v * 1.08), "rapida": r(v * 0.9), "justo": r(v)}
+    out: dict[str, Any] = {"publicar": r(v * 1.08), "rapida": r(v * 0.9), "justo": r(v)}
     p = g.get("precio_venta")
     if g.get("venta") and p:
         d = (p - v) / v
-        out["tu_precio"] = {"diff": round(d * 100), "nota": "bien puesto" if -0.05 <= d <= 0.12 else
-                            "caro: probablemente se demore o te pidan rebaja" if d > 0.12 else "barato: podrías pedir más"}
+        out["tu_precio"] = {
+            "diff": round(d * 100),
+            "nota": (
+                "bien puesto"
+                if -0.05 <= d <= 0.12
+                else "caro: probablemente se demore o te pidan rebaja"
+                if d > 0.12
+                else "barato: podrías pedir más"
+            ),
+        }
     return out
 
 
-def _photo_dir():
+def _photo_dir() -> Path:
     from .config import DATA_DIR
+
     return DATA_DIR / "setup"
 
 
-def save_photo(gid: str, data_url: str) -> dict:
-    """Tu propia foto de la guitarra: manda sobre cualquier otra."""
-    import base64
-    import binascii
+def _own_photo_names(g: dict) -> list[str]:
+    """Lista limpia de archivos locales propios de esta guitarra (compatibilidad con `foto_propia` simple)."""
+    names: list[str] = []
+    for raw in g.get("fotos_propias") or []:
+        clean = str(raw).split("?", 1)[0]
+        if _OWN_PHOTO_RE.fullmatch(clean) and clean not in names:
+            names.append(clean)
+    legacy = str(g.get("foto_propia") or "").split("?", 1)[0]
+    if legacy and _OWN_PHOTO_RE.fullmatch(legacy) and legacy not in names:
+        names.insert(0, legacy)
+    return names
+
+
+def _sync_own_fields(g: dict, names: list[str]) -> None:
+    g["fotos_propias"] = names[:10]
+    if names:
+        g["foto_propia"] = f"{names[0]}?v={secrets.token_hex(3)}"
+    else:
+        g.pop("foto_propia", None)
+
+
+def save_photo(gid: str, data_url: str, *, make_cover: bool = True) -> dict:
+    """Agrega una foto propia a la guitarra (soporta múltiples fotos por instrumento)."""
     from .photos import size
     from .trade import KINDS
+
     gs = guitars()
     g = next((x for x in gs if x["id"] == gid), None)
     if not g:
@@ -79,51 +176,272 @@ def save_photo(gid: str, data_url: str) -> dict:
         raise ValueError("Solo fotos JPEG, PNG o WebP de hasta 8 MB.")
     folder = _photo_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.glob(f"{gid}.*"):
-        old.unlink()
-    (folder / f"{gid}{kind[1]}").write_bytes(data)
-    g["foto_propia"] = f"{gid}{kind[1]}?v={secrets.token_hex(3)}"
+    fname = f"{gid}_{secrets.token_hex(3)}{kind[1]}"
+    (folder / fname).write_bytes(data)
+    names = _own_photo_names(g)
+    if make_cover or not names:
+        names.insert(0, fname)
+        g["cover_mode"] = "own"
+    else:
+        names.append(fname)
+    # Limita a 10 fotos propias borrando las sobrantes del disco.
+    for extra in names[10:]:
+        (folder / extra).unlink(missing_ok=True)
+    _sync_own_fields(g, names[:10])
     db.update_settings({"my_guitars": gs})
     return view()
 
 
-def photo_path(gid: str):
+def delete_photo(gid: str, name: str) -> dict:
+    """Elimina una foto propia o limpia la foto de referencia (`name='auto'`)."""
+    gs = guitars()
+    g = next((x for x in gs if x["id"] == gid), None)
+    if not g:
+        raise LookupError("Guitarra no encontrada.")
+    if name == "auto":
+        g.pop("foto_auto", None)
+        g.pop("foto", None)
+        if _own_photo_names(g):
+            g["cover_mode"] = "own"
+        else:
+            g.pop("cover_mode", None)
+    else:
+        clean = str(name or "").split("?", 1)[0]
+        if not _OWN_PHOTO_RE.fullmatch(clean) or not clean.startswith(gid):
+            raise ValueError("Nombre de foto inválido.")
+        names = [n for n in _own_photo_names(g) if n != clean]
+        (_photo_dir() / clean).unlink(missing_ok=True)
+        _sync_own_fields(g, names)
+        if not names and g.get("cover_mode") == "own":
+            g["cover_mode"] = "auto"
+    db.update_settings({"my_guitars": gs})
+    return view()
+
+
+def set_cover_photo(
+    gid: str,
+    *,
+    own_name: str | None = None,
+    url: str | None = None,
+    source: str = "",
+    title: str = "",
+    mine: bool = False,
+) -> dict:
+    """Fija como portada una de tus fotos subidas o una foto elegida de Reverb / del Hub."""
+    gs = guitars()
+    g = next((x for x in gs if x["id"] == gid), None)
+    if not g:
+        raise LookupError("Guitarra no encontrada.")
+    if own_name:
+        clean = str(own_name).split("?", 1)[0]
+        names = _own_photo_names(g)
+        if clean not in names:
+            raise LookupError("Foto propia no encontrada.")
+        names = [clean] + [n for n in names if n != clean]
+        _sync_own_fields(g, names)
+        g["cover_mode"] = "own"
+    elif url:
+        clean_url = str(url).strip()
+        if not photos.allowed(clean_url):
+            raise ValueError("Esa URL de imagen no pertenece a una tienda o fuente permitida.")
+        g["foto_auto"] = {
+            "url": clean_url,
+            "de": (title or source or "Referencia web")[:120],
+            "tuya": bool(mine),
+            "por_que": f"Elegida por ti ({source or 'referencia'})",
+            "at": db.now(),
+        }
+        g["cover_mode"] = "auto"
+    else:
+        raise ValueError("Debes indicar una foto propia o una URL de referencia.")
+    db.update_settings({"my_guitars": gs})
+    return view()
+
+
+def photo_path(gid: str, name: str | None = None) -> Path | None:
     folder = _photo_dir()
     if not re.fullmatch(r"[0-9a-f]{8}", gid) or not folder.is_dir():
         return None
-    return next(iter(folder.glob(f"{gid}.*")), None)
+    if name:
+        clean = str(name).split("?", 1)[0]
+        if not _OWN_PHOTO_RE.fullmatch(clean) or not clean.startswith(gid):
+            return None
+        p = folder / clean
+        return p if p.is_file() else None
+    g = next((x for x in guitars() if x["id"] == gid), None)
+    if g:
+        for fn in _own_photo_names(g):
+            p = folder / fn
+            if p.is_file():
+                return p
+    return next(iter(sorted(folder.glob(f"{gid}*.*"))), None)
 
 
-def _candidates(g: dict, log) -> list[dict]:
-    """Avisos que podrían ser ese modelo: primero los que ya tiene el Hub (tu propio aviso primero); si hay pocos, se busca en Facebook."""
+def _is_tiny_fb_thumb(url: str) -> bool:
+    return "fbcdn.net" in url and bool(re.search(r"p(?:200|240|261|320)x", url))
+
+
+def _reverb_photo_candidates(query: str, *, limit: int = 12) -> list[dict]:
+    """Busca fotos limpias de alta resolución en la API pública de Reverb (activas + vendidas, 0 cuota IA)."""
+    q = re.sub(r"\s+", " ", query or "").strip()
+    if len(q) < 2:
+        return []
+    headers = {"Accept": "application/hal+json", "Accept-Version": "3.0", "User-Agent": "GuitarHub/2.1"}
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def fetch(term: str, state: str | None = None) -> None:
+        if len(out) >= limit:
+            return
+        params: dict[str, Any] = {"query": term, "per_page": 16}
+        if state:
+            params["state"] = state
+        try:
+            r = httpx.get(
+                "https://api.reverb.com/api/listings/all",
+                params=params,
+                headers=headers,
+                timeout=httpx.Timeout(9.0, connect=4.0),
+                verify=photos._ssl_context(),
+            )
+            if r.status_code != 200:
+                return
+            data = r.json()
+        except (httpx.HTTPError, ValueError, OSError):
+            return
+        for it in data.get("listings") or []:
+            if not isinstance(it, dict):
+                continue
+            title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()[:140]
+            if not title or _PARTS_EXCLUDE.search(title):
+                continue
+            cats = " ".join(
+                str(c.get("full_name") or c.get("name") or "") for c in (it.get("categories") or []) if isinstance(c, dict)
+            ).lower()
+            if cats and not any(k in cats for k in ("electric guitar", "solid body", "semi-hollow", "hollow body")):
+                continue
+            for ph in (it.get("photos") or [])[:2]:
+                links = (ph.get("_links") or {}) if isinstance(ph, dict) else {}
+                u = (links.get("large_crop") or links.get("full") or {}).get("href")
+                if not u or not photos.allowed(u) or u in seen:
+                    continue
+                seen.add(u)
+                out.append({"url": u, "source": "Reverb", "title": title, "mine": False})
+                break
+            if len(out) >= limit:
+                return
+
+    fetch(q)
+    if len(out) < 5:
+        fetch(q, state="sold")
+    # Si el nombre tenía palabras descriptivas en español (ej. «RGIB6 barítona») o variante rara, prueba término limpio.
+    relaxed = re.sub(r"\s+", " ", _QUERY_FILLER.sub("", q)).strip()
+    if len(out) < 5 and relaxed and relaxed.lower() != q.lower():
+        fetch(relaxed)
+        if len(out) < 5:
+            fetch(relaxed, state="sold")
+    # Si el código termina en letras extras (ej. GRG220DX / RG8420ZD-BX), prueba el código base (GRG220 / RG8420).
+    base_code = re.sub(r"\b([a-z]{2,5}\d{3,4})[a-z0-9-]{1,4}\b", r"\1", relaxed or q, flags=re.I)
+    if len(out) < 4 and base_code and base_code.lower() not in (q.lower(), relaxed.lower()):
+        fetch(base_code, state="sold")
+    return out[:limit]
+
+
+def _hub_photo_candidates(g: dict, query: str = "", *, limit: int = 8) -> list[dict]:
+    """Fotos de avisos ya guardados en el Hub que coincidan con esta guitarra (priorizando tu propio aviso)."""
     from . import scoring
     from .relevance import normalize
-    k = scoring.model_key({"brand": g["marca"], "model": g["modelo"], "verdict": "buena"}) or ""
-    words = [w for w in re.findall(r"[a-z0-9]+", normalize(g["modelo"])) if len(w) >= 3]
+
+    model_str = query.strip() if query.strip() else f"{g['marca']} {g['modelo']}"
+    clean_model = re.sub(r"\s+", " ", _QUERY_FILLER.sub("", g["modelo"])).strip() or g["modelo"]
+    k = scoring.model_key({"brand": g["marca"], "model": clean_model, "verdict": "buena"}) or ""
+    words = [w for w in re.findall(r"[a-z0-9]+", normalize(query or clean_model)) if len(w) >= 3]
     codes = [w for w in words if re.search(r"\d", w)]
     brand = normalize(g["marca"])
 
     def fits(title: str, key: str | None) -> bool:
         t = normalize(title)
-        if key and (key == k or _same_model(k, key)):
+        if not query and key and (key == k or _same_model(k, key)):
             return True
         flat = t.replace(" ", "").replace("-", "")
-        return bool(codes) and any(c in flat for c in codes) or (not codes and brand in t and all(w in t for w in words))
+        if codes:
+            return any(c in flat for c in codes) and (not brand or brand in t or bool(query))
+        return bool(words) and (not brand or brand in t) and all(w in t for w in words)
 
-    mine = g.get("precio_venta")
-    out = [{**l, "mine": bool(mine and l.get("price") == mine)} for l in db.list_listings(limit=5000)
-           if l.get("photos") and fits(l["title"], scoring.model_key(l.get("ai")))]
-    out.sort(key=lambda l: (not l["mine"], -(len(l.get("photos") or [])), -(l.get("ai_score") or 0)))
-    out = out[:4]
+    mine_price = g.get("precio_venta")
+    matched = [
+        {**l, "mine": bool(mine_price and l.get("price") == mine_price)}
+        for l in db.list_listings(limit=5000)
+        if l.get("photos") and fits(l["title"], scoring.model_key(l.get("ai")))
+    ]
+    matched.sort(key=lambda l: (not l["mine"], -(len(l.get("photos") or [])), -(l.get("ai_score") or 0)))
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for l in matched[:6]:
+        # Prefiere fotos de alta resolución sobre miniaturas 261x260 de Facebook.
+        plist = sorted(l.get("photos") or [], key=lambda u: _is_tiny_fb_thumb(u))
+        for u in plist[:2]:
+            if not photos.allowed(u) or u in seen:
+                continue
+            seen.add(u)
+            src_label = "Tu aviso" if l["mine"] else ("Mercado Libre" if l["source"] == "mercadolibre" else "Facebook")
+            out.append({"url": u, "source": src_label, "title": str(l.get("title") or "")[:120], "mine": bool(l["mine"])})
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def photo_candidates(gid: str, query: str = "") -> dict:
+    """Devuelve galería instantánea de fotos candidatas (tus avisos + Reverb global) con 0 cuota IA."""
+    g = next((x for x in guitars() if x["id"] == gid), None)
+    if not g:
+        raise LookupError("Guitarra no encontrada.")
+    default_q = f"{g['marca']} {g['modelo']}"
+    if g.get("acabado"):
+        default_q = f"{default_q} {g['acabado']}"
+    search_q = (query or "").strip() or default_q
+    hub_cands = _hub_photo_candidates(g, query=query.strip(), limit=6)
+    reverb_cands = _reverb_photo_candidates(search_q, limit=12)
+
+    merged: list[dict] = []
+    seen: set[str] = set()
+    # Primero tu propio aviso (si existe), luego Reverb (alta resolución), luego otros avisos locales.
+    for item in [*(x for x in hub_cands if x["mine"]), *reverb_cands, *(x for x in hub_cands if not x["mine"])]:
+        if item["url"] not in seen:
+            seen.add(item["url"])
+            merged.append(item)
+    if g.get("foto") and g["foto"] not in seen and photos.allowed(g["foto"]):
+        merged.append({"url": g["foto"], "source": "Tasación", "title": g.get("nombre") or default_q, "mine": False})
+    return {"query": search_q, "candidates": merged[:16]}
+
+
+def _candidates(g: dict, log) -> list[dict]:
+    """Avisos/candidatos para el agente de fotos: combina Hub local + Reverb mundial (+ Facebook como último recurso)."""
+    hub_list = _hub_photo_candidates(g, limit=6)
+    out: list[dict] = []
+    by_title: dict[str, dict] = {}
+    for c in hub_list:
+        row = by_title.setdefault(c["title"], {"title": c["title"], "photos": [], "mine": c["mine"]})
+        row["photos"].append(c["url"])
+    out.extend(by_title.values())
+
+    q = f"{g['marca']} {g['modelo']}"
+    log(f"Fotos: buscando «{q}» en Reverb…")
+    rv = _reverb_photo_candidates(q, limit=8)
+    for c in rv[:4]:
+        out.append({"title": c["title"], "photos": [c["url"]], "mine": False})
+
     if len(out) < 2:
-        log(f"Fotos: buscando «{g['marca']} {g['modelo']}» en Facebook…")
+        log(f"Fotos: buscando «{q}» en Facebook…")
         try:
             from .scrapers import SCRAPERS
-            found = SCRAPERS["facebook"].search(f"{g['marca']} {g['modelo']}", settings=db.get_settings())
-            out += [{**x, "mine": False} for x in found if x.get("photos") and fits(x.get("title") or "", None)][:4 - len(out)]
-        except Exception as exc:  # Facebook a veces pide iniciar sesión: se sigue con lo que haya
+
+            found = SCRAPERS["facebook"].search(q, settings=db.get_settings())
+            out += [{"title": x.get("title") or q, "photos": x.get("photos") or [], "mine": False} for x in found if x.get("photos")][:2]
+        except Exception as exc:
             log(f"Fotos: Facebook no respondió ({str(exc)[:80]}).")
-    return out
+    return out[:6]
 
 
 def has_auto_photo(guitar: dict) -> bool:
@@ -133,62 +451,170 @@ def has_auto_photo(guitar: dict) -> bool:
 
 
 def find_photos(ids: list[str] | None, log) -> dict:
-    """El agente de fotos: junta avisos candidatos y Sonnet elige la foto que de verdad es ese modelo."""
+    """Busca fotos para tus guitarras: usa Reverb + tus avisos y rota a una foto distinta si pides «Otra foto»."""
     from . import ranker
-    todo = [g for g in guitars() if not g.get("foto_propia") and (g["id"] in ids if ids else not has_auto_photo(g))]
+
+    if ids:
+        todo = [g for g in guitars() if g["id"] in ids]
+    else:
+        todo = [g for g in guitars() if not _own_photo_names(g) and not has_auto_photo(g)]
     done = 0
     for n, g in enumerate(todo, 1):
         jobs.check_cancel()
         jobs.progress(n - 1, len(todo))
+        current_url = (g.get("foto_auto") or {}).get("url")
         cands = _candidates(g, log)
-        got = ranker.pick_setup_photo(g, cands, db.get_settings()) if cands else None
+        # Si el usuario pidió «Otra foto» para una guitarra que ya tiene una, excluye la actual para rotar de verdad.
+        if ids and current_url:
+            filtered = []
+            for c in cands:
+                rest = [u for u in (c.get("photos") or []) if u != current_url]
+                if rest:
+                    filtered.append({**c, "photos": rest})
+            if filtered:
+                cands = filtered
+        got = None
+        if cands:
+            try:
+                got = ranker.pick_setup_photo(g, cands, db.get_settings())
+            except Exception as exc:
+                log(f"Fotos: selector IA no disponible ({str(exc)[:70]}), usando la mejor coincidencia directa.")
+            if not got:
+                first = cands[0]
+                if first.get("photos"):
+                    got = {
+                        "url": first["photos"][0],
+                        "de": first.get("title") or f"{g['marca']} {g['modelo']}",
+                        "tuya": bool(first.get("mine")),
+                        "por_que": "Coincidencia directa de Reverb / Hub",
+                    }
         cur = guitars()
         for x in cur:
             if x["id"] == g["id"]:
                 x["foto_auto"] = {**got, "at": db.now()} if got else {"url": None, "at": db.now()}
+                if got and ids:
+                    x["cover_mode"] = "auto"
         db.update_settings({"my_guitars": cur})
         done += bool(got)
-        log(f"{g['marca']} {g['modelo']}: " + (("foto de tu aviso" if got["tuya"] else f"foto de «{got['de'][:40]}»") if got else "no encontré una foto de ese modelo"))
+        log(
+            f"{g['marca']} {g['modelo']}: "
+            + (("foto de tu aviso" if got["tuya"] else f"foto de «{got['de'][:45]}»") if got else "no encontré una foto de ese modelo")
+        )
     return {"fotos": done, "de": len(todo)}
+
+
+def _normalize_guitar(it: dict, prev: dict) -> dict:
+    g: dict[str, Any] = {"id": prev["id"] if prev else secrets.token_hex(4)}
+    for k in EDITABLE:
+        g[k] = it.get(k, prev.get(k))
+    g["marca"] = str(g.get("marca") or "").strip()[:60]
+    g["modelo"] = str(g.get("modelo") or "").strip()[:80]
+    if not g["marca"] or not g["modelo"]:
+        raise ValueError("Cada guitarra necesita marca y modelo.")
+    g["anio"] = str(g.get("anio") or "").strip()[:12]
+    g["acabado"] = str(g.get("acabado") or "").strip()[:60]
+    g["origen"] = str(g.get("origen") or "").strip()[:40]
+    raw_c = g.get("cuerdas")
+    try:
+        c_int = int(raw_c) if raw_c not in (None, "", 0, "0") else None
+    except (ValueError, TypeError):
+        c_int = None
+    g["cuerdas"] = c_int if c_int and 4 <= c_int <= 12 else None
+    g["puente"] = str(g.get("puente") or "").strip()[:80]
+    g["pastillas"] = str(g.get("pastillas") or "").strip()[:120]
+    g["estuche"] = str(g.get("estuche") or "").strip()[:80]
+    g["serial"] = str(g.get("serial") or "").strip()[:60]
+    g["estado"] = max(1, min(10, int(g.get("estado") or 8)))
+    g["notas"] = str(g.get("notas") or "").strip()[:1500]
+    g["permuta"] = {True: "si", False: "no"}.get(g["permuta"], g["permuta"]) if g["permuta"] in (True, False, *PERMUTA) else "no"
+    g["valor_manual"] = max(0, int(g.get("valor_manual") or 0))
+    g["valor_permuta"] = max(0, int(g.get("valor_permuta") or 0))
+    g["venta"] = bool(g.get("venta"))
+    g["precio_venta"] = max(0, int(g.get("precio_venta") or 0))
+
+    own_names = _own_photo_names(prev)
+    if own_names:
+        g["fotos_propias"] = own_names
+        if prev.get("foto_propia"):
+            g["foto_propia"] = prev["foto_propia"]
+        else:
+            g["foto_propia"] = f"{own_names[0]}?v={secrets.token_hex(3)}"
+    if prev.get("cover_mode") in ("own", "auto"):
+        g["cover_mode"] = prev["cover_mode"]
+
+    same = prev and (prev.get("marca"), prev.get("modelo")) == (g["marca"], g["modelo"])
+    if same:
+        g.update({k: prev[k] for k in (*VALUED, "foto_auto") if k in prev})
+        if prev.get("estado") != g["estado"] and prev.get("valor_clp"):
+            from .scoring import fair_price
+
+            g["valor_ejemplar"] = fair_price(prev["valor_clp"], float(g["estado"]))
+    return g
+
+
+def _enrich_guitar(g: dict) -> dict:
+    own = _own_photo_names(g)
+    return {
+        **g,
+        "fotos_propias": own,
+        "valor_efectivo": effective_value(g),
+        "valor_permuta_efectivo": trade_value(g),
+        "venta_sugerida": sale(g),
+    }
 
 
 def view() -> dict:
     gs = guitars()
     s = db.get_settings()
-    total = sum(g.get("valor_ejemplar") or 0 for g in gs)
-    offer = sum(g.get("valor_ejemplar") or 0 for g in gs if g.get("permuta") in (True, "si"))
-    return {"guitars": [{**g, "venta_sugerida": sale(g)} for g in gs], "total": total, "en_permuta": offer, "roles": _roles_view(gs),
-            "presupuesto": s.get("budget_max_clp") or 0, "alcance_permuta": s.get("trade_max_clp") or 0, "sin_tasar": sum(not g.get("valor_ejemplar") for g in gs)}
+    total = sum(effective_value(g) for g in gs)
+    offer = sum(trade_value(g) for g in gs if g.get("permuta") in (True, "si"))
+    return {
+        "guitars": [_enrich_guitar(g) for g in gs],
+        "total": total,
+        "en_permuta": offer,
+        "roles": _roles_view(gs),
+        "presupuesto": s.get("budget_max_clp") or 0,
+        "alcance_permuta": s.get("trade_max_clp") or 0,
+        "sin_tasar": sum(not g.get("valor_ejemplar") for g in gs),
+    }
 
 
 def save(items: list[dict]) -> dict:
-    """Guarda lo que editaste. La tasación la conserva el programa; si cambias marca o modelo, se borra para volver a tasar."""
+    """Guarda la lista completa del setup. Conserva fotos y tasación si marca y modelo no cambiaron."""
     old = {g["id"]: g for g in guitars()}
-    out = []
-    for it in items[:40]:
-        prev = old.get(it.get("id") or "", {})
-        g = {"id": prev.get("id") or it.get("id") if prev else secrets.token_hex(4)}
-        for k in EDITABLE:
-            g[k] = it.get(k, prev.get(k))
-        g["marca"], g["modelo"] = str(g["marca"] or "").strip()[:60], str(g["modelo"] or "").strip()[:80]
-        if not g["marca"] or not g["modelo"]:
-            raise ValueError("Cada guitarra necesita marca y modelo.")
-        g["estado"] = max(1, min(10, int(g["estado"] or 8)))
-        g["notas"] = str(g["notas"] or "")[:500]
-        g["permuta"] = {True: "si", False: "no"}.get(g["permuta"], g["permuta"]) if g["permuta"] in (True, False, *PERMUTA) else "no"
-        g["venta"] = bool(g["venta"])
-        g["precio_venta"] = max(0, int(g["precio_venta"] or 0))
-        if prev.get("foto_propia"):
-            g["foto_propia"] = prev["foto_propia"]
-        same = prev and (prev["marca"], prev["modelo"]) == (g["marca"], g["modelo"])
-        if same:
-            g.update({k: prev[k] for k in (*VALUED, "foto_auto") if k in prev})
-            if prev.get("estado") != g["estado"] and prev.get("valor_clp"):
-                from .scoring import fair_price
-                g["valor_ejemplar"] = fair_price(prev["valor_clp"], float(g["estado"]))
-        out.append(g)
+    out = [_normalize_guitar(it, old.get(it.get("id") or "", {})) for it in items[:40]]
     db.update_settings({"my_guitars": out})
     jobs.recompute()  # el alcance con permuta cambia el indicador de presupuesto
+    return view()
+
+
+def update_guitar(gid: str, patch: dict) -> dict:
+    """Actualiza una sola guitarra del setup sin pisar el resto ni perder foco."""
+    gs = guitars()
+    idx = next((i for i, g in enumerate(gs) if g["id"] == gid), None)
+    if idx is None:
+        raise LookupError("Guitarra no encontrada.")
+    prev = gs[idx]
+    merged = {**prev, **patch, "id": gid}
+    gs[idx] = _normalize_guitar(merged, prev)
+    db.update_settings({"my_guitars": gs})
+    jobs.recompute()
+    return view()
+
+
+def delete_guitar(gid: str) -> dict:
+    """Elimina una guitarra, sus fotos locales y su asignación en roles."""
+    gs = guitars()
+    target = next((g for g in gs if g["id"] == gid), None)
+    if not target:
+        raise LookupError("Guitarra no encontrada.")
+    folder = _photo_dir()
+    for fn in _own_photo_names(target):
+        (folder / fn).unlink(missing_ok=True)
+    new_gs = [g for g in gs if g["id"] != gid]
+    new_roles = [{**r, "guitarras": [x for x in (r.get("guitarras") or []) if x != gid]} for r in roles()]
+    db.update_settings({"my_guitars": new_gs, "my_roles": new_roles})
+    jobs.recompute()
     return view()
 
 
@@ -199,20 +625,51 @@ def value(ids: list[str] | None, log) -> dict:
     for n, g in enumerate(todo, 1):
         jobs.check_cancel()
         jobs.progress(n - 1, len(todo))
-        c = trade.card({"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": g.get("notas") or ""}, settings, log)
+        extra_bits = [g.get("anio"), g.get("acabado"), g.get("pastillas"), g.get("puente"), g.get("notas")]
+        details = " · ".join(str(x).strip() for x in extra_bits if x and str(x).strip())
+        c = trade.card({"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": details}, settings, log)
         f = c.get("ficha") or {}
-        specs = [f.get("cuerdas") and f"{f['cuerdas']} cuerdas", f.get("escala") and f"escala {f['escala']}", f.get("mastil") and f"mástil {f['mastil']}",
-                 f.get("puente"), f.get("pastillas"), f.get("origen")]
-        got = {"key": c.get("key"), "valor_clp": c.get("valor_clp"), "valor_ejemplar": c.get("valor_ejemplar"), "certeza": c.get("certeza"),
-               "respaldo": c.get("respaldo"), "avisos_chile": c.get("avisos_chile"), "foto": c.get("foto"), "nombre": f.get("nombre"),
-               "specs": [x for x in specs if x], "tasada_at": db.now()}
+        specs = [
+            f.get("cuerdas") and f"{f['cuerdas']} cuerdas",
+            f.get("escala") and f"escala {f['escala']}",
+            f.get("mastil") and f"mástil {f['mastil']}",
+            f.get("puente"),
+            f.get("pastillas"),
+            f.get("origen"),
+        ]
+        got = {
+            "key": c.get("key"),
+            "valor_clp": c.get("valor_clp"),
+            "valor_ejemplar": c.get("valor_ejemplar"),
+            "certeza": c.get("certeza"),
+            "respaldo": c.get("respaldo"),
+            "avisos_chile": c.get("avisos_chile"),
+            "foto": c.get("foto"),
+            "nombre": f.get("nombre"),
+            "specs": [x for x in specs if x],
+            "tasada_at": db.now(),
+        }
         cur = guitars()  # lo editaste mientras tasaba: solo se actualiza esta guitarra
         for x in cur:
             if x["id"] == g["id"] and (x["marca"], x["modelo"]) == (g["marca"], g["modelo"]):
                 x.update(got)
+                # Si aún no tenía foto propia ni auto, aprovecha una foto limpia de Reverb con 0 cuota extra.
+                if not _own_photo_names(x) and not has_auto_photo(x) and not got.get("foto"):
+                    rv = _reverb_photo_candidates(f"{x['marca']} {x['modelo']}", limit=3)
+                    if rv:
+                        x["foto_auto"] = {
+                            "url": rv[0]["url"],
+                            "de": rv[0]["title"],
+                            "tuya": False,
+                            "por_que": "Foto de referencia (Reverb)",
+                            "at": db.now(),
+                        }
                 done += bool(got["valor_ejemplar"])
         db.update_settings({"my_guitars": cur})
-        log(f"{g['marca']} {g['modelo']}: " + (f"vale unos ${got['valor_ejemplar']:,}".replace(",", ".") if got["valor_ejemplar"] else c.get("error") or "sin precios suficientes"))
+        log(
+            f"{g['marca']} {g['modelo']}: "
+            + (f"vale unos ${got['valor_ejemplar']:,}".replace(",", ".") if got["valor_ejemplar"] else c.get("error") or "sin precios suficientes")
+        )
     jobs.recompute()
     return {"tasadas": done, "de": len(todo)}
 
@@ -229,13 +686,37 @@ usado_clp: precio típico usado en Chile hoy, en CLP (tu mejor estimación; el p
 buscar: palabras para buscarla en Marketplace (ej. "ibanez rg8527").
 nota: una frase sobre qué mirar al comprar para este rol (ej. confirmar la escala). Escribe en español de Chile, simple."""
 
-RECO_SCHEMA = {"type": "object", "properties": {
-    "niveles": {"type": "array", "items": {"type": "object", "properties": {
-        "nivel": {"type": "string", "enum": list(LEVELS)},
-        "modelos": {"type": "array", "items": {"type": "object", "properties": {
-            "marca": {"type": "string"}, "modelo": {"type": "string"}, "por_que": {"type": "string"}, "usado_clp": {"type": "integer"}, "buscar": {"type": "string"}},
-            "required": ["marca", "modelo", "por_que", "usado_clp", "buscar"]}}}, "required": ["nivel", "modelos"]}},
-    "nota": {"type": "string"}}, "required": ["niveles", "nota"]}
+RECO_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "niveles": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "nivel": {"type": "string", "enum": list(LEVELS)},
+                    "modelos": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "marca": {"type": "string"},
+                                "modelo": {"type": "string"},
+                                "por_que": {"type": "string"},
+                                "usado_clp": {"type": "integer"},
+                                "buscar": {"type": "string"},
+                            },
+                            "required": ["marca", "modelo", "por_que", "usado_clp", "buscar"],
+                        },
+                    },
+                },
+                "required": ["nivel", "modelos"],
+            },
+        },
+        "nota": {"type": "string"},
+    },
+    "required": ["niveles", "nota"],
+}
 
 
 def roles() -> list[dict]:
@@ -250,14 +731,20 @@ def save_roles(items: list[dict]) -> dict:
     out = []
     for it in items[:20]:
         prev = old.get(it.get("id") or "")
-        r = {"id": prev["id"] if prev else secrets.token_hex(4),
-             "nombre": str(it.get("nombre") or "").strip()[:80], "descripcion": str(it.get("descripcion") or "").strip()[:600],
-             "guitarras": [x for x in dict.fromkeys(it.get("guitarras") or []) if x in ids]}
+        r = {
+            "id": prev["id"] if prev else secrets.token_hex(4),
+            "nombre": str(it.get("nombre") or "").strip()[:80],
+            "descripcion": str(it.get("descripcion") or "").strip()[:600],
+            "guitarras": [x for x in dict.fromkeys(it.get("guitarras") or []) if x in ids],
+        }
         if not r["nombre"]:
             raise ValueError("Cada rol necesita un nombre.")
         if prev and prev.get("recomendaciones"):
-            r["recomendaciones"] = {**prev["recomendaciones"], "desactualizada": prev["recomendaciones"].get("desactualizada")
-                                    or (prev["nombre"], prev.get("descripcion")) != (r["nombre"], r["descripcion"])}
+            r["recomendaciones"] = {
+                **prev["recomendaciones"],
+                "desactualizada": prev["recomendaciones"].get("desactualizada")
+                or (prev["nombre"], prev.get("descripcion")) != (r["nombre"], r["descripcion"]),
+            }
         out.append(r)
     db.update_settings({"my_roles": out})
     return view()
@@ -279,6 +766,7 @@ def _same_model(a: str, b: str) -> bool:
 
 def _roles_view(gs: list[dict]) -> list[dict]:
     from . import scoring
+
     rs = roles()
     if not rs:
         return []
@@ -302,19 +790,39 @@ def _roles_view(gs: list[dict]) -> list[dict]:
                         values[k] = jobs.market_value(k).get("value")
                     val = values.get(k)
                     ads = sorted((l for lk, l in live if _same_model(k, lk)), key=lambda l: -(l.get("ai_score") or 0))[:3]
-                    models.append({**mo, "key": k, "valor": val and val.get("valor"), "certeza": val and val.get("certeza"),
-                                   "publicadas": [{"id": l["id"], "title": l["title"], "price": l["price"], "score": l.get("ai_score")} for l in ads]})
+                    models.append({
+                        **mo,
+                        "key": k,
+                        "valor": val and val.get("valor"),
+                        "certeza": val and val.get("certeza"),
+                        "publicadas": [
+                            {"id": l["id"], "title": l["title"], "price": l["price"], "score": l.get("ai_score")} for l in ads
+                        ],
+                    })
                 levels.append({**lv, "modelos": models})
             rec = {**rec, "niveles": levels}
-        out.append({**r, "tienes": [{"id": x, "nombre": names[x].get("nombre") or f"{names[x]['marca']} {names[x]['modelo']}",
-                                     "valor": names[x].get("valor_ejemplar"), "foto": names[x].get("foto")} for x in r.get("guitarras") or [] if x in names],
-                    "recomendaciones": rec})
+        tienes = []
+        for x in r.get("guitarras") or []:
+            if x not in names:
+                continue
+            gx = names[x]
+            own = _own_photo_names(gx)
+            foto_ref = (gx.get("foto_auto") or {}).get("url") or gx.get("foto")
+            tienes.append({
+                "id": x,
+                "nombre": gx.get("nombre") or f"{gx['marca']} {gx['modelo']}",
+                "valor": effective_value(gx) or None,
+                "foto": foto_ref,
+                "foto_propia": own[0] if own and gx.get("cover_mode") != "auto" else None,
+            })
+        out.append({**r, "tienes": tienes, "recomendaciones": rec})
     return out
 
 
 def recommend(ids: list[str] | None, log) -> dict:
-    """Recomendaciones por nivel para cada rol (Sonnet, sin búsqueda web: los precios reales los pone el programa con lo que ya sabe)."""
+    """Recomendaciones por nivel para cada rol (sin búsqueda web: los precios reales los pone el programa con lo que ya sabe)."""
     from . import ranker
+
     settings = db.get_settings()
     todo = [r for r in roles() if (r["id"] in ids if ids else not r.get("recomendaciones") or r["recomendaciones"].get("desactualizada"))]
     names = {g["id"]: f"{g['marca']} {g['modelo']}" for g in guitars()}
@@ -323,12 +831,29 @@ def recommend(ids: list[str] | None, log) -> dict:
         jobs.check_cancel()
         jobs.progress(n - 1, len(todo))
         log(f"Recomendando para «{r['nombre']}»…")
-        ask = {"perfil": ranker.profile(settings), "rol": {"nombre": r["nombre"], "descripcion": r.get("descripcion"),
-                                                            "ya_lo_cubre": [names[x] for x in r.get("guitarras") or [] if x in names]}}
-        res = ranker._call(json.dumps(ask, ensure_ascii=False), model=settings.get("claude_model") or "gemini-helium-high", system=RECO_SYSTEM, schema=RECO_SCHEMA,
-                           thinking=True, effort="medium", timeout=600, task="reco")
+        ask = {
+            "perfil": ranker.profile(settings),
+            "rol": {
+                "nombre": r["nombre"],
+                "descripcion": r.get("descripcion"),
+                "ya_lo_cubre": [names[x] for x in r.get("guitarras") or [] if x in names],
+            },
+        }
+        res = ranker._call(
+            json.dumps(ask, ensure_ascii=False),
+            model=settings.get("claude_model") or "gemini-helium-high",
+            system=RECO_SYSTEM,
+            schema=RECO_SCHEMA,
+            thinking=True,
+            effort="medium",
+            timeout=600,
+            task="reco",
+        )
         got = ranker._structured(res)
-        got["niveles"] = sorted((lv for lv in got.get("niveles") or [] if lv.get("nivel") in LEVELS), key=lambda lv: LEVELS.index(lv["nivel"]))
+        got["niveles"] = sorted(
+            (lv for lv in got.get("niveles") or [] if lv.get("nivel") in LEVELS),
+            key=lambda lv: LEVELS.index(lv["nivel"]),
+        )
         cur = roles()
         for x in cur:
             if x["id"] == r["id"]:
@@ -336,4 +861,3 @@ def recommend(ids: list[str] | None, log) -> dict:
                 done += 1
         db.update_settings({"my_roles": cur})
     return {"roles": done}
-

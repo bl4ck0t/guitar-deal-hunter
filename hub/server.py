@@ -744,12 +744,39 @@ class SetupValue(BaseModel):
 
 class PhotoBody(BaseModel):
     image: str = Field(max_length=12_000_000)
+    make_cover: bool = True
+
+
+class SetupCoverBody(BaseModel):
+    own_name: str | None = Field(None, max_length=60)
+    url: str | None = Field(None, max_length=2000)
+    source: str = Field("", max_length=80)
+    title: str = Field("", max_length=160)
+    mine: bool = False
+
+
+@app.patch("/api/setup/{gid}")
+def setup_patch_guitar(gid: str, body: dict[str, Any]) -> dict:
+    try:
+        return misetup.update_guitar(gid, body)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/setup/{gid}")
+def setup_delete_guitar(gid: str) -> dict:
+    try:
+        return misetup.delete_guitar(gid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
 
 
 @app.post("/api/setup/{gid}/foto")
 def setup_photo(gid: str, body: PhotoBody) -> dict:
     try:
-        return misetup.save_photo(gid, body.image)
+        return misetup.save_photo(gid, body.image, make_cover=body.make_cover)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except ValueError as exc:
@@ -764,11 +791,57 @@ def setup_photo_file(gid: str):
     return FileResponse(p)
 
 
+@app.get("/api/setup/{gid}/foto/{name}")
+def setup_photo_named(gid: str, name: str):
+    p = misetup.photo_path(gid, name)
+    if not p:
+        raise HTTPException(404, "Sin foto")
+    return FileResponse(p)
+
+
+@app.delete("/api/setup/{gid}/foto/{name}")
+def setup_photo_delete(gid: str, name: str) -> dict:
+    try:
+        return misetup.delete_photo(gid, name)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.put("/api/setup/{gid}/foto-cover")
+def setup_photo_cover(gid: str, body: SetupCoverBody) -> dict:
+    try:
+        return misetup.set_cover_photo(
+            gid,
+            own_name=body.own_name,
+            url=body.url,
+            source=body.source,
+            title=body.title,
+            mine=body.mine,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/setup/{gid}/photo-candidates")
+def setup_photo_candidates(gid: str, q: str = "") -> dict:
+    try:
+        return misetup.photo_candidates(gid, query=q)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
 @app.post("/api/setup/fotos")
 def setup_find_photos(body: SetupValue) -> dict:
-    n = len([g for g in misetup.guitars() if not g.get("foto_propia") and (g["id"] in body.ids if body.ids else not misetup.has_auto_photo(g))])
+    if body.ids:
+        n = len([g for g in misetup.guitars() if g["id"] in body.ids])
+    else:
+        n = len([g for g in misetup.guitars() if not misetup._own_photo_names(g) and not misetup.has_auto_photo(g)])
     if not n:
-        raise HTTPException(400, "Todas tus guitarras ya tienen foto.")
+        raise HTTPException(400, "Todas tus guitarras ya tienen foto. Abre cualquier guitarra para buscar o elegir otra.")
     return _start("setup", f"Buscando fotos de {n} guitarra{'s' if n > 1 else ''} de tu setup", lambda log: misetup.find_photos(body.ids, log))
 
 

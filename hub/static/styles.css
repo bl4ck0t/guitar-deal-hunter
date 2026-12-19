@@ -1628,7 +1628,8 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
 .study-grade.g-A { background: rgba(16,185,129,.18); color: #34d399; }
 .study-grade.g-B { background: rgba(99,102,241,.18); color: #a5b4fc; }
 .study-grade.g-C { background: rgba(255,255,255,.08); color: var(--text-2); }
-.study-report-modal { padding: 26px 28px; max-height: 88dvh; overflow-y: auto; }
+#modal-card:has(.study-report-modal) { grid-template-columns: minmax(0, 1fr); max-width: 1080px; }
+.study-report-modal { grid-column: 1 / -1; width: 100%; min-width: 0; padding: 28px 32px; max-height: 90dvh; overflow-y: auto; }
 .study-report-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding-right: 36px; }
 .study-report-head h2 { margin: 4px 0 0; font-size: 22px; }
 .study-kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }

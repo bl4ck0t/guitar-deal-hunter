@@ -397,7 +397,7 @@ def _percentile(sorted_vals: list[int], pct: float) -> int:
 
 
 def _listing_age_days(r: dict, now_dt: datetime) -> int | None:
-    for key in ("published_at", "first_seen", "updated_at"):
+    for key in ("posted_at", "published_at", "first_seen", "updated_at"):
         raw = r.get(key)
         if not raw or not isinstance(raw, str):
             continue
@@ -568,7 +568,7 @@ def _build_quantitative_diagnosis(merged_segs: dict[str, dict[str, Any]], saved:
         "source": "ai+telemetry" if ai_diag.get("executive_summary") else "telemetry",
         "market_regime": regime,
         "regime_reason": str(ai_diag.get("regime_reason") or quant_reason),
-        "executive_summary": str(ai_diag.get("executive_summary") or saved.get("summary") or f"Mercado chileno analizado sobre {total_n} avisos vigentes en {len(active)} segmentos activos. {quant_reason}"),
+        "executive_summary": str(ai_diag.get("executive_summary") or saved.get("summary") or f"Mercado chileno analizado sobre {total_n} avisos vigentes en {len(active)} segmentos activos (inventario >45 días: {weighted_stale}%, rebajas recientes: {weighted_drop}%, dispersión IQR media: {avg_iqr}%)."),
         "key_findings": [str(x) for x in (ai_diag.get("key_findings") or quant_findings)[:6] if str(x).strip()],
         "negotiation_playbook": [str(x) for x in (ai_diag.get("negotiation_playbook") or quant_playbook)[:5] if str(x).strip()],
         "kpis": {

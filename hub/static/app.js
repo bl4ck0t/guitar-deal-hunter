@@ -1836,7 +1836,10 @@ function renderStudyRows(segs) {
   }).join("");
 }
 
-function openMarketStudyModal() {
+async function openMarketStudyModal() {
+  if (!state.marketStudy) {
+    try { state.marketStudy = await api("/api/market-study"); } catch { return; }
+  }
   const data = state.marketStudy;
   if (!data) return;
   const diag = data.diagnosis || {};
@@ -1850,6 +1853,12 @@ function openMarketStudyModal() {
     .map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`).join(" · ");
   const findings = (diag.key_findings || []).map((x) => `<li>${esc(x)}</li>`).join("");
   const playbook = (diag.negotiation_playbook || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  const subParts = [
+    data.ai_at ? `Investigación IA actualizada ${ago(data.ai_at)}` : "Diagnóstico cuantitativo en vivo desde tu inventario en Chile (pulsa «Actualizar estudio IA» para añadir auditoría web de tiendas)",
+    data.dollar_clp ? `Dólar ref. ${clp(data.dollar_clp)}` : "",
+  ].filter(Boolean);
+  const execText = diag.executive_summary || data.summary || "";
+  const showRegimeReason = diag.regime_reason && !execText.includes(diag.regime_reason);
   const card = $("#modal-card");
   card.innerHTML = `<div class="modal-body single-col study-report-modal">
     <button class="modal-close" data-close aria-label="Cerrar">✕</button>
@@ -1857,7 +1866,7 @@ function openMarketStudyModal() {
       <div>
         <span class="eyebrow">✦ INFORME DE MERCADO · CHILE &amp; GLOBAL</span>
         <h2>Diagnóstico comercial de guitarras usadas</h2>
-        <p class="muted" style="margin:4px 0 0;font-size:13px">${data.ai_at ? `Investigación IA actualizada ${ago(data.ai_at)}` : "Diagnóstico cuantitativo en vivo desde tu inventario en Chile (pulsa «Actualizar estudio IA» para añadir auditoría web de tiendas)"} · ${data.dollar_clp ? `Dólar ref. ${clp(data.dollar_clp)}` : ""}</p>
+        <p class="muted" style="margin:4px 0 0;font-size:13px">${esc(subParts.join(" · "))}</p>
       </div>
       <span class="study-regime ${regCls}">${esc(regLabel)}</span>
     </div>
@@ -1870,8 +1879,8 @@ function openMarketStudyModal() {
     </div>
     <div class="study-report-box">
       <h4>Tesis ejecutiva</h4>
-      <p>${esc(diag.executive_summary || data.summary || "")}</p>
-      ${diag.regime_reason ? `<p class="muted" style="margin:6px 0 0;font-size:13px"><b>Balance oferta/demanda:</b> ${esc(diag.regime_reason)}</p>` : ""}
+      <p>${esc(execText)}</p>
+      ${showRegimeReason ? `<p class="muted" style="margin:6px 0 0;font-size:13px"><b>Balance oferta/demanda:</b> ${esc(diag.regime_reason)}</p>` : ""}
     </div>
     <div class="study-report-cols">
       ${findings ? `<div class="study-report-box"><h4>Hallazgos clave de mercado</h4><ul class="study-bullets">${findings}</ul></div>` : ""}

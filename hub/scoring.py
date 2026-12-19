@@ -270,6 +270,194 @@ def std_key(std_name: str | None) -> str | None:
     return " ".join(words) if words else None
 
 
+_BRAND_JUNK_RE = re.compile(
+    r"^(?:[?¿.\-]+|generica|generic|desconocida|sin marca|unknown|none|n/a|multiple|varias|otra|other)$|"
+    r"\b(?:replica|clon|copia|chibson|fake|imitacion)\b",
+    re.I,
+)
+_BRAND_ALIASES: dict[str, str] = {
+    "ltd": "ESP LTD",
+    "esp ltd": "ESP LTD",
+    "esp/ltd": "ESP LTD",
+    "esp - ltd": "ESP LTD",
+    "esp": "ESP",
+    "esp e-ii": "ESP",
+    "e-ii": "ESP",
+    "sterling": "Sterling by Music Man",
+    "sterling by music man": "Sterling by Music Man",
+    "sterling by ernie ball": "Sterling by Music Man",
+    "music man": "Music Man",
+    "ernie ball music man": "Music Man",
+    "ernie ball": "Music Man",
+    "ebmm": "Music Man",
+    "fgn": "FGN / FujiGen",
+    "fgn fujigen": "FGN / FujiGen",
+    "fujigen": "FGN / FujiGen",
+    "solar": "Solar",
+    "solar guitars": "Solar",
+    "carvin": "Carvin / Kiesel",
+    "kiesel": "Carvin / Kiesel",
+    "carvin kiesel": "Carvin / Kiesel",
+    "carvin/kiesel": "Carvin / Kiesel",
+    "jackson": "Jackson",
+    "grover jackson": "Jackson",
+    "jackson stars": "Jackson",
+    "bc rich": "B.C. Rich",
+    "b.c. rich": "B.C. Rich",
+    "prs": "PRS",
+    "paul reed smith": "PRS",
+    "g&l": "G&L",
+    "g & l": "G&L",
+    "d'angelico": "D'Angelico",
+    "dangelico": "D'Angelico",
+    "strandberg": "Strandberg",
+    ".strandberg*": "Strandberg",
+    "evh": "EVH",
+    "grassroots": "GrassRoots",
+    "grassroots by esp": "GrassRoots",
+    "scorpion": "Scorpion",
+    "scorpions": "Scorpion",
+    "tokai": "Tokai",
+    "tokay": "Tokai",
+    "shaftesbury": "Shaftesbury",
+    "schaftesbury": "Shaftesbury",
+    "harley benton": "Harley Benton",
+    "epic": "Epic",
+    "vos": "Vos",
+    "sgr": "SGR",
+    "sgr by schecter": "SGR",
+    "ibanez": "Ibanez",
+    "fender": "Fender",
+    "gibson": "Gibson",
+    "epiphone": "Epiphone",
+    "squier": "Squier",
+    "schecter": "Schecter",
+    "charvel": "Charvel",
+    "cort": "Cort",
+    "washburn": "Washburn",
+    "kramer": "Kramer",
+    "gretsch": "Gretsch",
+    "dean": "Dean",
+    "yamaha": "Yamaha",
+    "mayones": "Mayones",
+    "suhr": "Suhr",
+    "aristides": "Aristides",
+    "caparison": "Caparison",
+    "chapman": "Chapman",
+    "godin": "Godin",
+    "tagima": "Tagima",
+    "soloking": "Soloking",
+    "sire": "Sire",
+    "greco": "Greco",
+    "burny": "Burny",
+    "edwards": "Edwards",
+    "peavey": "Peavey",
+    "hamer": "Hamer",
+    "parker": "Parker",
+    "guild": "Guild",
+    "freeman": "Freeman",
+    "samick": "Samick",
+    "agile": "Agile",
+    "eastwood": "Eastwood",
+    "warmoth": "Warmoth",
+    "framus": "Framus",
+    "orville": "Orville",
+    "abasi": "Abasi",
+    "ormsby": "Ormsby",
+    "legator": "Legator",
+    "dingwall": "Dingwall",
+    "reverend": "Reverend",
+    "danelectro": "Danelectro",
+    "rickenbacker": "Rickenbacker",
+    "hofner": "Höfner",
+    "aria": "Aria",
+    "tokai": "Tokai",
+}
+_TITLE_BRAND_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bsterling\s+by\s+music\s*man\b|\bsterling\b", re.I), "Sterling by Music Man"),
+    (re.compile(r"\b(?:ernie\s+ball\s+)?music\s*man\b", re.I), "Music Man"),
+    (re.compile(r"\bharley\s+benton\b", re.I), "Harley Benton"),
+    (re.compile(r"\bb\.?\s*c\.?\s*rich\b", re.I), "B.C. Rich"),
+    (re.compile(r"\b(?:esp\s*[/\-]?\s*)?ltd\b", re.I), "ESP LTD"),
+    (re.compile(r"\b(?:fgn|fujigen)\b", re.I), "FGN / FujiGen"),
+    (re.compile(r"\b(?:carvin|kiesel)\b", re.I), "Carvin / Kiesel"),
+    (re.compile(r"\bpaul\s+reed\s+smith\b|\bprs\b", re.I), "PRS"),
+    (re.compile(r"\bg\s*&\s*l\b", re.I), "G&L"),
+    (re.compile(r"\bd['’]?angelico\b", re.I), "D'Angelico"),
+    (re.compile(r"\bgrover\s+jackson\b|\bjackson\b", re.I), "Jackson"),
+    (re.compile(r"\bsquier\b", re.I), "Squier"),
+    (re.compile(r"\bepiphone\b", re.I), "Epiphone"),
+    (re.compile(r"\bibanez\b", re.I), "Ibanez"),
+    (re.compile(r"\bfender\b", re.I), "Fender"),
+    (re.compile(r"\bgibson\b", re.I), "Gibson"),
+    (re.compile(r"\besp\b|\be-?ii\b", re.I), "ESP"),
+    (re.compile(r"\bschecter\b", re.I), "Schecter"),
+    (re.compile(r"\bcharvel\b", re.I), "Charvel"),
+    (re.compile(r"\bcort\b", re.I), "Cort"),
+    (re.compile(r"\bwashburn\b", re.I), "Washburn"),
+    (re.compile(r"\bsolar\b", re.I), "Solar"),
+    (re.compile(r"\bkramer\b", re.I), "Kramer"),
+    (re.compile(r"\bgretsch\b", re.I), "Gretsch"),
+    (re.compile(r"\bstrandberg\b", re.I), "Strandberg"),
+    (re.compile(r"\bdean\b", re.I), "Dean"),
+    (re.compile(r"\byamaha\b", re.I), "Yamaha"),
+    (re.compile(r"\bmayones\b", re.I), "Mayones"),
+    (re.compile(r"\bsuhr\b", re.I), "Suhr"),
+    (re.compile(r"\baristides\b", re.I), "Aristides"),
+    (re.compile(r"\bcaparison\b", re.I), "Caparison"),
+    (re.compile(r"\btokai\b", re.I), "Tokai"),
+    (re.compile(r"\bgreco\b", re.I), "Greco"),
+    (re.compile(r"\bburny\b", re.I), "Burny"),
+    (re.compile(r"\bedwards\b", re.I), "Edwards"),
+    (re.compile(r"\bchapman\b", re.I), "Chapman"),
+    (re.compile(r"\bgodin\b", re.I), "Godin"),
+    (re.compile(r"\btagima\b", re.I), "Tagima"),
+    (re.compile(r"\bsoloking\b", re.I), "Soloking"),
+    (re.compile(r"\bsire\b", re.I), "Sire"),
+    (re.compile(r"\bpeavey\b", re.I), "Peavey"),
+    (re.compile(r"\bfreeman\b", re.I), "Freeman"),
+    (re.compile(r"\bsamick\b", re.I), "Samick"),
+    (re.compile(r"\bhamer\b", re.I), "Hamer"),
+    (re.compile(r"\bparker\b", re.I), "Parker"),
+    (re.compile(r"\bguild\b", re.I), "Guild"),
+    (re.compile(r"\bevh\b", re.I), "EVH"),
+    (re.compile(r"\bormsby\b", re.I), "Ormsby"),
+    (re.compile(r"\blegator\b", re.I), "Legator"),
+    (re.compile(r"\bframus\b", re.I), "Framus"),
+)
+_TRADE_WANT_SPLIT_RE = re.compile(r"\b(?:permut\w*|cambi\w*|busco)\s+por\b", re.I)
+
+
+def canonical_brand(raw: str | None, title: str = "") -> str:
+    """Normaliza la marca de una guitarra (unifica alias y detecta desde el título si falta `ai.brand`)."""
+    txt = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if txt:
+        norm = _norm_ascii(txt)
+        if _BRAND_JUNK_RE.search(norm):
+            return ""
+        if norm in _BRAND_ALIASES:
+            return _BRAND_ALIASES[norm]
+        # Si es sigla corta (ej. MJT, RCR, NK) respeta mayúsculas; si viene todo en mayúsculas largo (EPIC), capitaliza.
+        if txt.isupper() and len(txt) > 3:
+            return txt.title()
+        return txt
+    if title:
+        head = _TRADE_WANT_SPLIT_RE.split(str(title), maxsplit=1)[0]
+        head_norm = _norm_ascii(head)
+        if _BRAND_JUNK_RE.search(head_norm):
+            return ""
+        best_pos: int | None = None
+        best_brand = ""
+        for rx, name in _TITLE_BRAND_RULES:
+            m = rx.search(head)
+            if m and (best_pos is None or m.start() < best_pos):
+                best_pos = m.start()
+                best_brand = name
+        if best_brand:
+            return best_brand
+    return ""
+
+
 def level(group: list[dict]) -> list[dict]:
     """Mismo modelo, misma vara: calce, nivel y valor del modelo se toman del centro del grupo.
 

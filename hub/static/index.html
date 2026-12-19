@@ -137,7 +137,15 @@
         <div id="ask-answer" class="ask-answer hidden"></div>
       </section>
 
-      <nav id="rank-tabs" class="rank-tabs" role="tablist" aria-label="Separar el ranking"></nav>
+      <div class="rank-bar">
+        <nav id="rank-tabs" class="rank-tabs" role="tablist" aria-label="Separar el ranking"></nav>
+        <div class="brand-picker" id="brand-picker">
+          <select id="f-brand" class="brand-select" aria-label="Filtrar ranking por marca" title="Ver mejores, gangas y pestañas solo de esta marca">
+            <option value="">Todas las marcas</option>
+          </select>
+          <button type="button" id="f-brand-clear" class="brand-clear hidden" title="Ver todas las marcas" aria-label="Quitar filtro de marca">✕</button>
+        </div>
+      </div>
       <p id="rank-hint" class="rank-hint"></p>
 
       <div id="podium-wrap" class="podium-wrap hidden">

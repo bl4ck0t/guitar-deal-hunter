@@ -728,6 +728,58 @@ class ImportsTest(unittest.TestCase):
         self.assertFalse(after["ai_stale"])  # NO se desperdicia cuota re-rankeando!
         self.assertEqual(after["cover"]["url"], refreshed["photos"][0])  # y la portada se refresca sola!
 
+    def test_canonical_brand_normalization_and_listing_brand_filter(self) -> None:
+        from hub import scoring
+
+        self.assertEqual(scoring.canonical_brand("LTD"), "ESP LTD")
+        self.assertEqual(scoring.canonical_brand("ESP LTD"), "ESP LTD")
+        self.assertEqual(scoring.canonical_brand("ESP"), "ESP")
+        self.assertEqual(scoring.canonical_brand("Sterling"), "Sterling by Music Man")
+        self.assertEqual(scoring.canonical_brand("FGN Fujigen"), "FGN / FujiGen")
+        self.assertEqual(scoring.canonical_brand("Solar Guitars"), "Solar")
+        self.assertEqual(scoring.canonical_brand("Grover Jackson"), "Jackson")
+        self.assertEqual(scoring.canonical_brand("Gibson (réplica)"), "")
+        self.assertEqual(scoring.canonical_brand("?"), "")
+        # Sin ai.brand: infiere del título ignorando «permuto por X»
+        self.assertEqual(scoring.canonical_brand("", "Vendo Ibanez RG550 permuto por Jackson"), "Ibanez")
+
+        r_ib, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "brand-ib-1",
+            "url": "https://www.facebook.com/marketplace/item/777001/",
+            "title": "Ibanez Prestige RG1570",
+            "price": 900_000,
+            "currency": "CLP",
+        }, "ibanez")
+        db.update_listing(r_ib["id"], ai={"brand": "Ibanez", "model": "RG1570", "verdict": "buena", "score": 80}, ai_score=80.0, ai_stale=False)
+
+        r_ltd, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "brand-ltd-1",
+            "url": "https://www.facebook.com/marketplace/item/777002/",
+            "title": "LTD EC-1000 Deluxe",
+            "price": 850_000,
+            "currency": "CLP",
+        }, "ltd")
+        db.update_listing(r_ltd["id"], ai={"brand": "LTD", "model": "EC-1000", "verdict": "buena", "score": 76}, ai_score=76.0, ai_stale=False)
+
+        r_pend, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "brand-ib-2",
+            "url": "https://www.facebook.com/marketplace/item/777003/",
+            "title": "Guitarra electrica Ibanez RG421 sin detalles",
+            "price": 320_000,
+            "currency": "CLP",
+        }, "ibanez")
+
+        ibanez_rows = db.list_listings(scope="local", brand="ibanez", limit=100)
+        self.assertEqual({r["id"] for r in ibanez_rows}, {r_ib["id"], r_pend["id"]})
+        self.assertTrue(all(r["brand"] == "Ibanez" for r in ibanez_rows))
+
+        ltd_rows = db.list_listings(scope="local", brand="ESP LTD", limit=100)
+        self.assertEqual([r["id"] for r in ltd_rows], [r_ltd["id"]])
+        self.assertEqual(ltd_rows[0]["brand"], "ESP LTD")
+
 
 if __name__ == "__main__":
     unittest.main()

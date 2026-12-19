@@ -37,7 +37,7 @@ const fmtForeign = (amount, currency = "USD") => {
   return `${sym}${Number(amount).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
 };
 
-const defaultFilters = () => ({ q: "", source: "", region: "", verdict: "", min_price: "", max_price: "", sort: "score", favorites: false, hidden: false, discarded: false, dropped: false, stage: "" });
+const defaultFilters = () => ({ q: "", source: "", region: "", brand: "", verdict: "", min_price: "", max_price: "", sort: "score", favorites: false, hidden: false, discarded: false, dropped: false, stage: "" });
 
 const state = {
   view: "local",
@@ -326,7 +326,16 @@ function syncMarketChrome() {
   $("#f-discarded").checked = !!f.discarded;
   $("#f-dropped").checked = !!f.dropped;
   $("#f-stage").value = f.stage || "";
-  $("#btn-csv").href = `/api/export.csv?scope=${m}`;
+  updateCsvHref();
+}
+
+function updateCsvHref() {
+  const m = state.market;
+  const b = state.filters?.brand || "";
+  const qs = new URLSearchParams({ scope: m });
+  if (b) qs.set("brand", b);
+  const el = $("#btn-csv");
+  if (el) el.href = `/api/export.csv?${qs}`;
 }
 
 function setView(v) {
@@ -417,10 +426,43 @@ const rank = (l) => l.ai?.decided_rank ?? 99; // el orden en que la decisión fi
 // Las guitarras que te ofrecen en permuta salen en todas las pestañas de Local, arriba: son ofertas hechas a ti.
 const offered = (l) => l.source === "permuta";
 const inTab = (k) => (l) => offered(l) || TABS[k][2](l);
+const listingBrand = (l) => String(l?.brand || "").trim();
+
+function brandRows() {
+  const b = state.filters.brand;
+  if (!b) return state.listings;
+  return state.listings.filter((l) => listingBrand(l) === b);
+}
+
+function renderBrandSelect() {
+  const sel = $("#f-brand");
+  const clearBtn = $("#f-brand-clear");
+  if (!sel) return;
+  const counts = new Map();
+  for (const l of state.listings) {
+    const b = listingBrand(l);
+    if (b) counts.set(b, (counts.get(b) || 0) + 1);
+  }
+  const brands = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "es"));
+  const cur = state.filters.brand || "";
+  const opts = [`<option value="">🎸 Todas las marcas${brands.length ? ` (${brands.length})` : ""}</option>`];
+  if (cur && !counts.has(cur)) {
+    opts.push(`<option value="${esc(cur)}">${esc(cur)} (0)</option>`);
+  }
+  for (const [name, n] of brands) {
+    opts.push(`<option value="${esc(name)}">${esc(name)} (${n})</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = cur;
+  sel.classList.toggle("on", Boolean(cur));
+  clearBtn?.classList.toggle("hidden", !cur);
+  updateCsvHref();
+}
 
 function visible() {
-  if (state.filters.discarded) return state.listings; // los descartados se miran aparte
-  const rows = state.listings.filter(inTab(state.tab));
+  const base = brandRows();
+  if (state.filters.discarded) return base; // los descartados se miran aparte
+  const rows = base.filter(inTab(state.tab));
   const top = (l) => (offered(l) ? 0 : 1);
   if (state.filters.sort !== "score") return rows.sort((a, b) => top(a) - top(b));
   if (state.tab === "gangas") return rows.sort((a, b) => top(a) - top(b) || discount(b) - discount(a));
@@ -432,14 +474,18 @@ function visible() {
 function renderTabs() {
   if (!TABS[state.tab]) state.tab = "para_mi";
   const off = state.filters.discarded;
+  const base = brandRows();
   $("#rank-tabs").innerHTML = Object.entries(TABS).map(([k, [name]]) => {
     const on = !off && k === state.tab;
-    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tab="${k}">${name}<b>${off ? "" : state.listings.filter(inTab(k)).length}</b></button>`;
+    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tab="${k}">${name}<b>${off ? "" : base.filter(inTab(k)).length}</b></button>`;
   }).join("");
-  $("#rank-hint").textContent = off ? "Viendo los descartados por el filtro de guitarras eléctricas." : tabHint(state.tab);
+  const brandPrefix = state.filters.brand ? `Solo ${state.filters.brand} · ` : "";
+  $("#rank-hint").textContent = off
+    ? `${brandPrefix}Viendo los descartados por el filtro de guitarras eléctricas.`
+    : `${brandPrefix}${tabHint(state.tab)}`;
 }
 
-function renderDeals() { renderTabs(); renderPodium(); renderGrid(); }
+function renderDeals() { renderBrandSelect(); renderTabs(); renderPodium(); renderGrid(); }
 
 // ------------------------------------------------------------------ ofertas
 async function loadStats(scope = state.market) {
@@ -480,6 +526,7 @@ async function loadDeals() {
   const qs = new URLSearchParams();
   qs.set("scope", scope);
   for (const [k, v] of Object.entries(f)) {
+    if (k === "brand") continue; // el selector de marca filtra al instante en cliente para mantener todas las marcas disponibles
     if (k === "region" && scope !== "international") continue;
     if (v !== "" && v !== false) qs.set(k, v);
   }
@@ -721,22 +768,22 @@ function renderPodium() {
   } else {
     const byPriority = (a, b) => turn(a) - turn(b) || rank(a) - rank(b) || (b.ai_score ?? 0) - (a.ai_score ?? 0);
     top = [...nonCara].sort(byPriority);
-    // En Internacional el flete y aduana suelen dejar el costo puesto en Chile sobre el precio justo local:
-    // si hay menos de 3 bajo/en precio justo, completamos el podio con las mejores internacionales puntuadas (≥60).
-    if (state.market === "international" && top.length < 3) {
+    // En Internacional (o al filtrar una marca puntual sin avisos bajo precio justo), completamos el podio con las mejor puntuadas.
+    if ((state.market === "international" && top.length < 3) || (f.brand && top.length === 0)) {
       const seenIds = new Set(top.map((x) => x.id));
       const extras = rows
-        .filter((l) => l.ai && !BAD.includes(l.ai.verdict) && (l.ai_score ?? 0) >= 60 && !seenIds.has(l.id))
+        .filter((l) => l.ai && !BAD.includes(l.ai.verdict) && (f.brand || (l.ai_score ?? 0) >= 60) && !seenIds.has(l.id))
         .sort(byPriority);
       top.push(...extras);
     }
   }
   top.length = Math.min(3, top.length);
   const marketTag = state.market === "international" ? "Internacional" : "Chile";
+  const scopeLabel = f.brand ? `${f.brand} · ${marketTag}` : marketTag;
   $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar");
   $("#podium-title").textContent = state.tab === "gangas"
-    ? `Los 3 mayores descuentos · ${marketTag}`
-    : `Selección de Guitar Hub · ${marketTag}`;
+    ? `Los 3 mayores descuentos · ${scopeLabel}`
+    : `Selección de Guitar Hub · ${scopeLabel}`;
   $("#podium-subtitle").textContent = state.tab === "gangas"
     ? "Ordenados por descuento detectado"
     : "Ordenada por decisión y prioridad del análisis; el puntaje es una referencia";
@@ -819,6 +866,17 @@ function renderGrid() {
   if (rows.length) return empty.classList.add("hidden");
   empty.classList.remove("hidden");
   const anyFilter = Object.entries(state.filters).some(([k, v]) => k !== "sort" && v);
+  const brand = state.filters.brand;
+  const brandTotal = brandRows().length;
+  if (brand && state.listings.length) {
+    empty.innerHTML = `<div class="big">🎸</div><h3>Nada de ${esc(brand)} en esta pestaña</h3>
+      <p>${brandTotal ? `Hay ${brandTotal} aviso${brandTotal === 1 ? "" : "s"} de ${esc(brand)} en «Todas».` : `No hay avisos de ${esc(brand)} con estos filtros.`}</p>
+      <p style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px">
+        ${brandTotal && state.tab !== "todas" ? `<button type="button" class="btn primary" data-goto-tab="todas">Ver todas las ${esc(brand)} (${brandTotal})</button>` : ""}
+        <button type="button" class="btn ghost" data-clear-brand>Ver todas las marcas</button>
+      </p>`;
+    return;
+  }
   if (state.listings.length) {
     empty.innerHTML = `<div class="big">🎸</div><h3>Nada en esta pestaña por ahora</h3><p>Mira en «Todas»: hay ${state.listings.length} avisos en ${state.market === "international" ? "Internacional" : "Local"}.</p>`;
     return;
@@ -1694,6 +1752,27 @@ function bind() {
     state.tab = state.rankTabs[state.market] = b.dataset.tab;
     localStorage[`rankTab_${state.market}`] = b.dataset.tab;
     if (state.filters.discarded) { state.filters.discarded = $("#f-discarded").checked = false; loadDeals(); } else renderDeals();
+  });
+  $("#f-brand")?.addEventListener("change", (e) => {
+    state.filters.brand = e.target.value;
+    renderDeals();
+  });
+  $("#f-brand-clear")?.addEventListener("click", () => {
+    state.filters.brand = "";
+    renderDeals();
+  });
+  $("#empty")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-clear-brand]")) {
+      state.filters.brand = "";
+      renderDeals();
+      return;
+    }
+    const tabBtn = e.target.closest("[data-goto-tab]");
+    if (tabBtn) {
+      state.tab = state.rankTabs[state.market] = tabBtn.dataset.gotoTab;
+      localStorage[`rankTab_${state.market}`] = state.tab;
+      renderDeals();
+    }
   });
   $("#f-fav").addEventListener("change", (e) => { state.filters.favorites = e.target.checked; loadDeals(); });
   $("#f-dropped").addEventListener("change", (e) => { state.filters.dropped = e.target.checked; loadDeals(); });

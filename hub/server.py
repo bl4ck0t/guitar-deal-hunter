@@ -209,10 +209,10 @@ def provider_balance_status(refresh: bool = False) -> dict:
 
 @app.get("/api/listings")
 def listings(q: str = "", source: str = "", scope: Literal["", "local", "international", "import"] = "",
-             region: str = "", sort: str = "score", hidden: bool = False, favorites: bool = False,
+             region: str = "", brand: str = "", sort: str = "score", hidden: bool = False, favorites: bool = False,
              verdict: str = "", min_price: int | None = None, max_price: int | None = None,
              discarded: bool = False, stage: str = "", dropped: bool = False, limit: int = Query(5000, ge=1, le=5000)) -> list[dict]:
-    return db.list_listings(q=q, source=source, scope=scope, region=region, sort=sort, show_hidden=hidden, favorites=favorites,
+    return db.list_listings(q=q, source=source, scope=scope, region=region, brand=brand, sort=sort, show_hidden=hidden, favorites=favorites,
                             verdict=verdict, min_price=min_price, max_price=max_price, limit=limit, discarded=discarded,
                             stage=stage, dropped=dropped)
 
@@ -537,18 +537,22 @@ def ask(body: AskBody) -> dict:
 
 
 @app.get("/api/export.csv")
-def export_csv(scope: Literal["", "local", "international", "import"] = "") -> Response:
+def export_csv(scope: Literal["", "local", "international", "import"] = "", brand: str = "") -> Response:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["puntaje", "veredicto", "titulo", "precio", "precio_justo", "marca", "modelo", "origen", "ubicacion",
                 "seguimiento", "favorito", "notas", "resumen", "url"])
-    for l in db.list_listings(scope=scope, limit=5000):
+    for l in db.list_listings(scope=scope, brand=brand, limit=5000):
         ai = l.get("ai") or {}
-        row = [ai.get("score"), ai.get("verdict"), l["title"], l["price"], ai.get("fair_price_clp"), ai.get("brand"), ai.get("model"),
+        row = [ai.get("score"), ai.get("verdict"), l["title"], l["price"], ai.get("fair_price_clp"), l.get("brand") or ai.get("brand"), ai.get("model"),
                ai.get("origin"), l["location"], l["stage"], "sí" if l["favorite"] else "", l["notes"], ai.get("headline"), l["url"]]
         # Excel ejecuta como fórmula lo que parte con estos caracteres, y los títulos los escriben terceros.
         w.writerow(["'" + v if isinstance(v, str) and v[:1] in "=+-@\t" and v else v for v in row])
     suffix = "-local" if scope == "local" else "-internacional" if scope in ("international", "import") else ""
+    if brand:
+        slug = re.sub(r"[^a-z0-9]+", "-", brand.lower()).strip("-")
+        if slug:
+            suffix += f"-{slug}"
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=guitar-hub{suffix}.csv"})
 

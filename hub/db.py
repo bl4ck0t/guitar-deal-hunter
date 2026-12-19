@@ -249,6 +249,10 @@ def _row(r: sqlite3.Row | None) -> dict | None:
         d["last_result"] = json.loads(d["last_result"])
     if "note_thread" in d:
         d["note_thread"] = get_note_thread(d)
+    if "title" in d and "source" in d:
+        from . import scoring
+
+        d["brand"] = scoring.canonical_brand((d.get("ai") or {}).get("brand"), d.get("title") or "")
     return d
 
 
@@ -940,7 +944,7 @@ def _region_sql(region: str | None) -> tuple[str | None, list[Any]]:
 
 
 def list_listings(
-    *, q: str = "", source: str = "", scope: str = "", region: str = "", sort: str = "score", show_hidden: bool = False,
+    *, q: str = "", source: str = "", scope: str = "", region: str = "", brand: str = "", sort: str = "score", show_hidden: bool = False,
     favorites: bool = False, verdict: str = "", min_price: int | None = None,
     max_price: int | None = None, limit: int = 300, discarded: bool = False, stage: str = "", dropped: bool = False,
 ) -> list[dict]:
@@ -988,9 +992,15 @@ def list_listings(
         "price_desc": "price DESC",
         "discount": "CASE WHEN price >= 10000 AND json_extract(ai, '$.fair_price_clp') > 0 THEN 0 ELSE 1 END, (CAST(price AS REAL) / NULLIF(json_extract(ai, '$.fair_price_clp'), 0)) ASC",
     }.get(sort, "ai_score DESC")
-    sql = f"SELECT * FROM listings WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?"
+    sql = f"SELECT * FROM listings WHERE {' AND '.join(where)} ORDER BY {order}" + ("" if brand else " LIMIT ?")
     with _lock:
-        return [_row(r) for r in conn().execute(sql, (*args, limit))]
+        rows = [_row(r) for r in conn().execute(sql, args if brand else (*args, limit))]
+    if brand:
+        from . import scoring
+
+        target = (scoring.canonical_brand(brand) or brand.strip()).lower()
+        rows = [r for r in rows if (r.get("brand") or "").lower() == target][:limit]
+    return rows
 
 
 def listings_to_rank(limit: int = 500, ids: list[str] | None = None, scope: str = "") -> list[dict]:

@@ -548,7 +548,15 @@ main {
 .pick i { display: block; font-style: normal; font-weight: 650; color: var(--accent-2); }
 
 /* ---------- Pestañas ranking & podio ---------- */
-.rank-tabs { display: flex; gap: 4px; overflow-x: auto; margin: 0 0 8px; scrollbar-width: none; }
+.rank-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 8px;
+}
+.rank-tabs { display: flex; gap: 4px; overflow-x: auto; margin: 0; flex: 1 1 auto; scrollbar-width: none; }
 .rank-tabs::-webkit-scrollbar { display: none; }
 .rank-tabs button {
   flex: none;
@@ -570,6 +578,41 @@ main {
 }
 .rank-tabs b { margin-left: 7px; padding: 1px 7px; border-radius: 99px; background: rgba(255,255,255,.09); color: var(--text-2); font-size: 11px; }
 .rank-tabs b:empty { display: none; }
+.brand-picker { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.brand-select {
+  min-height: 34px;
+  max-width: 240px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: rgba(18, 22, 34, 0.78);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.brand-select:hover { color: #fff; border-color: var(--line-strong); }
+.brand-select.on {
+  color: #fff;
+  background: rgba(138, 180, 248, 0.16);
+  border-color: rgba(138, 180, 248, 0.42);
+}
+.brand-select option { background: #101420; color: var(--text); }
+.brand-clear {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 180, 248, 0.34);
+  background: rgba(138, 180, 248, 0.12);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition: background .15s, border-color .15s;
+}
+.brand-clear:hover { background: rgba(255, 107, 123, 0.18); border-color: rgba(255, 107, 123, 0.45); color: #fff; }
 .rank-hint { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
 
 .podium-wrap { margin: 4px 0 24px; }
@@ -1333,9 +1376,12 @@ body.auth-locked .mobile-nav { filter: blur(10px); pointer-events: none; user-se
   .mobile-nav-btn.active { color: var(--accent-2); background: rgba(138, 180, 248, 0.12); }
   .compare-bar, .toast { bottom: calc(74px + env(safe-area-inset-bottom)); }
   .page-heading h1 { font-size: 24px; }
+  .rank-bar { flex-direction: column; align-items: stretch; gap: 8px; }
   .rank-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 4px; }
   .rank-tabs::-webkit-scrollbar { display: none; }
   .rank-tabs button { flex: none; white-space: nowrap; }
+  .brand-picker { width: 100%; }
+  .brand-select { flex: 1; max-width: none; }
   .toolbar { gap: 8px; }
   .search-box, .price-range { width: 100%; }
   .price-range input { flex: 1; min-width: 0; }

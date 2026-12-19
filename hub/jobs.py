@@ -906,7 +906,20 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) 
     """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
     settings = db.get_settings()
     searches = [s for s in db.list_searches() if s["enabled"] and (not search_ids or s["id"] in search_ids)]
-    totals = {"found": 0, "new": 0, "details": 0, "ranked": 0, "verified": 0, "priced": 0, "decided": 0, "blocked": {}}
+    totals = {
+        "found": 0,
+        "new": 0,
+        "details": 0,
+        "ranked": 0,
+        "verified": 0,
+        "priced": 0,
+        "covers": 0,
+        "rejected": 0,
+        "decided": 0,
+        "sold": 0,
+        "price_changed": 0,
+        "blocked": {},
+    }
     do_rank = settings.get("auto_rank", True) if rank is None else rank
 
     suspect_fb: list[str] = []
@@ -957,7 +970,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) 
         if not do_rank or "claude_error" in totals:
             return
         try:
-            totals[key] += step()
+            totals[key] = int(totals.get(key) or 0) + int(step() or 0)
         except ranker.ClaudeError as exc:
             log(f"IA: {exc}")
             totals["claude_error"] = str(exc)
@@ -985,8 +998,8 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) 
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
     try_claude(lambda: verify_top(log, int(settings.get("auto_verify") or 0), scope="local"), "verified")
     try_claude(lambda: equipo.price_top(log, scope="local"), "priced")
-    try_claude(lambda: equipo.covers_top(log), "covers")
-    try_claude(lambda: equipo.confirm_rejections(log), "rejected")
+    try_claude(lambda: equipo.covers_top(log, scope="local"), "covers")
+    try_claude(lambda: equipo.confirm_rejections(log, scope="local"), "rejected")
     try_claude(lambda: equipo.decide_top(log, auto=True, scope="local"), "decided")
     recompute()  # precios que cambiaron
     if not config.IS_CLOUD and settings.get("cloud_auto_sync", True):

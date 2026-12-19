@@ -90,10 +90,10 @@ NAMED_THING = re.compile(r"\b(?:es (?:un|una|el|la|solo un|solo una)|son) (?:baj
                          r"controlador de guitar hero|guitarra cl[aá]sica|electroac[uú]stica|ac[uú]stica)\b[^.]{0,40}\bno (?:es|una|guitarra)\b", re.I)
 
 
-def confirm_rejections(log, limit: int = 60) -> int:
+def confirm_rejections(log, limit: int = 60, scope: str = "") -> int:
     """Claude dijo «no es guitarra eléctrica» solo con el título: el fotógrafo mira las fotos. Si coinciden, se descarta; si la foto
     muestra una guitarra eléctrica, sigue esperando la descripción. Así nunca se bota una guitarra solo por el título."""
-    rows = [l for l in db.list_listings(limit=5000) if (l.get("ai") or {}).get("dijo_no_guitarra") and (l["ai"].get("verdict") == "sin_datos")
+    rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai") or {}).get("dijo_no_guitarra") and (l["ai"].get("verdict") == "sin_datos")
             and l.get("photos") and not (l.get("cover") or {}).get("es")][:limit]
     if rows:
         covers(log, rows, force=True)
@@ -121,9 +121,9 @@ def confirm_rejections(log, limit: int = 60) -> int:
     return n
 
 
-def covers_top(log, limit: int = 40) -> int:
+def covers_top(log, limit: int = 40, scope: str = "") -> int:
     """Portadas de lo que ves primero: lo que te sirve (60+), tus favoritos y lo que te ofrecen en permuta."""
-    rows = [l for l in db.list_listings(limit=5000) if (l.get("ai_score") or 0) >= 60 or l.get("favorite") or l["source"] == "permuta"]
+    rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai_score") or 0) >= 60 or l.get("favorite") or l["source"] == "permuta"]
     rows.sort(key=lambda l: (l["source"] != "permuta", -(l.get("ai_score") or 0)))
     return covers(log, rows[:limit])
 

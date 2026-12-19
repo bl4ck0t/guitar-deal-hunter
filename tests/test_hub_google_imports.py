@@ -797,6 +797,28 @@ class ImportsTest(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual({r["id"] for r in asked_rows}, {r_ib["id"], r_pend["id"]})
 
+    def test_refresh_pipeline_handles_covers_and_rejected_totals(self) -> None:
+        from unittest.mock import patch
+        from hub import equipo, jobs
+
+        logs: list[str] = []
+        with (
+            patch.object(jobs, "rank_pending", return_value={"ranked": 2, "cached": 0}),
+            patch.object(jobs, "sync_freshness", return_value={"fb_checked": 0, "fb_sold": 1, "fb_price_changed": 1, "reverb_sold": 0, "reverb_price_changed": 0}),
+            patch.object(jobs, "verify_top", return_value=1),
+            patch.object(equipo, "price_top", return_value=1),
+            patch.object(equipo, "covers_top", return_value=3),
+            patch.object(equipo, "confirm_rejections", return_value=2),
+            patch.object(equipo, "decide_top", return_value=1),
+            patch.object(jobs, "recompute", return_value=0),
+        ):
+            totals = jobs.refresh(logs.append, search_ids=[], rank=True)
+        self.assertEqual(totals["covers"], 3)
+        self.assertEqual(totals["rejected"], 2)
+        self.assertEqual(totals["decided"], 1)
+        self.assertEqual(totals["sold"], 1)
+        self.assertEqual(totals["price_changed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

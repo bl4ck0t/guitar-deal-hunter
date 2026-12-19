@@ -396,11 +396,41 @@ def _percentile(sorted_vals: list[int], pct: float) -> int:
     return int(round(val, -4))
 
 
+def _listing_age_days(r: dict, now_dt: datetime) -> int | None:
+    for key in ("published_at", "first_seen", "updated_at"):
+        raw = r.get(key)
+        if not raw or not isinstance(raw, str):
+            continue
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            days = int((now_dt - dt).total_seconds() // 86400)
+            if 0 <= days <= 1500:
+                return days
+        except ValueError:
+            continue
+    return None
+
+
+def _has_price_drop(r: dict) -> bool:
+    hist = r.get("price_history")
+    if isinstance(hist, list) and len(hist) >= 2:
+        prices = [h.get("price") for h in hist if isinstance(h, dict) and isinstance(h.get("price"), (int, float))]
+        if len(prices) >= 2 and prices[-1] < prices[-2]:
+            return True
+    return False
+
+
 def compute_local_segments(rows: list[dict] | None = None) -> dict[str, dict[str, Any]]:
-    """Calcula P25 / mediana / P75 reales en Chile para cada segmento desde los avisos locales vigentes (0 cuota IA)."""
+    """Calcula telemetría comercial real en Chile por segmento (0 cuota IA): P25/mediana/P75, dispersión IQR %, antigüedad y rebajas."""
     if rows is None:
         rows = db.list_listings(scope="local", limit=5000)
+    now_dt = datetime.now(timezone.utc)
     buckets: dict[str, list[int]] = {}
+    ages: dict[str, list[int]] = {}
+    drops: dict[str, int] = {}
+
     for r in rows:
         price = r.get("price") or 0
         if price < scoring.FAKE_PRICE:
@@ -416,17 +446,139 @@ def compute_local_segments(rows: list[dict] | None = None) -> dict[str, dict[str
         )
         # Lo publicado suele cerrarse ~5% más abajo
         buckets.setdefault(seg, []).append(int(round(price * 0.95)))
+        age = _listing_age_days(r, now_dt)
+        if age is not None:
+            ages.setdefault(seg, []).append(age)
+        if _has_price_drop(r):
+            drops[seg] = drops.get(seg, 0) + 1
 
     out: dict[str, dict[str, Any]] = {}
     for seg, prices in buckets.items():
         prices.sort()
+        p25 = _percentile(prices, 0.25)
+        med = int(round(median(prices), -4))
+        p75 = _percentile(prices, 0.75)
+        iqr_pct = round(((p75 - p25) / med) * 100) if med > 0 and len(prices) >= 3 else 0
+        seg_ages = ages.get(seg) or []
+        stale_n = sum(1 for d in seg_ages if d >= 45)
+        stale_pct = round((stale_n / len(seg_ages)) * 100) if seg_ages else 0
+        med_days = int(round(median(seg_ages))) if seg_ages else None
+        drop_pct = round((drops.get(seg, 0) / len(prices)) * 100) if prices else 0
         out[seg] = {
             "local_n": len(prices),
-            "local_p25": _percentile(prices, 0.25),
-            "local_median": int(round(median(prices), -4)),
-            "local_p75": _percentile(prices, 0.75),
+            "local_p25": p25,
+            "local_median": med,
+            "local_p75": p75,
+            "iqr_pct": iqr_pct,
+            "stale_pct": stale_pct,
+            "median_days": med_days,
+            "drop_pct": drop_pct,
         }
     return out
+
+
+def _default_commercial_profile(seg_id: str, base: dict[str, Any], loc: dict[str, Any]) -> tuple[str, float, str]:
+    """Deriva liquidez ('alta'|'media'|'baja'), spread típico de negociación (bid-ask) y grado de retención ('A'|'B'|'C')."""
+    ur = float(base.get("used_ratio") or 0.68)
+    grade = "A" if ur >= 0.71 else "B" if ur >= 0.66 else "C"
+    high_ticket = (base.get("used_clp_band") or [0, 0])[0] >= 1_400_000
+    n = int(loc.get("local_n") or 0)
+    stale = int(loc.get("stale_pct") or 0)
+    if high_ticket or (n <= 4 and stale >= 35):
+        liq, spread = "baja", 0.12
+    elif n >= 15 and stale < 35:
+        liq, spread = "alta", 0.07
+    else:
+        liq, spread = "media", 0.09
+    if stale >= 50:
+        spread = min(0.16, round(spread + 0.03, 2))
+    return liq, spread, grade
+
+
+def _fmt_clp_short(val: int | float | None) -> str:
+    if not val:
+        return "—"
+    v = int(round(val))
+    if v >= 1_000_000:
+        m = v / 1_000_000
+        return f"${m:.2f}M".replace(".00", "")
+    return f"${round(v / 1000)}k"
+
+
+def _build_quantitative_diagnosis(merged_segs: dict[str, dict[str, Any]], saved: dict[str, Any]) -> dict[str, Any]:
+    """Construye el diagnóstico técnico comercial (combinando telemetría cuantitativa real en Chile + análisis IA si existe)."""
+    active = [s for s in merged_segs.values() if (s.get("local_n") or 0) > 0]
+    total_n = sum(int(s.get("local_n") or 0) for s in active)
+    weighted_stale = round(sum((s.get("stale_pct") or 0) * s["local_n"] for s in active) / total_n) if total_n else 0
+    weighted_drop = round(sum((s.get("drop_pct") or 0) * s["local_n"] for s in active) / total_n) if total_n else 0
+    iqr_vals = [s["iqr_pct"] for s in active if s.get("local_n", 0) >= 4 and s.get("iqr_pct")]
+    avg_iqr = round(median(iqr_vals)) if iqr_vals else 0
+
+    overpriced: list[tuple[float, dict[str, Any]]] = []
+    liquid_leaders: list[dict[str, Any]] = []
+    stale_leaders: list[dict[str, Any]] = []
+    for s in active:
+        band = s.get("used_clp_band") or [0, 0]
+        mid_ref = (band[0] + band[1]) / 2 if band[1] else 0
+        if s["local_n"] >= 4 and s.get("local_median") and mid_ref > 0:
+            prem = (s["local_median"] / mid_ref) - 1.0
+            if prem >= 0.12:
+                overpriced.append((prem, s))
+        if s["local_n"] >= 8:
+            liquid_leaders.append(s)
+        if s["local_n"] >= 4 and (s.get("stale_pct") or 0) >= 30:
+            stale_leaders.append(s)
+    overpriced.sort(key=lambda x: -x[0])
+    liquid_leaders.sort(key=lambda s: (s.get("iqr_pct") or 99, -s["local_n"]))
+    stale_leaders.sort(key=lambda s: -(s.get("stale_pct") or 0))
+
+    # Régimen cuantitativo del mercado
+    if weighted_stale >= 30 or weighted_drop >= 10:
+        quant_regime = "comprador"
+        quant_reason = f"Inventario lento ({weighted_stale}% sobre 45 días, {weighted_drop}% con rebajas): el comprador tiene palanca clara para contraofertar 8%–14% bajo el publicado."
+    elif len(overpriced) >= 4 and weighted_stale < 15:
+        quant_regime = "vendedor"
+        quant_reason = "Oferta ajustada y precios pedidos por sobre referencia histórica: conviene exigir respaldo de precio nueva en tienda antes de pagar prima."
+    else:
+        quant_regime = "equilibrado"
+        quant_reason = f"Liquidez estable ({total_n} avisos activos en {len(active)} segmentos, dispersión IQR media {avg_iqr}%): los cierres reales se concentran 6%–10% bajo el precio pedido."
+
+    quant_findings: list[str] = []
+    if overpriced:
+        top_o = ", ".join(f"{s['label']} (+{round(p * 100)}% sobre banda)" for p, s in overpriced[:3])
+        quant_findings.append(f"Prima de precio pedido (asking inflation) detectada en: {top_o}. Aplica techo de tienda nueva antes de negociar.")
+    if stale_leaders:
+        top_st = ", ".join(f"{s['label']} ({s['stale_pct']}% >45 días)" for s in stale_leaders[:3])
+        quant_findings.append(f"Mayor inventario pegado (alta palanca de contraoferta): {top_st}.")
+    if liquid_leaders:
+        top_lq = ", ".join(f"{s['label']} (mediana {_fmt_clp_short(s['local_median'])}, n={s['local_n']})" for s in liquid_leaders[:3])
+        quant_findings.append(f"Segmentos con mejor profundidad y referencia más confiable en Chile: {top_lq}.")
+    if avg_iqr >= 35:
+        quant_findings.append(f"Alta dispersión de precios (IQR medio {avg_iqr}%): conviven avisos muy inflados con oportunidades reales en el cuartil inferior (P25).")
+
+    quant_playbook = [
+        "Regla de costo de reposición: ninguna guitarra de producción actual usada (8/10) justifica pagar >75%–78% de su precio nueva en tienda chilena con garantía.",
+        "Descuento bid-ask real: en gamas altas/boutique (liquidez baja), el precio de cierre suele estar 10%–15% por debajo del publicado; en gama media líquida, 6%–9%.",
+        "Evita sesgo de supervivencia: los avisos caros en Reverb o Facebook pasan meses visibles y distorsionan la percepción; prioriza el cuartil P25–mediana y ventas cerradas.",
+    ]
+
+    ai_diag = saved.get("diagnosis") if isinstance(saved.get("diagnosis"), dict) else {}
+    regime = ai_diag.get("market_regime") if ai_diag.get("market_regime") in ("comprador", "equilibrado", "vendedor") else quant_regime
+    return {
+        "source": "ai+telemetry" if ai_diag.get("executive_summary") else "telemetry",
+        "market_regime": regime,
+        "regime_reason": str(ai_diag.get("regime_reason") or quant_reason),
+        "executive_summary": str(ai_diag.get("executive_summary") or saved.get("summary") or f"Mercado chileno analizado sobre {total_n} avisos vigentes en {len(active)} segmentos activos. {quant_reason}"),
+        "key_findings": [str(x) for x in (ai_diag.get("key_findings") or quant_findings)[:6] if str(x).strip()],
+        "negotiation_playbook": [str(x) for x in (ai_diag.get("negotiation_playbook") or quant_playbook)[:5] if str(x).strip()],
+        "kpis": {
+            "total_listings": total_n,
+            "active_segments": len(active),
+            "stale_pct": weighted_stale,
+            "drop_pct": weighted_drop,
+            "avg_iqr_pct": avg_iqr,
+        },
+    }
 
 
 def is_fresh(study: dict | None) -> bool:
@@ -440,7 +592,7 @@ def is_fresh(study: dict | None) -> bool:
 
 
 def get_study(rows: list[dict] | None = None) -> dict[str, Any]:
-    """Devuelve el estudio de mercado activo combinando la base + estudio IA guardado + telemetría local viva."""
+    """Devuelve el estudio de mercado activo combinando la base + estudio IA guardado + telemetría local viva + diagnóstico comercial."""
     saved = db.get_fichas([STUDY_KEY]).get(STUDY_KEY) or {}
     saved_segs = saved.get("segments") if isinstance(saved.get("segments"), dict) else {}
     local_segs = compute_local_segments(rows)
@@ -453,33 +605,52 @@ def get_study(rows: list[dict] | None = None) -> dict[str, Any]:
         max_ratio = float(ai_s.get("max_ratio") or base["max_ratio"])
         used_ratio = max(0.50, min(0.85, used_ratio))
         max_ratio = max(used_ratio + 0.05, min(0.90, max_ratio))
+        def_liq, def_spread, def_grade = _default_commercial_profile(seg_id, base, loc_s)
+        liq = ai_s.get("liquidity") if ai_s.get("liquidity") in ("alta", "media", "baja") else def_liq
+        grade = ai_s.get("retention_grade") if ai_s.get("retention_grade") in ("A", "B", "C") else def_grade
+        try:
+            spread = float(ai_s.get("bid_ask_discount")) if ai_s.get("bid_ask_discount") is not None else def_spread
+        except (TypeError, ValueError):
+            spread = def_spread
+        spread = round(max(0.04, min(0.22, spread)), 2)
+
         merged_segs[seg_id] = {
             "id": seg_id,
             "label": str(ai_s.get("label") or base["label"]),
             "used_ratio": round(used_ratio, 2),
             "max_ratio": round(max_ratio, 2),
+            "liquidity": liq,
+            "bid_ask_discount": spread,
+            "retention_grade": grade,
             "new_clp_band": ai_s.get("new_clp_band") or base["new_clp_band"],
             "used_clp_band": ai_s.get("used_clp_band") or base["used_clp_band"],
             "note": str(ai_s.get("note") or ""),
+            "ai_updated": bool(ai_s),
             "local_n": int(loc_s.get("local_n") or 0),
             "local_p25": loc_s.get("local_p25"),
             "local_median": loc_s.get("local_median"),
             "local_p75": loc_s.get("local_p75"),
+            "iqr_pct": int(loc_s.get("iqr_pct") or 0),
+            "stale_pct": int(loc_s.get("stale_pct") or 0),
+            "median_days": loc_s.get("median_days"),
+            "drop_pct": int(loc_s.get("drop_pct") or 0),
         }
 
+    diagnosis = _build_quantitative_diagnosis(merged_segs, saved)
     return {
         "ai_at": saved.get("ai_at"),
         "at": saved.get("at") or db.now(),
         "fresh": is_fresh(saved),
         "dollar_clp": saved.get("dollar_clp"),
-        "summary": str(saved.get("summary") or "Usando referencia base calibrada + estadísticas reales de tus avisos en Chile. Pulsa «Actualizar estudio de mercado» para investigar precios nuevos en tiendas hoy."),
+        "summary": diagnosis["executive_summary"],
+        "diagnosis": diagnosis,
         "sources": saved.get("sources") or [],
         "segments": merged_segs,
     }
 
 
 def segment_context(ficha: dict | None, model_key: str = "", study: dict | None = None, *, title: str = "") -> dict[str, Any]:
-    """Contexto de segmento para una guitarra específica (retención usada %, tope nueva % y banda real de pares)."""
+    """Contexto de segmento para una guitarra específica (retención usada %, tope nueva %, banda real y perfil comercial)."""
     f = ficha or {}
     brand = model_key.split(" ")[0] if model_key else ""
     model = model_key.partition(" ")[2] if model_key else ""
@@ -506,6 +677,10 @@ def segment_context(ficha: dict | None, model_key: str = "", study: dict | None 
         "label": seg.get("label") or seg_id,
         "used_ratio": 0.82 if vintage else float(seg.get("used_ratio") or 0.70),
         "max_ratio": 0.92 if vintage else float(seg.get("max_ratio") or 0.78),
+        "liquidity": seg.get("liquidity") or "media",
+        "retention_grade": seg.get("retention_grade") or "B",
+        "bid_ask_discount": float(seg.get("bid_ask_discount") or 0.09),
+        "note": str(seg.get("note") or ""),
         "peer_low": peer_low,
         "peer_mid": peer_mid,
         "peer_high": peer_high,
@@ -514,17 +689,54 @@ def segment_context(ficha: dict | None, model_key: str = "", study: dict | None 
     }
 
 
-MARKET_STUDY_SYSTEM = """Eres el Agente de Estudio de Mercado Global de guitarras eléctricas para Chile.
-Recibes: el año actual, el dólar observado en CLP, y la lista de segmentos activos en el Hub con las medianas usadas actuales en Chile.
-Usa search_web (3 a 5 búsquedas) para revisar precios NUEVOS actuales en tiendas chilenas (Audiomúsica, Fancy Music, Overdrive, Casa Amarilla, Mercado Libre tienda oficial) y tiendas internacionales de referencia (Sweetwater, Thomann, Reverb Price Guide) para los segmentos más importantes (Ibanez Prestige, Ibanez Signature PIA/JEM, Ibanez J.Custom, ESP E-II, ESP LTD 1000, Fender USA, Gibson Studio/Standard, Jackson Pro/USA, PRS SE, Strandberg, Solar, etc.).
-Tu objetivo es calibrar para cada segmento:
-- used_ratio: fracción justa de una guitarra usada en buen estado (8/10) respecto al precio NUEVA en tienda (entre 0.58 y 0.80; típico 0.65 entrada/media, 0.70 Prestige/Pro/Signature, 0.74 Custom/Boutique).
-- max_ratio: techo máximo razonable de una usada en estado 8/10 frente a nueva de tienda (entre 0.70 y 0.85; nunca 1.0 para guitarras de producción actual).
-- new_clp_band: [min_clp, max_clp] rango típico NUEVA en tienda en Chile (en CLP enteros).
-- used_clp_band: [min_clp, max_clp] rango típico USADA en buen estado en Chile (en CLP enteros).
-- note: 1 frase muy corta (máx. 90 caracteres) con la referencia real hallada (ej. "PIA3761 nueva ~$2.5M–$3.4M; usadas reales ~$1.8M–$2.4M").
-Devuelve SOLO JSON con esta estructura exacta (sin texto fuera del JSON):
-{"summary":"2 a 3 frases en español de Chile resumiendo el estado del mercado hoy y los ratios de depreciación.","sources":["https://..."],"segments":{"ibanez_prestige":{"used_ratio":0.70,"max_ratio":0.78,"new_clp_band":[1700000,2800000],"used_clp_band":[1050000,1950000],"note":"..."}}}"""
+MARKET_STUDY_SYSTEM = """Eres el Economista Jefe y Tasador Senior de Mercado Secundario de Instrumentos Musicales para Chile (nivel consultora / mesa de valoración profesional).
+Recibes JSON con: año actual, dólar observado CLP, y la telemetría real en vivo del inventario usado en Chile por segmento (cantidad de avisos, mediana, P25–P75, dispersión IQR %, % de avisos pegados >45 días, y % de avisos con rebajas de precio).
+
+MARCO TÉCNICO DE COMERCIO QUE DEBES APLICAR:
+1. Arbitraje de Costo de Reposición (Replacement Cost Arbitrage): contrasta el precio NUEVA en tienda chilena (Audiomúsica, Fancy Music, Overdrive, Casa Amarilla, ML tienda oficial) y el costo landed importado (retail USD Sweetwater/Thomann + flete + arancel 6% o TLC USA 0% + IVA 19%) contra lo que se pide usado en Chile. Ninguna guitarra de producción actual usada (8/10, sin garantía de tienda) puede valer razonablemente ≥ 100% del precio nueva.
+2. Curvas de Depreciación por Elasticidad y Gama:
+   - Entrada / masiva (GIO, JS, Squier Bullet/Affinity): alta depreciación (58%–64% usado, techo ~72%).
+   - Gama media continua (LTD 1000, PRS SE, Fender MIM, Ibanez Premium/Axion): depreciación estándar (65%–69% usado, techo ~75%).
+   - Gama alta de producción Japón/USA (Ibanez Prestige, ESP E-II, Fender USA, Gibson Standard, Jackson Pro MIJ): curva plana de retención (69%–72% usado, techo ~78%).
+   - Boutique / Custom Shop / Signature MIJ (Ibanez J.Custom, PIA/JEM, ESP Original, Strandberg, Mayones, Aristides): mayor retención teórica (72%–76%), PERO mercado ilíquido en Chile con spread bid-ask amplio (10%–15% de descuento real al cerrar).
+3. Sesgo de Supervivencia y Microestructura (Asking vs Closing): los avisos sobrevalorados permanecen meses publicados e inflan el promedio visible; las señales de antigüedad (>45 días) y rebajas revelan el poder real de negociación del comprador.
+
+INVESTIGACIÓN WEB (usa search_web en 4 a 6 búsquedas concretas):
+- Verifica precios NUEVOS actuales en tiendas chilenas y globales para los segmentos con mayor peso en el inventario (Ibanez Prestige, PIA/JEM, J.Custom, ESP E-II, LTD 1000, Fender USA, Gibson Studio/Standard, Jackson, PRS SE, Strandberg, etc.).
+
+Devuelve SOLO un objeto JSON válido (sin markdown ni texto fuera del JSON) con esta estructura exacta:
+{
+  "summary": "2 a 3 frases ejecutivas en español de Chile con la tesis macro actual.",
+  "diagnosis": {
+    "market_regime": "comprador|equilibrado|vendedor",
+    "regime_reason": "1 a 2 frases explicando el balance de oferta/demanda, tipo de cambio y liquidez en Chile.",
+    "executive_summary": "3 a 4 frases técnicas y claras resumiendo ciclo del mercado chileno, relación tienda nueva vs usado, y dónde está el mejor valor hoy.",
+    "key_findings": [
+      "Hallazgo 1 concreto con cifras reales halladas en tiendas vs mercado usado...",
+      "Hallazgo 2 sobre arbitraje retail/importación o gamas sobrevaloradas...",
+      "Hallazgo 3 sobre liquidez, inventario estancado o retención de valor...",
+      "Hallazgo 4 práctico para priorizar compras o permutas..."
+    ],
+    "negotiation_playbook": [
+      "Regla táctica 1 con porcentajes concretos de contraoferta según liquidez...",
+      "Regla táctica 2 sobre cómo usar el precio nueva en tienda como ancla...",
+      "Regla táctica 3 sobre cómo filtrar avisos inflados / sesgo de supervivencia..."
+    ]
+  },
+  "sources": ["https://..."],
+  "segments": {
+    "ibanez_prestige": {
+      "used_ratio": 0.70,
+      "max_ratio": 0.78,
+      "liquidity": "media",
+      "bid_ask_discount": 0.09,
+      "retention_grade": "A",
+      "new_clp_band": [1700000, 2800000],
+      "used_clp_band": [1050000, 1950000],
+      "note": "Máx. 110 caracteres: referencia nueva real y diagnóstico comercial del segmento."
+    }
+  }
+}"""
 
 
 def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
@@ -547,11 +759,14 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
                 "muestras_chile": local_segs.get(k, {}).get("local_n", 0),
                 "mediana_usada_chile_clp": local_segs.get(k, {}).get("local_median"),
                 "rango_chile_p25_p75": [local_segs[k]["local_p25"], local_segs[k]["local_p75"]] if k in local_segs else None,
+                "dispersion_iqr_pct": local_segs.get(k, {}).get("iqr_pct"),
+                "avisos_pegados_45d_pct": local_segs.get(k, {}).get("stale_pct"),
+                "avisos_con_rebaja_pct": local_segs.get(k, {}).get("drop_pct"),
             }
             for k in top_segs
         ],
     }
-    log("Estudio de mercado: investigando precios nuevos en tiendas y ratios usado/nuevo por gama…")
+    log("Estudio de mercado: investigando precios nuevos en tiendas, arbitraje de reposición y curvas de depreciación…")
     res = ranker._call(
         json.dumps(ask, ensure_ascii=False),
         model=settings.get("research_model") or "gemini-helium-medium",
@@ -580,6 +795,12 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
             mr = base["max_ratio"]
         ur = round(max(0.55, min(0.82, ur)), 2)
         mr = round(max(ur + 0.05, min(0.88, mr)), 2)
+        liq = raw.get("liquidity") if raw.get("liquidity") in ("alta", "media", "baja") else None
+        grade = raw.get("retention_grade") if raw.get("retention_grade") in ("A", "B", "C") else None
+        try:
+            spread = round(max(0.04, min(0.22, float(raw["bid_ask_discount"]))), 2) if raw.get("bid_ask_discount") is not None else None
+        except (TypeError, ValueError):
+            spread = None
 
         def _band(val, fallback):
             if isinstance(val, list) and len(val) == 2 and all(isinstance(x, (int, float)) and 80_000 <= x <= 20_000_000 for x in val):
@@ -588,13 +809,33 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
                     return [lo, hi]
             return fallback
 
-        clean_segs[seg_id] = {
+        entry: dict[str, Any] = {
             "used_ratio": ur,
             "max_ratio": mr,
             "new_clp_band": _band(raw.get("new_clp_band"), base["new_clp_band"]),
             "used_clp_band": _band(raw.get("used_clp_band"), base["used_clp_band"]),
-            "note": str(raw.get("note") or "").strip()[:140],
+            "note": str(raw.get("note") or "").strip()[:160],
         }
+        if liq:
+            entry["liquidity"] = liq
+        if grade:
+            entry["retention_grade"] = grade
+        if spread is not None:
+            entry["bid_ask_discount"] = spread
+        clean_segs[seg_id] = entry
+
+    raw_diag = got.get("diagnosis") if isinstance(got.get("diagnosis"), dict) else {}
+    clean_diag: dict[str, Any] = {}
+    if raw_diag.get("market_regime") in ("comprador", "equilibrado", "vendedor"):
+        clean_diag["market_regime"] = raw_diag["market_regime"]
+    if raw_diag.get("regime_reason"):
+        clean_diag["regime_reason"] = str(raw_diag["regime_reason"]).strip()[:360]
+    if raw_diag.get("executive_summary"):
+        clean_diag["executive_summary"] = str(raw_diag["executive_summary"]).strip()[:900]
+    if isinstance(raw_diag.get("key_findings"), list):
+        clean_diag["key_findings"] = [str(x).strip()[:260] for x in raw_diag["key_findings"][:6] if str(x).strip()]
+    if isinstance(raw_diag.get("negotiation_playbook"), list):
+        clean_diag["negotiation_playbook"] = [str(x).strip()[:260] for x in raw_diag["negotiation_playbook"][:5] if str(x).strip()]
 
     sources: list[str] = []
     for raw_u in (got.get("sources") or [])[:8]:
@@ -606,7 +847,8 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
     saved = {
         "ai_at": db.now(),
         "dollar_clp": round(rate),
-        "summary": str(got.get("summary") or "").strip()[:600],
+        "summary": str(got.get("summary") or clean_diag.get("executive_summary") or "").strip()[:600],
+        "diagnosis": clean_diag,
         "sources": sources[:6],
         "segments": clean_segs,
     }

@@ -1332,8 +1332,15 @@ function fichaHTML(l) {
       ? ` · rango usado Chile ${clp(b.banda_segmento[0])}–${clp(b.banda_segmento[1])}`
       : "";
     const nTag = b.muestras_segmento ? ` (${b.muestras_segmento} avisos)` : "";
+    const metaParts = [
+      b.liquidez_segmento ? `liquidez ${b.liquidez_segmento}` : "",
+      b.retencion_segmento ? `retención ${b.retencion_segmento}` : "",
+      b.spread_negociacion ? `margen negociación ~${Math.round(b.spread_negociacion * 100)}%` : "",
+    ].filter(Boolean);
+    const metaTag = metaParts.length ? ` · ${metaParts.join(" · ")}` : "";
     const adj = b.ajustado_segmento ? " · ajustado hacia banda del segmento" : "";
-    return `<p class="basis basis-seg"><b>Segmento de mercado:</b> ${esc(b.segmento)}${band}${nTag}${adj}.</p>`;
+    const note = b.nota_segmento ? `<br><span class="muted">${esc(b.nota_segmento)}</span>` : "";
+    return `<p class="basis basis-seg"><b>Segmento de mercado:</b> ${esc(b.segmento)}${band}${nTag}${esc(metaTag)}${adj}.${note}</p>`;
   })() : "";
   const fairLabel = intlBasis ? "Precio justo importada" : "Precio justo";
   const basis = `<p class="basis">${price ? `<b>${fairLabel} según</b> ${esc(price)}${intlBasis && !b.usd?.length ? " + costos de importación" : ""}${b.otra_version ? ". Este aviso parece otra versión del modelo, así que se tasó aparte" : ""}.`
@@ -1802,8 +1809,90 @@ async function loadSettings() {
   api("/api/app").then(applyRuntimeMode).catch(() => {});
 }
 
+const REGIME_LABEL = {
+  comprador: ["Mercado de comprador", "pos"],
+  equilibrado: ["Mercado equilibrado", "mid"],
+  vendedor: ["Mercado de vendedor", "warn"],
+};
+
+function renderStudyRows(segs) {
+  return segs.map((s) => {
+    const pct = Math.round((s.used_ratio || 0.7) * 100);
+    const cap = Math.round((s.max_ratio || 0.78) * 100);
+    const lo = s.local_n >= 3 && s.local_p25 ? s.local_p25 : s.used_clp_band?.[0];
+    const hi = s.local_n >= 3 && s.local_p75 ? s.local_p75 : s.used_clp_band?.[1];
+    const band = lo && hi ? `${clp(lo)}–${clp(hi)}` : "—";
+    const liq = s.liquidity || "media";
+    const grade = s.retention_grade || "B";
+    const spread = s.bid_ask_discount ? `-${Math.round(s.bid_ask_discount * 100)}%` : "—";
+    return `<tr title="${esc(s.note || "")}">
+      <td><b>${esc(s.label)}</b>${s.ai_updated ? ' <span class="study-ai-dot" title="Calibrado por IA">✦</span>' : ""}${s.note ? `<div class="study-note-sub">${esc(s.note)}</div>` : ""}</td>
+      <td>${pct}% <span class="muted">(máx ${cap}%)</span></td>
+      <td>${esc(band)}</td>
+      <td><span class="study-pill liq-${esc(liq)}">${esc(liq)}</span> <span class="muted">${esc(spread)}</span></td>
+      <td><span class="study-grade g-${esc(grade)}">${esc(grade)}</span></td>
+      <td>${s.local_n || 0}</td>
+    </tr>`;
+  }).join("");
+}
+
+function openMarketStudyModal() {
+  const data = state.marketStudy;
+  if (!data) return;
+  const diag = data.diagnosis || {};
+  const k = diag.kpis || {};
+  const [regLabel, regCls] = REGIME_LABEL[diag.market_regime] || REGIME_LABEL.equilibrado;
+  const segs = Object.values(data.segments || {})
+    .filter((s) => (s.local_n || 0) > 0 || s.ai_updated)
+    .sort((a, b) => (b.local_n || 0) - (a.local_n || 0) || a.label.localeCompare(b.label));
+  const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
+  const srcs = (data.sources || []).filter((u) => u.startsWith("https://") && host(u))
+    .map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`).join(" · ");
+  const findings = (diag.key_findings || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  const playbook = (diag.negotiation_playbook || []).map((x) => `<li>${esc(x)}</li>`).join("");
+  const card = $("#modal-card");
+  card.innerHTML = `<div class="modal-body single-col study-report-modal">
+    <button class="modal-close" data-close aria-label="Cerrar">✕</button>
+    <div class="study-report-head">
+      <div>
+        <span class="eyebrow">✦ INFORME DE MERCADO · CHILE &amp; GLOBAL</span>
+        <h2>Diagnóstico comercial de guitarras usadas</h2>
+        <p class="muted" style="margin:4px 0 0;font-size:13px">${data.ai_at ? `Investigación IA actualizada ${ago(data.ai_at)}` : "Diagnóstico cuantitativo en vivo desde tu inventario en Chile (pulsa «Actualizar estudio IA» para añadir auditoría web de tiendas)"} · ${data.dollar_clp ? `Dólar ref. ${clp(data.dollar_clp)}` : ""}</p>
+      </div>
+      <span class="study-regime ${regCls}">${esc(regLabel)}</span>
+    </div>
+    <div class="study-kpis">
+      <div class="study-kpi"><small>Avisos analizados</small><b>${k.total_listings ?? 0}</b></div>
+      <div class="study-kpi"><small>Segmentos activos</small><b>${k.active_segments ?? segs.length}</b></div>
+      <div class="study-kpi"><small>Inventario &gt;45 días</small><b>${k.stale_pct ?? 0}%</b></div>
+      <div class="study-kpi"><small>Con rebaja reciente</small><b>${k.drop_pct ?? 0}%</b></div>
+      <div class="study-kpi"><small>Dispersión IQR media</small><b>${k.avg_iqr_pct ?? 0}%</b></div>
+    </div>
+    <div class="study-report-box">
+      <h4>Tesis ejecutiva</h4>
+      <p>${esc(diag.executive_summary || data.summary || "")}</p>
+      ${diag.regime_reason ? `<p class="muted" style="margin:6px 0 0;font-size:13px"><b>Balance oferta/demanda:</b> ${esc(diag.regime_reason)}</p>` : ""}
+    </div>
+    <div class="study-report-cols">
+      ${findings ? `<div class="study-report-box"><h4>Hallazgos clave de mercado</h4><ul class="study-bullets">${findings}</ul></div>` : ""}
+      ${playbook ? `<div class="study-report-box"><h4>Reglas de negociación (bid-ask)</h4><ul class="study-bullets">${playbook}</ul></div>` : ""}
+    </div>
+    <h4 style="margin:16px 0 8px">Bandas calibradas por segmento (${segs.length})</h4>
+    <div class="study-table-wrap">
+      <table class="study-table">
+        <thead><tr><th>Segmento</th><th>Usado / Máx</th><th>Rango Chile</th><th>Liquidez / Spread</th><th>Ret.</th><th>Avisos</th></tr></thead>
+        <tbody>${renderStudyRows(segs)}</tbody>
+      </table>
+    </div>
+    ${srcs ? `<p class="muted" style="margin:12px 0 0;font-size:12px">Fuentes de tiendas y mercado consultadas: ${srcs}</p>` : ""}
+  </div>`;
+  $("#modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
 async function loadMarketStudy() {
   const sum = $("#market-study-summary");
+  const diagBox = $("#market-study-diag");
   const box = $("#market-study-table");
   const meta = $("#market-study-meta");
   const btn = $("#btn-market-study");
@@ -1811,34 +1900,36 @@ async function loadMarketStudy() {
   if (btn) btn.classList.toggle("hidden", !!state.cloud);
   try {
     const data = await api("/api/market-study");
+    state.marketStudy = data;
+    const diag = data.diagnosis || {};
+    const k = diag.kpis || {};
+    const [regLabel, regCls] = REGIME_LABEL[diag.market_regime] || REGIME_LABEL.equilibrado;
     const segs = Object.values(data.segments || {})
       .filter((s) => (s.local_n || 0) > 0 || s.ai_updated)
       .sort((a, b) => (b.local_n || 0) - (a.local_n || 0) || a.label.localeCompare(b.label));
     const aiTag = data.ai_at
-      ? `Última investigación IA: ${ago(data.ai_at)} · `
-      : "Usando calibración base + telemetría local en vivo · ";
+      ? `Auditoría IA: ${ago(data.ai_at)} · `
+      : "Telemetría en vivo + calibración base · ";
     if (meta) meta.textContent = `${aiTag}${segs.length} segmentos activos en Chile.`;
-    sum.textContent = data.summary || "Cada guitarra usa su segmento, el techo de precio nueva en tienda (~70 % objetivo usado) y los precios históricos para evitar valoraciones infladas.";
+    if (diagBox) {
+      const topFindings = (diag.key_findings || []).slice(0, 2).map((x) => `<li>${esc(x)}</li>`).join("");
+      diagBox.innerHTML = `<div class="study-diag-strip">
+        <span class="study-regime ${regCls}">${esc(regLabel)}</span>
+        <span class="study-mini-kpi"><b>${k.total_listings ?? 0}</b> avisos</span>
+        <span class="study-mini-kpi"><b>${k.stale_pct ?? 0}%</b> &gt;45d</span>
+        <span class="study-mini-kpi"><b>${k.drop_pct ?? 0}%</b> rebajas</span>
+        <span class="study-mini-kpi">IQR <b>${k.avg_iqr_pct ?? 0}%</b></span>
+      </div>${topFindings ? `<ul class="study-bullets compact">${topFindings}</ul>` : ""}`;
+    }
+    sum.textContent = diag.executive_summary || data.summary || "";
     if (!segs.length) {
       box.innerHTML = `<p class="muted" style="font-size:12.5px;margin:4px 0 0">Aún no hay suficientes avisos locales clasificados por segmento.</p>`;
       return;
     }
-    const top = segs.slice(0, 12);
+    const top = segs.slice(0, 8);
     box.innerHTML = `<table class="study-table">
-      <thead><tr><th>Segmento</th><th>Usado</th><th>Rango Chile</th><th>Avisos</th></tr></thead>
-      <tbody>${top.map((s) => {
-        const pct = Math.round((s.used_ratio || 0.7) * 100);
-        const cap = Math.round((s.max_ratio || 0.78) * 100);
-        const lo = s.local_n >= 3 && s.local_p25 ? s.local_p25 : s.used_clp_band?.[0];
-        const hi = s.local_n >= 3 && s.local_p75 ? s.local_p75 : s.used_clp_band?.[1];
-        const band = lo && hi ? `${clp(lo)}–${clp(hi)}` : "—";
-        return `<tr>
-          <td><b>${esc(s.label)}</b>${s.ai_updated ? ' <span class="study-ai-dot" title="Calibrado por IA">✦</span>' : ""}</td>
-          <td>${pct}% <span class="muted">(máx ${cap}%)</span></td>
-          <td>${esc(band)}</td>
-          <td>${s.local_n || 0}</td>
-        </tr>`;
-      }).join("")}</tbody>
+      <thead><tr><th>Segmento</th><th>Usado / Máx</th><th>Rango Chile</th><th>Liquidez / Spread</th><th>Ret.</th><th>Avisos</th></tr></thead>
+      <tbody>${renderStudyRows(top)}</tbody>
     </table>`;
   } catch {
     sum.textContent = "No se pudo cargar el estudio de mercado.";
@@ -2516,6 +2607,7 @@ function bind() {
   });
   $("#btn-refresh-balances").addEventListener("click", () => loadProviderBalances(true).catch((e) => toast(e.message, true)));
   $("#btn-market-study")?.addEventListener("click", () => startJob("/api/market-study/run"));
+  $("#btn-market-report")?.addEventListener("click", () => openMarketStudyModal());
   $("#btn-rerank-all").addEventListener("click", () => {
     if (confirm("Esto vuelve a analizar todos los avisos visibles con tu plan Google. ¿Seguir?"))
       startJob("/api/rank", { all: true });

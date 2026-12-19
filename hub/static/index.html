@@ -698,10 +698,14 @@
             <div class="balance-heading">
               <div>
                 <h3>📊 Estudio de mercado global</h3>
-                <p class="muted" id="market-study-meta">Calibración por marca y serie (techo precio nueva + retención usado ~70 % + bandas reales en Chile).</p>
+                <p class="muted" id="market-study-meta">Diagnóstico macro, arbitraje tienda nueva vs usado y bandas reales en Chile.</p>
               </div>
-              <button id="btn-market-study" class="btn primary sm" type="button">✦ Actualizar estudio (IA)</button>
+              <div class="study-head-actions">
+                <button id="btn-market-report" class="btn ghost sm" type="button">📄 Ver diagnóstico</button>
+                <button id="btn-market-study" class="btn primary sm" type="button">✦ Actualizar estudio (IA)</button>
+              </div>
             </div>
+            <div id="market-study-diag"></div>
             <p class="muted" id="market-study-summary" style="font-size:12.5px;margin:8px 0">Cargando estudio de mercado…</p>
             <div class="study-table-wrap" id="market-study-table"></div>
           </div>

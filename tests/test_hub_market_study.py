@@ -153,10 +153,20 @@ class MarketStudyTest(unittest.TestCase):
             "_used_search": True,
             "result": json.dumps({
                 "summary": "Mercado chileno estable: Ibanez Prestige retiene ~70% usada.",
+                "diagnosis": {
+                    "market_regime": "comprador",
+                    "regime_reason": "Inventario lento en gamas altas permite contraofertar 10%-12%.",
+                    "executive_summary": "El mercado chileno muestra prima en avisos publicados frente al precio de tienda nueva.",
+                    "key_findings": ["Ibanez Prestige nueva en tienda ronda $1.9M-$2.5M; usadas reales cierran en $1.2M-$1.6M."],
+                    "negotiation_playbook": ["Ancla siempre contra precio nueva en tienda chilena con garantía."],
+                },
                 "segments": {
                     "ibanez_prestige": {
                         "used_ratio": 0.69,
                         "max_ratio": 0.77,
+                        "liquidity": "media",
+                        "bid_ask_discount": 0.10,
+                        "retention_grade": "A",
                         "new_clp_band": [1_550_000, 2_550_000],
                         "used_clp_band": [950_000, 1_650_000],
                         "note": "Audiomusica y Reverb coinciden en 69% usado.",
@@ -174,9 +184,16 @@ class MarketStudyTest(unittest.TestCase):
         resp = client.get("/api/market-study")
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
-        self.assertIn("Ibanez Prestige", body["summary"])
-        self.assertEqual(body["segments"]["ibanez_prestige"]["used_ratio"], 0.69)
-        self.assertEqual(body["segments"]["ibanez_prestige"]["max_ratio"], 0.77)
+        self.assertEqual(body["diagnosis"]["market_regime"], "comprador")
+        self.assertEqual(body["diagnosis"]["source"], "ai+telemetry")
+        self.assertTrue(body["diagnosis"]["key_findings"])
+        self.assertTrue(body["diagnosis"]["negotiation_playbook"])
+        seg = body["segments"]["ibanez_prestige"]
+        self.assertEqual(seg["used_ratio"], 0.69)
+        self.assertEqual(seg["max_ratio"], 0.77)
+        self.assertEqual(seg["liquidity"], "media")
+        self.assertEqual(seg["retention_grade"], "A")
+        self.assertEqual(seg["bid_ask_discount"], 0.10)
 
 
 if __name__ == "__main__":

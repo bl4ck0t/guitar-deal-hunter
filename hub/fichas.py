@@ -205,6 +205,14 @@ def value(
     if seg_ctx:
         out["segmento"] = seg_ctx["label"]
         out["ratio_usado"] = round(used_ratio, 2)
+        if seg_ctx.get("liquidity"):
+            out["liquidez_segmento"] = seg_ctx["liquidity"]
+        if seg_ctx.get("retention_grade"):
+            out["retencion_segmento"] = seg_ctx["retention_grade"]
+        if seg_ctx.get("bid_ask_discount"):
+            out["spread_negociacion"] = round(float(seg_ctx["bid_ask_discount"]), 2)
+        if seg_ctx.get("note"):
+            out["nota_segmento"] = seg_ctx["note"]
         if seg_ctx.get("peer_low") and seg_ctx.get("peer_high"):
             out["banda_segmento"] = [int(seg_ctx["peer_low"]), int(seg_ctx["peer_high"])]
         if seg_ctx.get("peer_n"):

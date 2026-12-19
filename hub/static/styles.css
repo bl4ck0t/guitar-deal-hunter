@@ -1639,10 +1639,27 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
 .study-report-box h4 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); }
 .study-report-box p { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .study-report-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.strat-panel { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.strat-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.strat-meta { font-size: 12px; color: var(--text-3); }
+.strat-diag { padding: 8px 11px; border-radius: 10px; font-size: 12.5px; margin-bottom: 10px; border: 1px solid var(--border); background: rgba(255,255,255,.03); }
+.strat-diag.tone-pos { background: rgba(16,185,129,.1); border-color: rgba(16,185,129,.32); color: #a7f3d0; }
+.strat-diag.tone-mid { background: rgba(99,102,241,.12); border-color: rgba(99,102,241,.32); color: #c7d2fe; }
+.strat-diag.tone-neg { background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.35); color: #fde68a; }
+.strat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.strat-card { display: flex; flex-direction: column; gap: 5px; padding: 11px 12px; border-radius: 12px; background: rgba(255,255,255,.025); border: 1px solid var(--border); }
+.strat-card.is-active { border-color: rgba(124,92,255,.6); background: rgba(124,92,255,.08); }
+.strat-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.strat-name { font-weight: 600; color: var(--text); }
+.strat-time { font-size: 11px; color: var(--text-3); white-space: nowrap; }
+.strat-price { font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+.strat-close { font-size: 11.5px; color: var(--text-2); }
+.strat-tip { margin: 2px 0 6px; font-size: 11.5px; line-height: 1.4; color: var(--text-3); flex: 1; }
+.strat-card .btn { align-self: flex-start; }
 @media (max-width: 720px) {
   .study-report-modal { padding: 18px 16px calc(28px + env(safe-area-inset-bottom)); max-height: 100dvh; }
   .study-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .study-report-cols { grid-template-columns: 1fr; }
+  .study-report-cols, .strat-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }

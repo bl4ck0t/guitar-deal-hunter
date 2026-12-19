@@ -170,13 +170,27 @@ def trade_value(g: dict) -> int:
     return int(g.get("valor_permuta") or effective_value(g) or 0)
 
 
-def sale(g: dict) -> dict:
-    """En cuánto venderla, a partir de lo que vale este ejemplar."""
+def sale(g: dict, study: dict | None = None) -> dict:
+    """Estrategias comerciales de publicación (rápida, óptima, paciente máx. profit, permuta) calibradas con el Estudio de Mercado."""
+    from . import market_study
+    from .scoring import fair_price
+
     v = effective_value(g)
+    mk = f"{g.get('marca') or ''} {g.get('modelo') or ''}".strip().lower()
+    ficha_hint = {"nombre": f"{g.get('marca') or ''} {g.get('modelo') or ''}".strip(), "origen": g.get("origen"), "anios": g.get("anio")}
+    seg_ctx = market_study.segment_context(ficha_hint, mk, study, title=f"{g.get('marca') or ''} {g.get('modelo') or ''} {g.get('anio') or ''}") if (v or study is not None) else None
+
+    estimada_segmento = False
     if not v:
-        return {}
+        # Si aún no está tasada ni tiene valor manual, usa la mediana del segmento en Chile ajustada por estado como referencia preliminar.
+        if seg_ctx and seg_ctx.get("peer_mid"):
+            v = fair_price(int(seg_ctx["peer_mid"]), float(g.get("estado") or 8))
+            estimada_segmento = True
+        else:
+            return {}
+
     r = lambda x: int(round(x / 10000) * 10000)
-    out: dict[str, Any] = {"publicar": r(v * 1.08), "rapida": r(v * 0.9), "justo": r(v)}
+    out: dict[str, Any] = {"publicar": r(v * 1.08), "rapida": r(v * 0.9), "justo": r(v), "estimada_segmento": estimada_segmento}
     p = g.get("precio_venta")
     if g.get("venta") and p:
         d = (p - v) / v
@@ -190,6 +204,15 @@ def sale(g: dict) -> dict:
                 else "barato: podrías pedir más"
             ),
         }
+    respaldo = g.get("respaldo") if isinstance(g.get("respaldo"), dict) else {}
+    strat = market_study.selling_strategies(
+        v,
+        seg_ctx,
+        nueva_clp=respaldo.get("nueva_clp"),
+        current_ask=p,
+        on_sale=bool(g.get("venta")),
+    )
+    out.update(strat)
     return out
 
 
@@ -922,24 +945,27 @@ def _normalize_guitar(it: dict, prev: dict) -> dict:
     return g
 
 
-def _enrich_guitar(g: dict) -> dict:
+def _enrich_guitar(g: dict, study: dict | None = None) -> dict:
     own = _own_photo_names(g)
     return {
         **g,
         "fotos_propias": own,
         "valor_efectivo": effective_value(g),
         "valor_permuta_efectivo": trade_value(g),
-        "venta_sugerida": sale(g),
+        "venta_sugerida": sale(g, study=study),
     }
 
 
 def view() -> dict:
+    from . import market_study
+
     gs = guitars()
     s = db.get_settings()
+    study = market_study.get_study()
     total = sum(effective_value(g) for g in gs)
     offer = sum(trade_value(g) for g in gs if g.get("permuta") in (True, "si"))
     return {
-        "guitars": [_enrich_guitar(g) for g in gs],
+        "guitars": [_enrich_guitar(g, study=study) for g in gs],
         "total": total,
         "en_permuta": offer,
         "roles": _roles_view(gs),

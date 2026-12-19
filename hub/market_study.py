@@ -689,6 +689,148 @@ def segment_context(ficha: dict | None, model_key: str = "", study: dict | None 
     }
 
 
+def selling_strategies(
+    fair_clp: int | float,
+    seg_ctx: dict[str, Any] | None = None,
+    *,
+    nueva_clp: int | float | None = None,
+    current_ask: int | float | None = None,
+    on_sale: bool = False,
+) -> dict[str, Any]:
+    """Asesor comercial para publicar tus propias guitarras según objetivo (efectivo rápido, óptima, paciente máx. profit, permuta)."""
+    v = int(round(float(fair_clp or 0)))
+    if v <= 0:
+        return {}
+    r10 = lambda x: max(10_000, int(round(float(x) / 10_000) * 10_000))
+    ctx = seg_ctx or {}
+    liq = str(ctx.get("liquidity") or "media")
+    grade = str(ctx.get("retention_grade") or "B")
+    spread = float(ctx.get("bid_ask_discount") or 0.09)
+    vintage = bool(ctx.get("is_vintage"))
+    n_clp = int(round(float(nueva_clp))) if nueva_clp and float(nueva_clp) >= 80_000 else None
+
+    # 1) Venta rápida (efectivo ya): entra agresiva para cortar la fila
+    fast_mult = 0.90 if liq == "alta" else 0.88 if liq == "media" else 0.85
+    fast_ask = r10(v * fast_mult)
+    fast_close_lo = r10(fast_ask * 0.94)
+    fast_close_hi = fast_ask
+    fast_time = "3–10 días" if liq == "alta" else "1–2 semanas" if liq == "media" else "2–4 semanas"
+
+    # 2) Venta óptima (precio justo + colchón real de negociación bid-ask)
+    opt_ask = r10(v / max(0.80, 1.0 - spread))
+    if n_clp and not vintage:
+        opt_ask = min(opt_ask, r10(n_clp * 0.86))
+    opt_close_lo = r10(v * 0.96)
+    opt_close_hi = r10(v * 1.03)
+    opt_time = "2–3 semanas" if liq == "alta" else "3–6 semanas" if liq == "media" else "1–2 meses"
+
+    # 3) Venta paciente (máximo retorno): apunta a la parte alta sin quedar ridícula frente a tienda nueva
+    pat_mult = 1.18 if liq == "alta" else 1.22 if liq == "media" else 1.25
+    raw_pat = r10(v * pat_mult)
+    tope_tienda = False
+    if n_clp and not vintage:
+        cap_store = r10(n_clp * 0.92)
+        if raw_pat > cap_store:
+            pat_ask = max(opt_ask, cap_store)
+            tope_tienda = True
+        else:
+            pat_ask = raw_pat
+    else:
+        pat_ask = raw_pat
+    pat_close_lo = r10(v * 1.06)
+    pat_close_hi = r10(min(pat_ask * 0.96, v * 1.16))
+    if pat_close_hi < pat_close_lo:
+        pat_close_hi = pat_ask
+    pat_time = "1–2 meses" if liq == "alta" else "2–4 meses" if liq == "media" else "3–6+ meses"
+
+    # 4) Valor de referencia en permuta (estándar +11% sobre efectivo en Chile)
+    trade_ask = r10(v * 1.11)
+    if n_clp and not vintage:
+        trade_ask = min(trade_ask, r10(n_clp * 0.90))
+
+    estrategias = [
+        {
+            "id": "rapida",
+            "nombre": "Venta rápida · efectivo ya",
+            "icono": "⚡",
+            "publicar": fast_ask,
+            "cierre_min": fast_close_lo,
+            "cierre_max": fast_close_hi,
+            "tiempo": fast_time,
+            "modo": "venta",
+            "tactica": "Entra bajo la mediana para cerrar sin esperas; aclara «solo efectivo/transferencia, precio firme».",
+        },
+        {
+            "id": "equilibrada",
+            "nombre": "Venta óptima · precio justo",
+            "icono": "⚖️",
+            "publicar": opt_ask,
+            "cierre_min": opt_close_lo,
+            "cierre_max": opt_close_hi,
+            "tiempo": opt_time,
+            "modo": "venta",
+            "tactica": f"Incorpora el margen real de regateo en Chile (~{round(spread * 100)}%) para cerrar en torno al valor justo.",
+        },
+        {
+            "id": "paciente",
+            "nombre": "Venta paciente · máx. profit",
+            "icono": "💎",
+            "publicar": pat_ask,
+            "cierre_min": pat_close_lo,
+            "cierre_max": pat_close_hi,
+            "tiempo": pat_time,
+            "modo": "venta",
+            "tope_tienda": tope_tienda,
+            "tactica": (
+                "Acotada bajo el precio de tienda nueva para no perder credibilidad; ideal si no te urge vender."
+                if tope_tienda
+                else "Sin apuro: apunta al comprador específico que busca este ejemplar y acepta esperar ofertas serias."
+            ),
+        },
+        {
+            "id": "permuta",
+            "nombre": "Referencia en permuta",
+            "icono": "⇄",
+            "publicar": trade_ask,
+            "cierre_min": v,
+            "cierre_max": trade_ask,
+            "tiempo": "Según cruce",
+            "modo": "permuta",
+            "tactica": "Estándar del mercado chileno (+10–12% sobre efectivo) para cruzar diferencias con otras guitarras.",
+        },
+    ]
+
+    diagnostico = None
+    if on_sale and current_ask and float(current_ask) >= 10_000:
+        ask_i = int(round(float(current_ask)))
+        diff_pct = round(((ask_i - v) / v) * 100)
+        if n_clp and not vintage and ask_i >= n_clp * 0.95:
+            est_match, msg, tone = "sobre_tienda", "Sobre o pegado al precio nueva en tienda: riesgo alto de quedar sin interesados.", "neg"
+        elif ask_i <= fast_ask * 1.02:
+            est_match, msg, tone = "rapida", "Calza con «Venta rápida»: muy competitiva, debiera moverse pronto.", "pos"
+        elif ask_i <= opt_ask * 1.05:
+            est_match, msg, tone = "equilibrada", "Calza con «Venta óptima»: buen equilibrio entre velocidad y margen de negociación.", "pos"
+        elif ask_i <= pat_ask * 1.06:
+            est_match, msg, tone = "paciente", "Calza con «Venta paciente (máx. profit)»: requiere paciencia hasta encontrar al comprador indicado.", "mid"
+        else:
+            est_match, msg, tone = "muy_caro", "Por sobre incluso la estrategia paciente: espera meses de espera o contraofertas fuertes.", "neg"
+        diagnostico = {"estrategia": est_match, "diff": diff_pct, "nota": msg, "tono": tone}
+
+    return {
+        "estrategias": estrategias,
+        "diagnostico_aviso": diagnostico,
+        "perfil_comercial": {
+            "segmento": ctx.get("label") or "Mercado general",
+            "liquidez": liq,
+            "retencion": grade,
+            "spread_pct": round(spread * 100),
+            "banda_chile": [ctx["peer_low"], ctx["peer_high"]] if ctx.get("peer_low") and ctx.get("peer_high") else None,
+            "nueva_clp": n_clp,
+            "nota": str(ctx.get("note") or ""),
+        },
+    }
+
+
 MARKET_STUDY_SYSTEM = """Eres el Economista Jefe y Tasador Senior de Mercado Secundario de Instrumentos Musicales para Chile (nivel consultora / mesa de valoración profesional).
 Recibes JSON con: año actual, dólar observado CLP, y la telemetría real en vivo del inventario usado en Chile por segmento (cantidad de avisos, mediana, P25–P75, dispersión IQR %, % de avisos pegados >45 días, y % de avisos con rebajas de precio).
 

@@ -195,6 +195,33 @@ class MarketStudyTest(unittest.TestCase):
         self.assertEqual(seg["retention_grade"], "A")
         self.assertEqual(seg["bid_ask_discount"], 0.10)
 
+    def test_selling_strategies_fast_optimal_patient_trade_and_store_cap(self):
+        seg_ctx = {
+            "label": "Ibanez J.Custom (Japón)",
+            "liquidity": "baja",
+            "retention_grade": "A",
+            "bid_ask_discount": 0.12,
+            "peer_low": 2_200_000,
+            "peer_high": 3_400_000,
+            "is_vintage": False,
+        }
+        res = market_study.selling_strategies(
+            2_500_000,
+            seg_ctx,
+            nueva_clp=3_200_000,
+            current_ask=3_000_000,
+            on_sale=True,
+        )
+        by_id = {s["id"]: s for s in res["estrategias"]}
+        self.assertEqual(set(by_id.keys()), {"rapida", "equilibrada", "paciente", "permuta"})
+        # Orden económico lógico: rápida < justa < equilibrada <= paciente (topada bajo 92% de tienda nueva)
+        self.assertLess(by_id["rapida"]["publicar"], 2_500_000)
+        self.assertGreater(by_id["equilibrada"]["publicar"], 2_500_000)
+        self.assertGreaterEqual(by_id["paciente"]["publicar"], by_id["equilibrada"]["publicar"])
+        self.assertTrue(by_id["paciente"]["tope_tienda"])
+        self.assertLessEqual(by_id["paciente"]["publicar"], 2_950_000)
+        self.assertEqual(res["diagnostico_aviso"]["estrategia"], "paciente")
+
 
 if __name__ == "__main__":
     unittest.main()

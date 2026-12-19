@@ -3215,14 +3215,47 @@ function renderSetupModal() {
           ${g.valor_ejemplar
             ? `Estado ${g.estado}/10${b.usd?.length ? ` · afuera US$${[...new Set(b.usd)].join("–")}` : ""}${g.avisos_chile ? ` · ${g.avisos_chile} publicadas en Chile` : ""}${g.tasada_at ? ` · tasada ${timeAgo(g.tasada_at)}` : ""}`
             : `Usando tu valor manual estimado (estado ${g.estado}/10).`}
-        </p>
-        <div class="tnums snums" style="margin-top:10px">
-          <div><small>Publícala en</small><b>${clp(v.publicar)}</b></div>
-          <div><small>Valor justo</small><b>${clp(v.justo)}</b></div>
-          <div><small>Venta rápida</small><b>${clp(v.rapida)}</b></div>
-          ${tp ? `<div><small>Tu precio publicado</small><b class="${Math.abs(tp.diff) <= 12 ? "pos" : "neg"}">${clp(g.precio_venta)} · ${tp.diff > 0 ? "+" : ""}${tp.diff}%</b><span class="muted">${esc(tp.nota)}</span></div>` : ""}
-        </div>`
-      : `<p class="muted" style="margin:8px 0 0;font-size:13px">${g.tasada_at ? "No se encontraron suficientes avisos comparables para calcular un precio automático. Puedes reintentar o ingresar tu valor estimado manual en «Editar ficha»." : "Pulsa «Tasar ahora» para investigar especificaciones y precio real en Chile/Reverb, o edita un valor manual."}</p>`}
+        </p>`
+      : `<p class="muted" style="margin:8px 0 0;font-size:13px">${g.tasada_at ? "No se encontraron suficientes avisos comparables para calcular un precio automático. Puedes reintentar o ingresar tu valor estimado manual en «Editar ficha»." : "Pulsa «Tasar ahora» para investigar especificaciones y precio exacto del modelo; mientras tanto el Economista usa la referencia real de su segmento en Chile."}</p>`}
+      ${(val || (Array.isArray(v.estrategias) && v.estrategias.length)) ? `
+        <div class="strat-panel">
+          <div class="strat-head">
+            <span class="eyebrow" style="margin:0">💼 ESTRATEGIA DE PUBLICACIÓN · ECONOMISTA${v.estimada_segmento ? " (PRELIMINAR POR SEGMENTO)" : ""}</span>
+            ${v.perfil_comercial ? `<span class="strat-meta">${esc(v.perfil_comercial.segmento)} · liquidez <b>${esc(v.perfil_comercial.liquidez)}</b> · retención <b>${esc(v.perfil_comercial.retencion)}</b> · spread ~${v.perfil_comercial.spread_pct}%</span>` : ""}
+          </div>
+          ${v.diagnostico_aviso ? `<div class="strat-diag tone-${esc(v.diagnostico_aviso.tono || "mid")}">
+            <b>Tu aviso actual (${clp(g.precio_venta)} · ${v.diagnostico_aviso.diff > 0 ? "+" : ""}${v.diagnostico_aviso.diff}%):</b> ${esc(v.diagnostico_aviso.nota)}
+          </div>` : tp ? `<div class="strat-diag tone-${Math.abs(tp.diff) <= 12 ? "pos" : "neg"}">
+            <b>Tu aviso actual (${clp(g.precio_venta)} · ${tp.diff > 0 ? "+" : ""}${tp.diff}%):</b> ${esc(tp.nota)}
+          </div>` : ""}
+          ${Array.isArray(v.estrategias) && v.estrategias.length ? `
+          <div class="strat-grid">
+            ${v.estrategias.map((st) => {
+              const isMatch = v.diagnostico_aviso?.estrategia === st.id;
+              const isApplied = st.modo === "permuta"
+                ? (g.valor_permuta && Math.abs(g.valor_permuta - st.publicar) < 5000)
+                : (g.venta && g.precio_venta && Math.abs(g.precio_venta - st.publicar) < 5000);
+              const cierreTxt = st.cierre_min && st.cierre_max && st.cierre_min !== st.cierre_max
+                ? `${clp(st.cierre_min)}–${clp(st.cierre_max)}`
+                : clp(st.cierre_max || st.publicar);
+              return `<div class="strat-card ${isMatch || isApplied ? "is-active" : ""}">
+                <div class="strat-top">
+                  <span class="strat-name">${esc(st.icono || "")} ${esc(st.nombre)}</span>
+                  <span class="strat-time">${esc(st.tiempo || "")}</span>
+                </div>
+                <div class="strat-price">${clp(st.publicar)}</div>
+                <div class="strat-close">${st.modo === "permuta" ? "Base efectivo" : "Cierre estimado"}: <b>${esc(cierreTxt)}</b>${st.tope_tienda ? ` · <span class="basis-cap">tope tienda</span>` : ""}</div>
+                <p class="strat-tip">${esc(st.tactica || "")}</p>
+                <button type="button" class="btn sm ${isApplied ? "primary" : "ghost"}" data-smact="apply-strategy" data-price="${st.publicar}" data-mode="${esc(st.modo || "venta")}" data-sname="${esc(st.nombre)}">${isApplied ? "✓ Precio aplicado" : st.modo === "permuta" ? "Fijar valor permuta" : "Publicar a este precio"}</button>
+              </div>`;
+            }).join("")}
+          </div>` : `
+          <div class="tnums snums" style="margin-top:10px">
+            <div><small>Publícala en</small><b>${clp(v.publicar)}</b></div>
+            <div><small>Valor justo</small><b>${clp(v.justo)}</b></div>
+            <div><small>Venta rápida</small><b>${clp(v.rapida)}</b></div>
+          </div>`}
+        </div>` : ""}
     </div>
 
     ${(userSpecs.length || hubSpecs.length) ? `
@@ -3440,6 +3473,20 @@ function bindSetup() {
     if (act === "picker-close") {
       state.setupPickerOpen = false;
       renderSetupModal();
+      return;
+    }
+    if (act === "apply-strategy") {
+      const price = Number(btn.dataset.price || 0);
+      const mode = btn.dataset.mode || "venta";
+      const sname = btn.dataset.sname || "estrategia";
+      if (!price) return;
+      try {
+        const body = mode === "permuta" ? { valor_permuta: price } : { venta: true, precio_venta: price };
+        const res = await api(`/api/setup/${encodeURIComponent(gid)}`, { method: "PATCH", body });
+        await loadSetup(res);
+        renderSetupModal();
+        toast(mode === "permuta" ? `Valor en permuta fijado en ${clp(price)} ✓` : `Publicación fijada en ${clp(price)} (${sname}) ✓`);
+      } catch (err) { toast(err.message, true); }
       return;
     }
     if (act === "value") {

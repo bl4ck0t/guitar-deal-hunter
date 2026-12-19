@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from hub import db, fichas, market_study, ranker, server
+from hub import db, fichas, jobs, market_study, ranker, server, trade
 
 
 class MarketStudyTest(unittest.TestCase):
@@ -221,6 +221,45 @@ class MarketStudyTest(unittest.TestCase):
         self.assertTrue(by_id["paciente"]["tope_tienda"])
         self.assertLessEqual(by_id["paciente"]["publicar"], 2_950_000)
         self.assertEqual(res["diagnostico_aviso"]["estrategia"], "paciente")
+
+    def test_trade_card_uses_ficha_images_without_photos_name_error_and_logs_details(self):
+        # Regresión del bug `NameError: name 'photos' is not defined` en trade.card() al tasar en Mi setup.
+        db.save_ficha("ibanez rg8420zd", {
+            "ok": True,
+            "nombre": "Ibanez J.Custom RG8420ZD",
+            "origen": "Japón",
+            "precios_at": db.now(),
+            "usd": [2400, 2800],
+            "usd_mid": 2600,
+            "usd_n": 3,
+            "nuevo_clp": 3_400_000,
+            "src": ["https://reverb.com/item/123"],
+            "imagenes": [{"url": "https://images.reverb.com/image/upload/v1/test.jpg", "source": "Reverb"}],
+        })
+        logs: list[str] = []
+        card = trade.card(
+            {"marca": "Ibanez", "modelo": "RG8420ZD", "estado": 8, "detalles": ""},
+            db.get_settings(),
+            logs.append,
+        )
+        self.assertEqual(card["foto"], "https://images.reverb.com/image/upload/v1/test.jpg")
+        self.assertTrue(card.get("valor_ejemplar"))
+        self.assertTrue(any("Valoración lista:" in m for m in logs))
+
+    def test_job_error_logs_origin_frame_and_level(self):
+        import time
+
+        def boom(_log):
+            raise RuntimeError("fallo de prueba")
+
+        j = jobs.start("test_err", "Tarea prueba", boom)
+        for _ in range(40):
+            if j["status"] != "running":
+                break
+            time.sleep(0.05)
+        self.assertEqual(j["status"], "error")
+        self.assertTrue(any(e.get("lvl") == "error" and "RuntimeError" in e["msg"] for e in j["log"]))
+        self.assertTrue(any(e.get("lvl") == "error" and e["msg"].startswith("Origen:") for e in j["log"]))
 
 
 if __name__ == "__main__":

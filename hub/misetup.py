@@ -1020,7 +1020,8 @@ def value(ids: list[str] | None, log) -> dict:
     settings, done = db.get_settings(), 0
     for n, g in enumerate(todo, 1):
         jobs.check_cancel()
-        jobs.progress(n - 1, len(todo))
+        jobs.progress(n - 1, len(todo), f"{g['marca']} {g['modelo']}")
+        log(f"[{n}/{len(todo)}] Tasando «{g['marca']} {g['modelo']}» (estado {g.get('estado') or 8}/10)…")
         extra_bits = [g.get("anio"), g.get("acabado"), g.get("pastillas"), g.get("puente"), g.get("notas")]
         details = " · ".join(str(x).strip() for x in extra_bits if x and str(x).strip())
         c = trade.card(

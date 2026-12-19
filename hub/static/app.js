@@ -1631,23 +1631,43 @@ function setPhoto(i) {
 
 // ------------------------------------------------------------------ tareas
 let pollTimer = null;
-async function pollJob() {
-  clearTimeout(pollTimer);
-  if (!state.authenticated) return;
-  let data;
-  try { data = await api("/api/job"); } catch { if (state.authenticated) pollTimer = setTimeout(pollJob, 4000); return; }
-  const job = data.current;
+state.jobViewIdx = -1; // -1 = tarea actual; >=0 = índice en history
+state.lastJobData = null;
+
+function toggleActivityDrawer(forceOpen = null) {
   const bar = $("#jobbar");
-  const wasRunning = state.jobRunning;
-  state.jobRunning = job?.status === "running";
-  $("#btn-refresh").disabled = state.jobRunning;
-  const syncBtn = $("#btn-sync-freshness");
-  if (syncBtn) syncBtn.disabled = state.jobRunning;
-  $("#job-cancel").classList.toggle("hidden", !state.jobRunning);
-  const pr = state.jobRunning && job.progress?.total ? job.progress : null;
+  const btn = $("#btn-activity");
+  if (!bar) return;
+  const open = forceOpen === null ? bar.classList.contains("hidden") : !!forceOpen;
+  bar.classList.toggle("hidden", !open);
+  btn?.classList.toggle("is-open", open);
+  btn?.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderJobDrawer(state.lastJobData);
+    const logEl = $("#job-log");
+    if (logEl) logEl.scrollTop = logEl.scrollHeight;
+  }
+}
+
+function renderJobDrawer(data) {
+  const bar = $("#jobbar");
+  const cur = data?.current || null;
+  const hist = Array.isArray(data?.history) ? [...data.history].reverse() : [];
+  // Evita duplicar la tarea actual si ya terminó y coincide con hist[0]
+  const past = hist.filter((h) => !cur || h.started !== cur.started || h.label !== cur.label).slice(0, 5);
+  const shown = state.jobViewIdx >= 0 && past[state.jobViewIdx] ? past[state.jobViewIdx] : cur;
+  const isCurrent = shown === cur;
+  const isRunning = isCurrent && cur?.status === "running";
+
+  const pr = isRunning && cur.progress?.total ? cur.progress : null;
   const pct = pr ? Math.max(2, Math.min(100, Math.round((pr.done / pr.total) * 100))) : null;
   bar.classList.toggle("has-progress", !!pr);
+  bar.classList.toggle("idle", !shown);
+  bar.classList.toggle("done", !!shown && ["done", "cancelled"].includes(shown.status));
+  bar.classList.toggle("error", !!shown && shown.status === "error");
   $(".jobbar-progress div").style.width = pct != null ? `${pct}%` : "0%";
+  $("#job-cancel")?.classList.toggle("hidden", !isRunning);
+
   const pctEl = $("#job-pct");
   if (pctEl) {
     pctEl.classList.toggle("hidden", !pr);
@@ -1655,22 +1675,98 @@ async function pollJob() {
   }
   const elEl = $("#job-elapsed");
   if (elEl) {
-    const secs = state.jobRunning && job?.started ? Math.max(0, Math.floor((Date.now() - new Date(job.started).getTime()) / 1000)) : null;
+    const startTs = shown?.started ? new Date(shown.started).getTime() : null;
+    const endTs = shown?.finished ? new Date(shown.finished).getTime() : Date.now();
+    const secs = startTs ? Math.max(0, Math.floor((endTs - startTs) / 1000)) : null;
     elEl.classList.toggle("hidden", secs == null);
     if (secs != null) elEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
   }
-  if (job) {
-    const recent = job.status === "running" || Date.now() - new Date(job.finished).getTime() < 15000;
-    bar.classList.toggle("hidden", !recent && !bar.dataset.pinned);
-    bar.classList.toggle("done", ["done", "cancelled"].includes(job.status));
-    bar.classList.toggle("error", job.status === "error");
-    $("#job-label").textContent = job.status === "running" ? job.label : job.status === "done" ? `${job.label} ✓` : job.status === "cancelled" ? `${job.label}: detenido` : `${job.label}: error`;
-    const last = job.log[job.log.length - 1];
+
+  // Botón discreto en la barra superior
+  const pill = $("#btn-activity");
+  const dot = $("#act-dot");
+  const spin = $("#act-spin");
+  const txt = $("#act-text");
+  if (pill && txt) {
+    const runningNow = cur?.status === "running";
+    pill.classList.toggle("running", runningNow);
+    pill.classList.toggle("done", !runningNow && cur?.status === "done");
+    pill.classList.toggle("error", !runningNow && cur?.status === "error");
+    dot?.classList.toggle("hidden", runningNow);
+    spin?.classList.toggle("hidden", !runningNow);
+    if (runningNow) {
+      const pCur = cur.progress?.total ? Math.max(2, Math.min(100, Math.round((cur.progress.done / cur.progress.total) * 100))) : null;
+      const secsNow = cur.started ? Math.max(0, Math.floor((Date.now() - new Date(cur.started).getTime()) / 1000)) : 0;
+      const mmss = `${Math.floor(secsNow / 60)}:${String(secsNow % 60).padStart(2, "0")}`;
+      txt.textContent = pCur != null ? `${pCur}% · ${mmss}` : `En curso · ${mmss}`;
+      pill.title = `${cur.label} (${mmss}) — clic para ver registro detallado`;
+    } else if (cur?.status === "error") {
+      txt.textContent = "Error · Registro";
+      pill.title = `${cur.label}: error — clic para ver detalles`;
+    } else if (cur?.status === "done") {
+      txt.textContent = "Registro";
+      pill.title = `Última tarea: ${cur.label} ✓ — clic para ver registro`;
+    } else {
+      txt.textContent = "Registro";
+      pill.title = "Ver registro detallado de actividad y tareas";
+    }
+  }
+
+  if (shown) {
+    $("#job-label").textContent = shown.status === "running"
+      ? shown.label
+      : shown.status === "done"
+        ? `${shown.label} ✓`
+        : shown.status === "cancelled"
+          ? `${shown.label}: detenido`
+          : `${shown.label}: error`;
+    const entries = Array.isArray(shown.log) ? shown.log : [];
+    const last = entries[entries.length - 1];
     const step = pr?.label ? `${pr.label} · ` : "";
     $("#job-msg").textContent = step + (last ? last.msg.trim() : "Iniciando…");
-    $("#job-log").textContent = job.log.map((x) => `${x.t}  ${x.msg}`).join("\n");
-    const log = $("#job-log"); log.scrollTop = log.scrollHeight;
+    const logEl = $("#job-log");
+    const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 36;
+    logEl.innerHTML = entries.length
+      ? entries.map((x) => {
+          const lvl = x.lvl || (/^error|origen:/i.test(x.msg) ? "error" : /^⚠|detenido/i.test(x.msg) ? "warn" : /^✓|listo/i.test(x.msg) ? "ok" : "info");
+          return `<div class="log-line lvl-${esc(lvl)}"><span class="log-t">${esc(x.t || "")}</span><span class="log-m">${esc(x.msg || "")}</span></div>`;
+        }).join("")
+      : `<div class="muted" style="font-size:12px">Sin líneas registradas todavía.</div>`;
+    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+  } else {
+    $("#job-label").textContent = "Actividad";
+    $("#job-msg").textContent = "Aquí verás el detalle paso a paso de búsquedas, tasaciones y estudios de mercado.";
+    $("#job-log").innerHTML = `<div class="muted" style="font-size:12px">No hay tareas ejecutadas en esta sesión.</div>`;
   }
+
+  const histBox = $("#job-history");
+  if (histBox) {
+    if (cur && past.length) {
+      histBox.classList.remove("hidden");
+      histBox.innerHTML = [
+        `<button type="button" class="job-hist-btn ${state.jobViewIdx === -1 ? "on" : ""} ${cur.status === "error" ? "err" : ""}" data-jhist="-1">Actual: ${esc(cur.label.slice(0, 26))}</button>`,
+        ...past.map((h, i) => `<button type="button" class="job-hist-btn ${state.jobViewIdx === i ? "on" : ""} ${h.status === "error" ? "err" : ""}" data-jhist="${i}">${h.status === "error" ? "✖ " : h.status === "done" ? "✓ " : ""}${esc((h.label || "Tarea").slice(0, 24))}</button>`),
+      ].join("");
+    } else {
+      histBox.classList.add("hidden");
+    }
+  }
+}
+
+async function pollJob() {
+  clearTimeout(pollTimer);
+  if (!state.authenticated) return;
+  let data;
+  try { data = await api("/api/job"); } catch { if (state.authenticated) pollTimer = setTimeout(pollJob, 4000); return; }
+  state.lastJobData = data;
+  const job = data.current;
+  const wasRunning = state.jobRunning;
+  state.jobRunning = job?.status === "running";
+  if (state.jobRunning && !wasRunning) state.jobViewIdx = -1;
+  $("#btn-refresh").disabled = state.jobRunning;
+  const syncBtn = $("#btn-sync-freshness");
+  if (syncBtn) syncBtn.disabled = state.jobRunning;
+  renderJobDrawer(data);
   const r0 = job?.result || {};
   const claudeJob = job && (["rank", "verify"].includes(job.kind) || r0.claude_error || r0.ranked);
   if (claudeJob && !state.jobRunning) showClaudeError(r0.claude_error || r0.error || "");
@@ -1725,7 +1821,7 @@ async function startJob(path, body = {}) {
   try {
     await api(path, { method: "POST", body });
     state.jobRunning = true;
-    $("#jobbar").classList.remove("hidden");
+    state.jobViewIdx = -1;
     pollJob();
   } catch (e) { toast(e.message, true); }
 }
@@ -2154,7 +2250,7 @@ function bind() {
       const result = await api("/api/imports/rank", { method: "POST", body: {} });
       if (result.ranked === 0) { toast("No hay guitarras importadas pendientes de ranking."); return; }
       state.jobRunning = true;
-      $("#jobbar").classList.remove("hidden");
+      state.jobViewIdx = -1;
       pollJob();
     } catch (e) { toast(e.message, true); }
     finally { button.disabled = false; }
@@ -2164,15 +2260,31 @@ function bind() {
     if (go) { e.preventDefault(); setView(go.dataset.goto); }
     const fm = $(".filter-more");
     if (fm?.open && !fm.contains(e.target)) fm.open = false;
+    const jb = $("#jobbar");
+    const ab = $("#btn-activity");
+    if (jb && !jb.classList.contains("hidden") && !jb.contains(e.target) && !ab?.contains(e.target)) {
+      toggleActivityDrawer(false);
+    }
   });
 
   $("#btn-refresh").addEventListener("click", () => startJob("/api/refresh"));
   $("#btn-rank").addEventListener("click", () => startJob("/api/rank", { scope: state.market }));
-  $("#job-toggle").addEventListener("click", () => {
-    const log = $("#job-log");
-    log.classList.toggle("hidden");
-    $("#jobbar").dataset.pinned = log.classList.contains("hidden") ? "" : "1";
-    $("#job-toggle").textContent = log.classList.contains("hidden") ? "Ver registro" : "Ocultar";
+  $("#btn-activity")?.addEventListener("click", () => toggleActivityDrawer());
+  $("#job-close")?.addEventListener("click", () => toggleActivityDrawer(false));
+  $("#job-copy")?.addEventListener("click", async () => {
+    const cur = state.lastJobData?.current;
+    const hist = Array.isArray(state.lastJobData?.history) ? [...state.lastJobData.history].reverse() : [];
+    const past = hist.filter((h) => !cur || h.started !== cur.started || h.label !== cur.label).slice(0, 5);
+    const shown = state.jobViewIdx >= 0 && past[state.jobViewIdx] ? past[state.jobViewIdx] : cur;
+    const txt = (shown?.log || []).map((x) => `${x.t}  ${x.msg}`).join("\n");
+    if (!txt) { toast("No hay registro para copiar."); return; }
+    try { await navigator.clipboard.writeText(txt); toast("Registro copiado ✓"); } catch { toast("No se pudo copiar al portapapeles.", true); }
+  });
+  $("#job-history")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-jhist]");
+    if (!b) return;
+    state.jobViewIdx = Number(b.dataset.jhist);
+    renderJobDrawer(state.lastJobData);
   });
 
   // filtros
@@ -2534,6 +2646,9 @@ function bind() {
       if (e.key === "ArrowRight") setSetupPhotoIdx(state.setupPhotoIdx + 1);
       if (e.key === "ArrowLeft") setSetupPhotoIdx(state.setupPhotoIdx - 1);
       return;
+    }
+    if ($("#jobbar") && !$("#jobbar").classList.contains("hidden") && e.key === "Escape") {
+      return toggleActivityDrawer(false);
     }
     if ($("#modal").classList.contains("hidden")) return;
     if (e.key === "Escape") return closeModal();

@@ -56,6 +56,30 @@ def progress(done: int, total: int, label: str = "") -> None:
         _job["progress"] = {"done": done, "total": total, **({"label": label} if label else {})}
 
 
+def _log_level(msg: str) -> str:
+    low = msg.lstrip().lower()
+    if low.startswith(("error", "traceback", "origen:", "✖", "❌")):
+        return "error"
+    if low.startswith(("⚠", "aviso", "detenido")):
+        return "warn"
+    if low.startswith(("✓", "listo", "estudio de mercado guardado", "tasación lista")):
+        return "ok"
+    if low.startswith(("[", "iniciando", "buscando", "investigador", "tasador", "estudio de mercado", "recalculando", "verificando")):
+        return "step"
+    return "info"
+
+
+def _error_origin(exc: BaseException) -> str:
+    tb = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ else []
+    if not tb:
+        return ""
+    hub_frames = [f for f in tb if "hub" in f.filename.replace("\\", "/")]
+    frame = hub_frames[-1] if hub_frames else tb[-1]
+    fname = frame.filename.replace("\\", "/").split("/")[-1]
+    code = f" → {frame.line.strip()}" if frame.line else ""
+    return f"Origen: {fname}:{frame.lineno} en {frame.name}(){code}"
+
+
 def start(kind: str, label: str, fn: Callable[[Callable[[str], None]], dict]) -> dict:
     global _job
     with _lock:
@@ -66,27 +90,45 @@ def start(kind: str, label: str, fn: Callable[[Callable[[str], None]], dict]) ->
         job = _job
         _cancel.clear()
 
+    t_start = time.monotonic()
+
+    def _append(msg: str, lvl: str | None = None) -> None:
+        text = str(msg or "").rstrip()
+        if not text:
+            return
+        job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "lvl": lvl or _log_level(text), "msg": text})
+        job["log"] = job["log"][-400:]
+
     def log(msg: str) -> None:
         check_cancel()
-        job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": msg})
-        job["log"] = job["log"][-200:]
+        _append(msg)
+
+    _append(f"Iniciando «{label}»…", "step")
 
     def runner():
         try:
             job["result"] = fn(log)
             job["status"] = "done"
+            elapsed = time.monotonic() - t_start
+            _append(f"✓ Tarea completada en {elapsed:.1f} s.", "ok")
         except BaseException as exc:  # se muestra en la UI
             if _cancel.is_set():
                 job["status"], job["result"] = "cancelled", {}
-                job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": "Detenido. Lo avanzado quedó guardado."})
+                _append("Detenido por el usuario. Lo avanzado quedó guardado.", "warn")
             else:
                 traceback.print_exc()
-                job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": f"Error: {exc}"})
-                job["status"], job["result"] = "error", {"error": str(exc)}
+                origin = _error_origin(exc)
+                _append(f"Error ({type(exc).__name__}): {exc}", "error")
+                if origin:
+                    _append(origin, "error")
+                job["status"], job["result"] = "error", {"error": str(exc), **({"origin": origin} if origin else {})}
         finally:
             ranker.stopping.clear()
             job["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            _history.append({k: job[k] for k in ("kind", "label", "status", "started", "finished", "result")})
+            _history.append({
+                **{k: job[k] for k in ("kind", "label", "status", "started", "finished", "result")},
+                "log": job["log"][-100:],
+            })
 
     threading.Thread(target=runner, daemon=True, name=f"job-{kind}").start()
     return job

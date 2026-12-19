@@ -314,14 +314,24 @@ def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False)
 
 
 def reprice(key: str, ficha: dict, titles: list[str], settings: dict, log=lambda _msg: None, question: str = "") -> dict:
+    import time as _time
+    t0 = _time.monotonic()
     got = ranker.price(ficha, titles, settings, question)
     db.merge_ficha(key, {**got, "precios_at": db.now()})
-    parts = [f"{got['usd_n']} precios usados comprobados, US${got['usd'][0]}–{got['usd'][1]}" if got.get("usd") else "sin precios usados comprobados"]
+    sold_n = sum(1 for p in (got.get("precios") or []) if p.get("vendida") and p.get("misma"))
+    parts = [
+        f"{got['usd_n']} usados comprobados ({sold_n} vendidos), US${got['usd'][0]}–{got['usd'][-1]}"
+        if got.get("usd")
+        else "sin precios usados recientes comprobados"
+    ]
     if got.get("nuevo_clp"):
         parts.append(f"nueva Chile ${got['nuevo_clp']:,}".replace(",", "."))
     elif got.get("nuevo_usd"):
         parts.append(f"nueva US${got['nuevo_usd']}")
-    log(f"  Tasador · {ficha.get('nombre')}: " + " · ".join(parts) + ".")
+    if got.get("descontinuada"):
+        parts.append("descontinuada")
+    parts.append(f"{_time.monotonic() - t0:.1f} s")
+    log(f"  Tasador · {ficha.get('nombre') or key}: " + " · ".join(parts) + ".")
     return got
 
 

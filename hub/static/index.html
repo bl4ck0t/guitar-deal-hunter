@@ -48,6 +48,11 @@
     <div class="top-actions">
       <span id="cloud-sync-pill" class="cloud-pill hidden" title="Sincronizado desde tu PC"></span>
       <button id="btn-cloud-sync" class="btn hidden" type="button" title="Sincroniza bidireccionalmente con tu app móvil en la nube (Render + Supabase)">☁ Sincronizar nube</button>
+      <button id="btn-activity" class="activity-pill" type="button" title="Ver registro detallado de actividad y tareas" aria-expanded="false" aria-controls="jobbar">
+        <span class="act-dot" id="act-dot"></span>
+        <span class="act-spin hidden" id="act-spin"></span>
+        <span id="act-text">Registro</span>
+      </button>
       <button class="ai-pill" data-goto="settings" id="top-ai-pill" title="Estado de tu suscripción y cuota Google">
         <span class="pulse-dot" id="top-ai-dot"></span>
         <span id="top-ai-label">Google IA</span>
@@ -57,18 +62,24 @@
     </div>
   </header>
 
-  <section id="jobbar" class="jobbar hidden">
-    <div class="jobbar-inner">
-      <span class="spinner"></span>
-      <span id="job-label" class="job-label"></span>
-      <span id="job-msg" class="job-msg"></span>
-      <span id="job-pct" class="job-pct hidden"></span>
-      <span id="job-elapsed" class="job-elapsed hidden"></span>
-      <button id="job-cancel" class="btn ghost sm">■ Detener</button>
-      <button id="job-toggle" class="btn ghost sm">Ver registro</button>
+  <section id="jobbar" class="jobbar hidden" role="region" aria-label="Registro de actividad">
+    <div class="jobbar-head">
+      <div class="jobbar-title">
+        <span class="spinner" id="job-spinner"></span>
+        <span id="job-label" class="job-label">Sin tareas recientes</span>
+        <span id="job-pct" class="job-pct hidden"></span>
+        <span id="job-elapsed" class="job-elapsed hidden"></span>
+      </div>
+      <div class="jobbar-actions">
+        <button id="job-cancel" class="btn ghost sm hidden" type="button">■ Detener</button>
+        <button id="job-copy" class="btn ghost sm" type="button" title="Copiar registro completo">Copiar</button>
+        <button id="job-close" class="btn ghost sm" type="button" title="Ocultar registro" aria-label="Cerrar">✕</button>
+      </div>
     </div>
     <div class="jobbar-progress"><div></div></div>
-    <pre id="job-log" class="job-log hidden"></pre>
+    <div id="job-msg" class="job-msg">Aquí verás el detalle paso a paso de búsquedas, tasaciones y estudios de mercado.</div>
+    <div id="job-history" class="job-history hidden"></div>
+    <div id="job-log" class="job-log"></div>
   </section>
 
   <main>

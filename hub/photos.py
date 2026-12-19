@@ -305,7 +305,7 @@ def _is_public_https_url(url: str) -> bool:
     return True
 
 
-def fetch_web_image(url: str, *, max_bytes: int = 6 * 1024 * 1024, min_side: int = 220, timeout: float = 7.0) -> tuple[bytes, str] | None:
+def fetch_web_image(url: str, *, max_bytes: int = 6 * 1024 * 1024, min_long: int = 240, min_short: int = 60, timeout: float = 7.0) -> tuple[bytes, str] | None:
     """Descarga una imagen pública externa (HTTPS + IP pública) para el buscador de fotos de Mi setup."""
     if not isinstance(url, str) or not url.startswith("https://"):
         return None
@@ -335,7 +335,16 @@ def fetch_web_image(url: str, *, max_bytes: int = 6 * 1024 * 1024, min_side: int
                             return None
                     data = bytes(chunks)
                     w, h = size(data)
-                    if min(w, h) < min_side:
+                    if not (w and h):
+                        try:
+                            from io import BytesIO
+                            from PIL import Image
+
+                            with Image.open(BytesIO(data)) as im:
+                                w, h = im.size
+                        except Exception:
+                            return None
+                    if max(w, h) < min_long or min(w, h) < min_short:
                         return None
                     norm_ctype = "image/jpeg" if ctype == "image/jpg" else ctype
                     return data, norm_ctype
@@ -382,6 +391,187 @@ def web_thumb(url: str, side: int = 512) -> bytes | None:
         return data
     except Exception:
         return None
+
+
+_BAD_IMG_RE = re.compile(
+    r"(?:site-?logo|favicon|apple-touch-icon|avatar|profile|sprite|placeholder|no-?image|default-?og|social-?share|"
+    r"badge|button|banner|creativecommons|copyright|icon[-_.]|logo[-_.]|/logos?/|/icons?/|pixel\.gif|spacer\.gif)",
+    re.I,
+)
+
+
+def _normalize_web_image_url(raw_url: str, page_url: str) -> str:
+    """Limpia y sube a alta resolución URLs de wikis (Fandom/MediaWiki) y tiendas sin romper la ruta."""
+    u = urljoin(page_url, str(raw_url or "").strip())
+    if not u.startswith("https://"):
+        return ""
+    if u.lower().split("?", 1)[0].endswith((".svg", ".gif", ".ico")):
+        return ""
+    # Fandom / Wikia sirve miniaturas recortadas tipo /revision/latest/scale-to-width-down/180?...
+    if "wikia.nocookie.net" in u.lower():
+        u = re.sub(r"/scale-to-width-down/\d+", "/scale-to-width-down/1000", u)
+        u = re.sub(r"/smart/width/\d+/height/\d+", "/scale-to-width-down/1000", u)
+        u = re.sub(r"/window-crop/[^?]+", "", u)
+    return u
+
+
+def _source_label_for_host(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    if "ibanez.fandom.com" in host or "ibanez" in host:
+        return "Ibanez Wiki" if "fandom" in host else "Ibanez"
+    if "fandom.com" in host:
+        sub = host.split(".")[0].capitalize()
+        return f"{sub} Wiki"
+    if "wikipedia.org" in host or "wikimedia.org" in host:
+        return "Wikipedia"
+    if "reverb.com" in host:
+        return "Reverb"
+    if "sweetwater.com" in host:
+        return "Sweetwater"
+    if "thomann." in host:
+        return "Thomann"
+    if "musicstore." in host:
+        return "Music Store"
+    if "guitarcenter.com" in host:
+        return "Guitar Center"
+    if "equipboard.com" in host:
+        return "Equipboard"
+    base = host.split(".")[0] if host else "Web"
+    return base.capitalize()
+
+
+def extract_page_images(page_url: str, *, limit: int = 6, timeout: float = 8.0) -> list[dict]:
+    """Extrae fotos reales de producto desde cualquier página oficial, wiki o tienda (JSON-LD, infobox, galería, og:image).
+
+    100 % general y protegido contra SSRF: funciona para cualquier marca/modelo que encuentre el agente investigador.
+    """
+    import json as _json
+    from bs4 import BeautifulSoup
+
+    if not isinstance(page_url, str) or not page_url.startswith("https://"):
+        return []
+    current = page_url.strip()
+    html = ""
+    try:
+        with httpx.Client(
+            headers={**HEADERS, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+            timeout=httpx.Timeout(timeout, connect=4.0),
+            follow_redirects=False,
+            verify=_ssl_context(),
+        ) as client:
+            for _ in range(5):
+                if not _is_public_https_url(current):
+                    return []
+                with client.stream("GET", current) as r:
+                    if r.status_code in (301, 302, 303, 307, 308):
+                        loc = r.headers.get("location")
+                        if not loc:
+                            return []
+                        current = urljoin(current, loc)
+                        continue
+                    ctype = r.headers.get("content-type", "").lower()
+                    if r.status_code != 200 or ("html" not in ctype and "xml" not in ctype):
+                        return []
+                    chunks = bytearray()
+                    for chunk in r.iter_bytes(64 * 1024):
+                        chunks.extend(chunk)
+                        if len(chunks) >= 1_500_000:
+                            break
+                    html = chunks.decode("utf-8", errors="replace")
+                    break
+    except (httpx.HTTPError, ValueError, OSError):
+        return []
+    if not html:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    page_title = ""
+    h1 = soup.find("h1")
+    if h1:
+        page_title = re.sub(r"\s+", " ", h1.get_text(" ", strip=True))[:120]
+    if not page_title and soup.title:
+        page_title = re.sub(r"\s+", " ", soup.title.get_text(" ", strip=True))[:120]
+    src_label = _source_label_for_host(current)
+
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add(raw_u: str, alt: str = "") -> None:
+        if len(out) >= limit:
+            return
+        u = _normalize_web_image_url(raw_u, current)
+        if not u or u in seen or _BAD_IMG_RE.search(u):
+            return
+        seen.add(u)
+        out.append({
+            "url": u,
+            "source": src_label,
+            "title": (re.sub(r"\s+", " ", alt).strip() or page_title or src_label)[:140],
+            "page_url": current,
+        })
+
+    # 1. Infoboxes y figuras principales (Ibanez Wiki, Wikipedia, páginas de especificaciones)
+    for box in soup.select("aside.portable-infobox, table.infobox, .pi-image, figure, .mw-parser-output .thumb, .gallery, [class*='product-image'], [class*='gallery']"):
+        for im in box.find_all("img"):
+            # En wikis Fandom/MediaWiki el <a href="...static.wikia.nocookie.net.../revision/latest"> trae la foto original sin recorte.
+            parent_a = im.find_parent("a")
+            parent_href = str(parent_a.get("href") or "").strip() if parent_a else ""
+            raw = ""
+            if parent_href.startswith("https://") and re.search(r"\.(?:jpe?g|png|webp)(?:/revision/|\?|$)", parent_href, re.I):
+                raw = parent_href
+            if not raw:
+                raw = im.get("data-src") or im.get("data-image-src") or im.get("src") or ""
+            if not raw and im.get("srcset"):
+                raw = str(im["srcset"]).split(",")[-1].strip().split(" ")[0]
+            try:
+                w = int(str(im.get("width") or "0").rstrip("px"))
+                h = int(str(im.get("height") or "0").rstrip("px"))
+                # Las guitarras en infobox horizontal pueden medir 270×75px en el atributo HTML pero escalar a 1000×280px.
+                if (w and h) and (max(w, h) < 100 or min(w, h) < 35):
+                    continue
+            except ValueError:
+                pass
+            add(raw, str(im.get("alt") or im.get("title") or ""))
+
+    # 2. JSON-LD Schema.org (Product / Article / WebPage — estándar en tiendas y catálogos)
+    def walk_ld(obj) -> None:
+        if len(out) >= limit:
+            return
+        if isinstance(obj, list):
+            for x in obj:
+                walk_ld(x)
+            return
+        if not isinstance(obj, dict):
+            return
+        img_val = obj.get("image")
+        name = str(obj.get("name") or obj.get("headline") or "")
+        if isinstance(img_val, str):
+            add(img_val, name)
+        elif isinstance(img_val, dict) and isinstance(img_val.get("url"), str):
+            add(img_val["url"], name)
+        elif isinstance(img_val, list):
+            for it in img_val[:4]:
+                if isinstance(it, str):
+                    add(it, name)
+                elif isinstance(it, dict) and isinstance(it.get("url"), str):
+                    add(it["url"], name)
+        if "@graph" in obj:
+            walk_ld(obj["@graph"])
+
+    for sc in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw_json = sc.string or sc.get_text() or ""
+        if raw_json.strip():
+            try:
+                walk_ld(_json.loads(raw_json))
+            except ValueError:
+                continue
+
+    # 3. OpenGraph / Twitter Card (respaldo universal en páginas oficiales y tiendas)
+    for sel in ('meta[property="og:image"]', 'meta[property="og:image:secure_url"]', 'meta[name="twitter:image"]'):
+        for m in soup.select(sel):
+            add(str(m.get("content") or ""), page_title)
+
+    return out[:limit]
 
 
 def export_webp_thumb(url: str, side: int = 480) -> tuple[str, str, bytes] | None:

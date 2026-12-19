@@ -133,28 +133,57 @@ def accounts(mine: dict, theirs: dict, cash: int) -> dict:
     return {"entregas": a, "recibes": b + cash, "dinero_ofrecido": cash, "balance": b + cash - a, "diferencia_pareja": a - b}
 
 
-def card(g: dict, settings: dict, log) -> dict:
+def card(g: dict, settings: dict, log, *, force_reprice: bool = False) -> dict:
     """Identifica, investiga y tasa una guitarra. Reutiliza lo ya investigado."""
     out = {"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": g["detalles"]}
     key = scoring.model_key({"brand": g["marca"], "model": g["modelo"], "verdict": "buena"})
     if not key:
         return {**out, "error": "No se pudo identificar el modelo."}
     sheet = db.get_fichas([key]).get(key)
-    if not fichas.fresh(sheet):
+    if not fichas.fresh(sheet) or (force_reprice and not (sheet or {}).get("ok")):
         log(f"Investigador: buscando las especificaciones de {g['marca']} {g['modelo']}…")
         got = ranker.research([{"m": 0, "marca": g["marca"], "modelo": g["modelo"], "titulos": [f"{g['marca']} {g['modelo']} {g['detalles']}"[:120]]}], settings).get(0)
         if got:
             db.merge_ficha(key, got)
+            if got.get("ok") and got.get("src"):
+                try:
+                    fichas.enrich_ficha_images(key, got, force=True)
+                except Exception:
+                    pass
         sheet = db.get_fichas([key]).get(key)
-    if (sheet or {}).get("ok") and not fichas.priced(sheet):
+    elif (sheet or {}).get("ok") and (sheet or {}).get("src") and not (sheet or {}).get("imagenes"):
+        try:
+            fichas.enrich_ficha_images(key, sheet)
+            sheet = db.get_fichas([key]).get(key)
+        except Exception:
+            pass
+    needs_price = (sheet or {}).get("ok") and (not fichas.priced(sheet) or (force_reprice and not (sheet or {}).get("usd")))
+    if needs_price:
         log(f"Tasador: buscando precios usados recientes de {sheet.get('nombre') or g['modelo']}…")
         fichas.reprice(key, sheet, [f"{g['marca']} {g['modelo']}"], settings, log)
         sheet = db.get_fichas([key]).get(key)
+        if sheet and not sheet.get("imagenes") and sheet.get("precios"):
+            try:
+                fichas.enrich_ficha_images(key, sheet)
+                sheet = db.get_fichas([key]).get(key)
+            except Exception:
+                pass
     market = jobs.market_value(key)
     value = market["value"]
+    if not value and sheet:
+        ckey = fichas.canon(key, sheet)
+        if ckey and ckey != key:
+            alt = jobs.market_value(ckey)
+            if alt["value"]:
+                market, value = alt, alt["value"]
     if value:
         out.update(valor_clp=value["valor"], valor_ejemplar=scoring.fair_price(value["valor"], float(g["estado"] or 8)), certeza=value["certeza"], respaldo=value)
-    out.update(key=key, ficha=sheet, avisos_chile=market["asks"], foto=market["photo"])
+    # `foto` se sirve por /api/img (solo hosts permitidos); las imágenes externas oficiales quedan en `ficha["imagenes"]`.
+    ref_photo = market["photo"] or next(
+        (im["url"] for im in ((sheet or {}).get("imagenes") or []) if isinstance(im, dict) and im.get("url") and photos.allowed(im["url"])),
+        None,
+    )
+    out.update(key=key, ficha=sheet, avisos_chile=market["asks"], foto=ref_photo)
     return out
 
 

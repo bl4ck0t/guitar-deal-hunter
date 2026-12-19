@@ -214,8 +214,44 @@ def _ask(batch: list[tuple[str, list[dict]]]) -> list[dict]:
     return [{"m": i, "marca": g[0]["ai"]["brand"], "modelo": g[0]["ai"]["model"], "titulos": [l["title"][:90] for l in g[:4]]} for i, (_, g) in enumerate(batch)]
 
 
+def enrich_ficha_images(key: str, ficha: dict | None = None, *, limit: int = 6, force: bool = False) -> list[dict]:
+    """Extrae y guarda fotos reales de producto desde las fuentes autorizadas (`src` y `precios`) de la ficha (0 cuota IA)."""
+    sheet = ficha if isinstance(ficha, dict) else db.get_fichas([key]).get(key)
+    if not sheet:
+        return []
+    cached = sheet.get("imagenes")
+    if isinstance(cached, list) and cached and not force:
+        return cached[:limit]
+    page_urls: list[str] = []
+    for raw_u in [*(sheet.get("src") or []), *(p.get("url") for p in (sheet.get("precios") or [])[:2] if isinstance(p, dict))]:
+        if isinstance(raw_u, str) and raw_u.startswith("https://"):
+            resolved = ranker.resolve_redirect_url(raw_u) or raw_u
+            if resolved.startswith("https://") and resolved not in page_urls:
+                page_urls.append(resolved)
+    found: list[dict] = []
+    seen: set[str] = set()
+    for page_u in page_urls[:4]:
+        for im in photos.extract_page_images(page_u, limit=4):
+            u = im.get("url")
+            if u and u not in seen:
+                seen.add(u)
+                found.append(im)
+            if len(found) >= limit:
+                break
+        if len(found) >= limit:
+            break
+    if found:
+        db.merge_ficha(key, {"imagenes": found})
+    return found[:limit]
+
+
 def _research(batch: list[tuple[str, list[dict]]], settings: dict, log) -> None:
     for i, got in ranker.research(_ask(batch), settings).items():
         key, group = batch[i]
         db.merge_ficha(key, got)
+        if got.get("ok") and got.get("src"):
+            try:
+                enrich_ficha_images(key, got, force=True)
+            except Exception:
+                pass
         log(f"  Investigador · {got.get('nombre') or group[0]['ai']['model']}: " + (f"{len(got['src'])} fuentes." if got["ok"] else "sin datos confiables."))

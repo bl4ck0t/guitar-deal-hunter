@@ -11,13 +11,17 @@ from unittest import mock
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from hub import db, misetup, photos, server
+from hub import db, misetup, photos, ranker, server
+
+
+def _png_bytes(size: tuple[int, int] = (64, 64), color: tuple[int, int, int] = (20, 120, 200)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def _png_data_url(color: tuple[int, int, int] = (20, 120, 200)) -> str:
-    buf = io.BytesIO()
-    Image.new("RGB", (64, 64), color).save(buf, format="PNG")
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    return "data:image/png;base64," + base64.b64encode(_png_bytes((64, 64), color)).decode("ascii")
 
 
 class MiSetupTests(unittest.TestCase):
@@ -152,6 +156,204 @@ class MiSetupTests(unittest.TestCase):
         self.assertTrue(misetup._title_matches_guitar("Gibson Les Paul Studio 1994 Ebony", "Gibson", "Les Paul Studio"))
         self.assertFalse(misetup._title_matches_guitar("Gibson Les Paul Custom Black Beauty", "Gibson", "Les Paul Studio"))
         self.assertFalse(misetup._title_matches_guitar("Epiphone Les Paul Studio Ebony", "Gibson", "Les Paul Studio"))
+
+    def test_extract_page_images_handles_wiki_infobox_horizontal_guitar_and_jsonld(self) -> None:
+        html = """<!doctype html><html><head>
+        <title>GRG220DEX | Ibanez Wiki</title>
+        <meta property="og:image" content="https://static.wikia.nocookie.net/ibanez/images/a/a1/Site-logo.png">
+        <script type="application/ld+json">{"@type":"Article","name":"Ibanez GRG220DEX","image":"https://static.wikia.nocookie.net/ibanez/images/b/b2/GRG220DEX_catalog.jpg/revision/latest/scale-to-width-down/180?cb=1"}</script>
+        </head><body>
+        <h1>GRG220DEX</h1>
+        <aside class="portable-infobox">
+          <figure class="pi-image">
+            <a href="https://static.wikia.nocookie.net/ibanez/images/1/12/GRG220DEX_BKN.png/revision/latest?cb=2021">
+              <img src="https://static.wikia.nocookie.net/ibanez/images/1/12/GRG220DEX_BKN.png/revision/latest/scale-to-width-down/270?cb=2021" width="270" height="75" alt="GRG220DEX Black Night">
+            </a>
+          </figure>
+        </aside>
+        </body></html>"""
+
+        class _FakeResp:
+            status_code = 200
+            headers = {"content-type": "text/html; charset=utf-8"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def iter_bytes(self, _n):
+                yield html.encode("utf-8")
+
+        class _FakeClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def stream(self, _method, _url):
+                return _FakeResp()
+
+        with (
+            mock.patch.object(photos, "_is_public_https_url", return_value=True),
+            mock.patch("httpx.Client", _FakeClient),
+        ):
+            imgs = photos.extract_page_images("https://ibanez.fandom.com/wiki/GRG220DEX", limit=5)
+
+        urls = [im["url"] for im in imgs]
+        self.assertEqual(len(urls), 2)
+        self.assertEqual(urls[0], "https://static.wikia.nocookie.net/ibanez/images/1/12/GRG220DEX_BKN.png/revision/latest?cb=2021")
+        self.assertEqual(imgs[0]["source"], "Ibanez Wiki")
+        self.assertIn("/scale-to-width-down/1000", urls[1])
+        self.assertTrue(all("Site-logo" not in u for u in urls))
+
+    def test_extract_json_objects_and_linereader_multiline_fallback(self) -> None:
+        pretty = """```json
+        {
+          "precios": [
+            {"u": 260, "v": 1, "f": "2025-11", "url": "https://reverb.com/item/123"}
+          ]
+        }
+        ```"""
+        objs = ranker._extract_json_objects(pretty)
+        self.assertEqual(len(objs), 1)
+        self.assertEqual(objs[0]["precios"][0]["u"], 260)
+
+        rows: list[dict] = []
+        reader = ranker._LineReader(rows.append)
+        reader.feed('[\n  {"i": 0, "v": "buena"},\n  {"i": 1, "v": "cara"}\n]')
+        reader.close()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([r["i"] for r in rows], [0, 1])
+
+    def test_photo_agent_cooperates_with_ficha_and_backfills_empty_fields(self) -> None:
+        res = self.client.put("/api/setup", json={
+            "guitars": [{
+                "marca": "Ibanez",
+                "modelo": "GRG220DEX",
+                "acabado": "Black Night",
+                "pastillas": "Bridge pickup: Ibanez STD-C2 covered (H)",
+                "estado": 10,
+                "permuta": "no",
+                "venta": False,
+                "notas": "",
+            }]
+        })
+        gid = res.json()["guitars"][0]["id"]
+        db.merge_ficha("ibanez grg220dex", {
+            "ok": True,
+            "nombre": "Ibanez GRG220DEX",
+            "cuerdas": 6,
+            "escala": '25,5"',
+            "mastil": "apernado",
+            "puente": "Edge III",
+            "pastillas": "HH: Ibanez STD-C1 y STD-C2",
+            "origen": "China",
+            "anios": "2007–2011",
+            "src": ["https://ibanez.fandom.com/wiki/GRG220DEX"],
+        })
+        wiki_img = "https://static.wikia.nocookie.net/ibanez/images/1/12/GRG220DEX_BKN.png/revision/latest"
+        logs: list[str] = []
+        with (
+            mock.patch.object(photos, "extract_page_images", return_value=[{
+                "url": wiki_img,
+                "source": "Ibanez Wiki",
+                "title": "Ibanez GRG220DEX Black Night",
+                "page_url": "https://ibanez.fandom.com/wiki/GRG220DEX",
+            }]),
+            mock.patch.object(ranker, "resolve_redirect_url", side_effect=lambda u: u),
+            mock.patch.object(misetup, "_ddg_photo_candidates", return_value=[]),
+            mock.patch.object(misetup, "_reverb_photo_candidates", return_value=[]),
+            mock.patch.object(ranker, "pick_setup_photo", return_value={
+                "url": wiki_img,
+                "de": "Ibanez GRG220DEX Black Night",
+                "fuente": "Ibanez Wiki",
+                "tuya": False,
+                "por_que": "Foto oficial de estudio completa en acabado Black Night",
+            }) as mock_pick,
+            mock.patch.object(photos, "fetch_web_image", return_value=(_png_bytes((600, 180)), "image/png")),
+        ):
+            out = misetup.find_photos([gid], logs.append)
+
+        self.assertEqual(out["fotos"], 1)
+        self.assertTrue(mock_pick.called)
+        # El agente recibió la foto oficial de Ibanez Wiki en sus candidatos
+        passed_cands = mock_pick.call_args[0][1]
+        self.assertEqual(passed_cands[0]["source"], "Ibanez Wiki")
+        self.assertEqual(passed_cands[0]["photos"][0], wiki_img)
+
+        g = misetup.view()["guitars"][0]
+        # Foto descargada localmente + metadatos limpios
+        self.assertEqual(len(g["fotos_propias"]), 1)
+        self.assertEqual(g["foto_auto"]["local"], g["fotos_propias"][0])
+        self.assertEqual(g["foto_auto"]["fuente"], "Ibanez Wiki")
+        # Campos vacíos completados desde la ficha, SIN pisar las pastillas que escribió el usuario
+        self.assertEqual(g["origen"], "China")
+        self.assertEqual(g["cuerdas"], 6)
+        self.assertEqual(g["puente"], "Edge III")
+        self.assertEqual(g["pastillas"], "Bridge pickup: Ibanez STD-C2 covered (H)")
+        # Specs complementarios no duplican pastillas/puente/origen/cuerdas
+        self.assertIn('escala 25,5"', g["specs"])
+        self.assertIn("mástil apernado", g["specs"])
+        self.assertTrue(all("STD-C1" not in s and s != "China" and s != "Edge III" for s in g["specs"]))
+
+    def test_value_forces_reprice_auto_fills_and_attaches_ficha_photo(self) -> None:
+        res = self.client.put("/api/setup", json={
+            "guitars": [{
+                "marca": "Ibanez",
+                "modelo": "GRG220DEX",
+                "pastillas": "Mis pastillas editadas",
+                "estado": 9,
+                "permuta": "no",
+                "venta": False,
+                "notas": "",
+            }]
+        })
+        gid = res.json()["guitars"][0]["id"]
+        wiki_img = "https://static.wikia.nocookie.net/ibanez/images/1/12/GRG220DEX_BKN.png/revision/latest"
+        fake_card = {
+            "key": "ibanez grg220dex",
+            "valor_clp": 260000,
+            "valor_ejemplar": 270000,
+            "certeza": "media",
+            "respaldo": {"usd": [240, 290]},
+            "avisos_chile": 0,
+            "foto": None,
+            "ficha": {
+                "ok": True,
+                "nombre": "Ibanez GRG220DEX",
+                "cuerdas": 6,
+                "escala": '25,5"',
+                "mastil": "apernado",
+                "puente": "Edge III",
+                "pastillas": "HH Ibanez STD-C1/C2",
+                "origen": "China",
+                "anios": "2007–2011",
+                "imagenes": [{"url": wiki_img, "source": "Ibanez Wiki", "title": "GRG220DEX"}],
+            },
+        }
+        logs: list[str] = []
+        with (
+            mock.patch.object(misetup.trade, "card", return_value=fake_card) as mock_card,
+            mock.patch.object(photos, "fetch_web_image", return_value=(_png_bytes((600, 180)), "image/png")),
+        ):
+            out = misetup.value([gid], logs.append)
+
+        self.assertEqual(out["tasadas"], 1)
+        self.assertTrue(mock_card.call_args.kwargs.get("force_reprice"))
+        g = misetup.view()["guitars"][0]
+        self.assertEqual(g["valor_ejemplar"], 270000)
+        self.assertEqual(g["origen"], "China")
+        self.assertEqual(g["puente"], "Edge III")
+        self.assertEqual(g["pastillas"], "Mis pastillas editadas")
+        self.assertEqual(len(g["fotos_propias"]), 1)
+        self.assertEqual(g["foto_auto"]["local"], g["fotos_propias"][0])
+        self.assertTrue(all("STD-C1" not in s and s != "China" and s != "Edge III" for s in g["specs"]))
 
 
 if __name__ == "__main__":

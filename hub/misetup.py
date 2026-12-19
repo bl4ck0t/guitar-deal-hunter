@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from . import db, jobs, photos, trade
+from . import db, fichas, jobs, photos, trade
 
 PERMUTA = ("si", "muy_buena", "no")  # sí / solo por una oferta muy buena / no
 EDITABLE = (
@@ -254,6 +254,136 @@ def save_photo(gid: str, data_url: str, *, make_cover: bool = True) -> dict:
     return view()
 
 
+def _save_web_image_locally(gid: str, url: str) -> str | None:
+    """Descarga y guarda una foto web verificada en `hub-data/setup/` para carga instantánea y sync móvil."""
+    fetched = photos.fetch_web_image(url)
+    if not fetched:
+        return None
+    raw, ctype = fetched
+    ext = photos.EXT.get(ctype, ".jpg")
+    folder = _photo_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    fname = f"{gid}_{secrets.token_hex(3)}{ext}"
+    (folder / fname).write_bytes(raw)
+    return fname
+
+
+def _ficha_for_guitar(g: dict) -> tuple[str | None, dict | None]:
+    """Busca la ficha investigada de esta guitarra (clave guardada, clave del modelo o misma familia)."""
+    from . import scoring
+
+    key = scoring.model_key({"brand": g["marca"], "model": g["modelo"], "verdict": "buena"})
+    cand_keys = [k for k in (g.get("key"), key) if k]
+    if cand_keys:
+        found = db.get_fichas(cand_keys)
+        for k in cand_keys:
+            if (found.get(k) or {}).get("ok"):
+                return k, found[k]
+    if key:
+        for fk, sheet in db.get_fichas().items():
+            if fk.startswith("_") or not isinstance(sheet, dict) or not sheet.get("ok"):
+                continue
+            if _same_model(key, fk):
+                return fk, sheet
+        return key, db.get_fichas([key]).get(key)
+    return None, None
+
+
+def _ficha_photo_candidates(g: dict, *, allow_research: bool = False, log=None) -> tuple[list[dict], dict | None, str | None]:
+    """Coopera con el Agente Investigador: obtiene fotos oficiales desde `ficha["src"]` y `precios` (o investiga el modelo)."""
+    from . import ranker
+
+    fkey, sheet = _ficha_for_guitar(g)
+    if allow_research and fkey and (not fichas.fresh(sheet) or not (sheet or {}).get("src")):
+        if log:
+            log(f"Agente investigador: buscando ficha y páginas oficiales de «{g['marca']} {g['modelo']}» en Google…")
+        try:
+            extra = " ".join(str(x).strip() for x in (g.get("anio"), g.get("acabado")) if x and str(x).strip())
+            got = ranker.research(
+                [{"m": 0, "marca": g["marca"], "modelo": g["modelo"], "titulos": [f"{g['marca']} {g['modelo']} {extra}".strip()[:120]]}],
+                db.get_settings(),
+            ).get(0)
+            if got:
+                db.merge_ficha(fkey, got)
+                sheet = db.get_fichas([fkey]).get(fkey)
+        except Exception as exc:
+            if log:
+                log(f"Agente investigador no respondió ({str(exc)[:80]}).")
+    if not fkey or not sheet:
+        return [], sheet, fkey
+    imgs: list[dict] = []
+    if sheet.get("imagenes") or sheet.get("src") or sheet.get("precios"):
+        try:
+            imgs = fichas.enrich_ficha_images(fkey, sheet, limit=6)
+        except Exception:
+            imgs = []
+    out: list[dict] = []
+    seen: set[str] = set()
+    default_title = sheet.get("nombre") or f"{g['marca']} {g['modelo']}"
+    for im in imgs:
+        if not isinstance(im, dict):
+            continue
+        u = str(im.get("url") or "").strip()
+        if not u.startswith("https://") or u in seen:
+            continue
+        seen.add(u)
+        item: dict[str, Any] = {
+            "url": u,
+            "source": str(im.get("source") or "Ficha oficial"),
+            "title": str(im.get("title") or default_title)[:140],
+            "mine": False,
+        }
+        if not photos.allowed(u):
+            item["preview_token"] = _register_preview(u)
+        out.append(item)
+    return out, sheet, fkey
+
+
+def _backfill_from_ficha(x: dict, f: dict | None) -> None:
+    """Completa campos técnicos vacíos desde la ficha oficial sin sobreescribir jamás lo editado por el usuario."""
+    if not isinstance(f, dict) or not f.get("ok"):
+        return
+    if not str(x.get("origen") or "").strip() and f.get("origen"):
+        x["origen"] = str(f["origen"]).strip()[:40]
+    if not x.get("cuerdas") and f.get("cuerdas"):
+        try:
+            c_int = int(f["cuerdas"])
+            if 4 <= c_int <= 12:
+                x["cuerdas"] = c_int
+        except (ValueError, TypeError):
+            pass
+    if not str(x.get("puente") or "").strip() and f.get("puente"):
+        x["puente"] = str(f["puente"]).strip()[:80]
+    if not str(x.get("pastillas") or "").strip() and f.get("pastillas"):
+        x["pastillas"] = str(f["pastillas"]).strip()[:120]
+    if not str(x.get("anio") or "").strip() and f.get("anios"):
+        raw_y = str(f["anios"]).strip()
+        if re.fullmatch(r"(?:19|20)\d{2}", raw_y):
+            x["anio"] = raw_y
+
+
+def _specs_for_guitar(x: dict, f: dict | None) -> list[str]:
+    """Especificaciones complementarias de la ficha sin duplicar campos estructurados ya presentes en la guitarra."""
+    if not isinstance(f, dict):
+        return []
+    out: list[str] = []
+    if f.get("escala"):
+        out.append(f"escala {f['escala']}")
+    if f.get("mastil"):
+        out.append(f"mástil {f['mastil']}")
+    if f.get("anios") and not str(x.get("anio") or "").strip():
+        out.append(f"producción {f['anios']}")
+    if not x.get("cuerdas") and f.get("cuerdas"):
+        out.append(f"{f['cuerdas']} cuerdas")
+    if not str(x.get("puente") or "").strip() and f.get("puente"):
+        out.append(str(f["puente"]))
+    if not str(x.get("pastillas") or "").strip() and f.get("pastillas"):
+        out.append(str(f["pastillas"]))
+    if not str(x.get("origen") or "").strip() and f.get("origen"):
+        out.append(str(f["origen"]))
+    return [s for s in out if s]
+
+
 def delete_photo(gid: str, name: str) -> dict:
     """Elimina una foto propia o limpia la foto de referencia (`name='auto'`)."""
     gs = guitars()
@@ -274,6 +404,8 @@ def delete_photo(gid: str, name: str) -> dict:
         names = [n for n in _own_photo_names(g) if n != clean]
         (_photo_dir() / clean).unlink(missing_ok=True)
         _sync_own_fields(g, names)
+        if (g.get("foto_auto") or {}).get("local") == clean:
+            g.pop("foto_auto", None)
         if not names and g.get("cover_mode") == "own":
             g["cover_mode"] = "auto"
     db.update_settings({"my_guitars": gs})
@@ -312,26 +444,30 @@ def set_cover_photo(
             g["foto_auto"] = {
                 "url": clean_url,
                 "de": (title or source or "Referencia web")[:120],
+                "fuente": source or "Referencia",
                 "tuya": bool(mine),
                 "por_que": f"Elegida por ti ({source or 'referencia'})",
                 "at": db.now(),
             }
             g["cover_mode"] = "auto"
         else:
-            fetched = photos.fetch_web_image(clean_url)
-            if not fetched:
+            fname = _save_web_image_locally(gid, clean_url)
+            if not fname:
                 raise ValueError("No se pudo descargar esa foto web. Prueba con otra o súbela desde tu equipo.")
-            raw, ctype = fetched
-            ext = photos.EXT.get(ctype, ".jpg")
-            folder = _photo_dir()
-            folder.mkdir(parents=True, exist_ok=True)
-            fname = f"{gid}_{secrets.token_hex(3)}{ext}"
-            (folder / fname).write_bytes(raw)
             names = [fname] + _own_photo_names(g)
             for extra in names[10:]:
-                (folder / extra).unlink(missing_ok=True)
+                (_photo_dir() / extra).unlink(missing_ok=True)
             _sync_own_fields(g, names[:10])
             g["cover_mode"] = "own"
+            g["foto_auto"] = {
+                "url": clean_url,
+                "local": fname,
+                "de": (title or source or "Referencia web")[:120],
+                "fuente": source or "Web",
+                "tuya": bool(mine),
+                "por_que": f"Elegida por ti ({source or 'referencia'})",
+                "at": db.now(),
+            }
     else:
         raise ValueError("Debes indicar una foto propia o una URL de referencia.")
     db.update_settings({"my_guitars": gs})
@@ -452,7 +588,7 @@ def _ddg_photo_candidates(query: str, *, marca: str = "", modelo: str = "", limi
         h = int(it.get("height") or 0)
         if not u.startswith("https://") or u in seen:
             continue
-        if (w and w < 300) or (h and h < 300):
+        if (w and h) and (max(w, h) < 300 or min(w, h) < 90):
             continue
         if not _title_matches_guitar(title or u, marca, modelo, query):
             continue
@@ -522,7 +658,7 @@ def _hub_photo_candidates(g: dict, query: str = "", *, limit: int = 8) -> list[d
 
 
 def photo_candidates(gid: str, query: str = "") -> dict:
-    """Devuelve galería filtrada estrictamente por modelo (tus avisos + Reverb + Web/Wiki) con 0 cuota IA."""
+    """Devuelve galería filtrada estrictamente por modelo (tus avisos + páginas oficiales de la ficha + Web/Wiki + Reverb) con 0 cuota IA."""
     g = next((x for x in guitars() if x["id"] == gid), None)
     if not g:
         raise LookupError("Guitarra no encontrada.")
@@ -530,14 +666,23 @@ def photo_candidates(gid: str, query: str = "") -> dict:
     if g.get("acabado"):
         default_q = f"{default_q} {g['acabado']}"
     search_q = (query or "").strip() or default_q
+    use_ficha = not (query or "").strip() or _title_matches_guitar(query, g["marca"], g["modelo"])
+    ficha_cands = _ficha_photo_candidates(g, allow_research=False)[0] if use_ficha else []
     hub_cands = _hub_photo_candidates(g, query=query.strip(), limit=6)
     reverb_cands = _reverb_photo_candidates(search_q, marca=g["marca"], modelo=g["modelo"], limit=8)
     ddg_cands = _ddg_photo_candidates(search_q, marca=g["marca"], modelo=g["modelo"], limit=10)
 
     merged: list[dict] = []
     seen: set[str] = set()
-    # Prioridad: tu propio aviso → Web/Wiki oficial & Reverb estricto → otros avisos locales.
-    for item in [*(x for x in hub_cands if x["mine"]), *ddg_cands[:6], *reverb_cands, *ddg_cands[6:], *(x for x in hub_cands if not x["mine"])]:
+    # Prioridad: tu propio aviso → páginas oficiales/wiki de la ficha → Web/Wiki & Reverb estricto → otros avisos locales.
+    for item in [
+        *(x for x in hub_cands if x["mine"]),
+        *ficha_cands,
+        *ddg_cands[:6],
+        *reverb_cands,
+        *ddg_cands[6:],
+        *(x for x in hub_cands if not x["mine"]),
+    ]:
         if item["url"] not in seen:
             seen.add(item["url"])
             merged.append(item)
@@ -547,37 +692,87 @@ def photo_candidates(gid: str, query: str = "") -> dict:
 
 
 def _candidates(g: dict, log) -> list[dict]:
-    """Candidatos estrictos para el agente de fotos con visión (Hub + Reverb + DuckDuckGo/Wiki)."""
-    hub_list = _hub_photo_candidates(g, limit=6)
-    out: list[dict] = []
-    by_title: dict[str, dict] = {}
-    for c in hub_list:
-        row = by_title.setdefault(c["title"], {"title": c["title"], "source": c["source"], "photos": [], "mine": c["mine"]})
-        row["photos"].append(c["url"])
-    out.extend(by_title.values())
+    """Candidatos estrictos cooperativos para el agente de fotos: Ficha/Google Search → Hub → Web/Reverb → Google páginas → FB."""
+    from . import ranker
 
+    out: list[dict] = []
+    seen_urls: set[str] = set()
+
+    def add_group(title: str, source: str, urls: list[str], mine: bool = False) -> None:
+        fresh_urls = [u for u in urls if u and u not in seen_urls]
+        if not fresh_urls:
+            return
+        seen_urls.update(fresh_urls)
+        out.append({"title": title[:140], "source": source, "photos": fresh_urls[:3], "mine": mine})
+
+    # 1. Tus propios avisos primero (si la tienes publicada en Chile)
+    hub_list = _hub_photo_candidates(g, limit=6)
+    by_title_mine: dict[str, dict] = {}
+    by_title_other: dict[str, dict] = {}
+    for c in hub_list:
+        bucket = by_title_mine if c["mine"] else by_title_other
+        row = bucket.setdefault(c["title"], {"title": c["title"], "source": c["source"], "photos": [], "mine": c["mine"]})
+        row["photos"].append(c["url"])
+    for r in by_title_mine.values():
+        add_group(r["title"], r["source"], r["photos"], mine=True)
+
+    # 2. Cooperación con el Agente Investigador: fotos de producto directo desde wiki / catálogo oficial (`ficha["src"]`)
+    ficha_cands, _sheet, fkey = _ficha_photo_candidates(g, allow_research=True, log=log)
+    if ficha_cands:
+        log(f"Agente de fotos: {len(ficha_cands)} fotos oficiales extraídas de la ficha ({ficha_cands[0]['source']}).")
+        for c in ficha_cands[:5]:
+            add_group(c["title"], c["source"], [c["url"]], mine=False)
+
+    # 3. Agente buscador web (Google WebSearch vía `agy`): si la ficha no trajo fotos oficiales, busca páginas autorizadas del modelo
+    if not ficha_cands:
+        log(f"Agente buscador web: buscando páginas oficiales/wiki de «{g['marca']} {g['modelo']}» en Google…")
+        try:
+            pages = ranker.find_model_photo_pages(g, db.get_settings())
+        except Exception as exc:
+            log(f"Agente buscador web no respondió ({str(exc)[:80]}).")
+            pages = []
+        web_imgs: list[dict] = []
+        for p in pages[:4]:
+            for im in photos.extract_page_images(p["url"], limit=3):
+                u = im.get("url")
+                if u and u not in seen_urls:
+                    web_imgs.append(im)
+                    add_group(im.get("title") or p.get("title") or f"{g['marca']} {g['modelo']}", im.get("source") or "Web oficial", [u], mine=False)
+                if len(web_imgs) >= 5:
+                    break
+            if len(web_imgs) >= 5:
+                break
+        if web_imgs and fkey:
+            try:
+                db.merge_ficha(fkey, {"imagenes": web_imgs[:6]})
+            except Exception:
+                pass
+
+    # 4. Web images (DDG), Reverb API estricta y otros avisos locales
     q = f"{g['marca']} {g['modelo']}"
     if g.get("acabado"):
         q = f"{q} {g['acabado']}"
-    log(f"Agente de fotos: buscando «{q}» en la web y Reverb…")
-    ddg = _ddg_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=6)
-    for c in ddg:
-        out.append({"title": c["title"], "source": c["source"], "photos": [c["url"]], "mine": False})
-    rv = _reverb_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=6)
-    for c in rv:
-        out.append({"title": c["title"], "source": c["source"], "photos": [c["url"]], "mine": False})
+    if len(out) < 6:
+        log(f"Agente de fotos: complementando «{q}» en Reverb y buscador web…")
+        for c in _ddg_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=5):
+            add_group(c["title"], c["source"], [c["url"]], mine=False)
+        for c in _reverb_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=5):
+            add_group(c["title"], c["source"], [c["url"]], mine=False)
+    for r in by_title_other.values():
+        add_group(r["title"], r["source"], r["photos"], mine=False)
 
+    # 5. Facebook Marketplace solo como último recurso si aún hay menos de 2 candidatas
     if len(out) < 2:
         log(f"Agente de fotos: buscando «{g['marca']} {g['modelo']}» en Facebook…")
         try:
             from .scrapers import SCRAPERS
 
             found = SCRAPERS["facebook"].search(f"{g['marca']} {g['modelo']}", settings=db.get_settings())
-            out += [
-                {"title": x.get("title") or q, "source": "Facebook", "photos": x.get("photos") or [], "mine": False}
-                for x in found
-                if x.get("photos") and _title_matches_guitar(x.get("title") or "", g["marca"], g["modelo"])
-            ][:2]
+            for x in found:
+                if x.get("photos") and _title_matches_guitar(x.get("title") or "", g["marca"], g["modelo"]):
+                    add_group(x.get("title") or q, "Facebook", x.get("photos") or [], mine=False)
+                if len(out) >= 4:
+                    break
         except Exception as exc:
             log(f"Agente de fotos: Facebook no respondió ({str(exc)[:80]}).")
     return out[:10]
@@ -590,7 +785,7 @@ def has_auto_photo(guitar: dict) -> bool:
 
 
 def find_photos(ids: list[str] | None, log) -> dict:
-    """Agente de fotos con visión: busca candidatos estrictos (Web/Wiki + Reverb + Hub), los mira y guarda la mejor foto completa."""
+    """Agente de fotos con visión: coopera con Investigador/Google Search/Reverb, inspecciona y guarda la mejor foto completa."""
     from . import ranker
 
     if ids:
@@ -620,17 +815,14 @@ def find_photos(ids: list[str] | None, log) -> dict:
                 log(f"Agente de fotos: error de visión ({str(exc)[:80]}).")
         saved_local_name = None
         if got and got.get("url") and not photos.allowed(got["url"]):
-            fetched = photos.fetch_web_image(got["url"])
-            if fetched:
-                raw, ctype = fetched
-                ext = photos.EXT.get(ctype, ".jpg")
-                folder = _photo_dir()
-                folder.mkdir(parents=True, exist_ok=True)
-                saved_local_name = f"{g['id']}_{secrets.token_hex(3)}{ext}"
-                (folder / saved_local_name).write_bytes(raw)
+            saved_local_name = _save_web_image_locally(g["id"], got["url"])
+        _, sheet = _ficha_for_guitar(g)
         cur = guitars()
         for x in cur:
             if x["id"] == g["id"]:
+                _backfill_from_ficha(x, sheet)
+                if sheet and sheet.get("ok") and not x.get("specs"):
+                    x["specs"] = _specs_for_guitar(x, sheet)
                 if saved_local_name:
                     names = [saved_local_name] + _own_photo_names(x)
                     for extra in names[10:]:
@@ -638,17 +830,20 @@ def find_photos(ids: list[str] | None, log) -> dict:
                     _sync_own_fields(x, names[:10])
                     x["cover_mode"] = "own"
                     x["foto_auto"] = {**got, "local": saved_local_name, "at": db.now()}
-                else:
-                    x["foto_auto"] = {**got, "at": db.now()} if got else {"url": None, "at": db.now()}
-                    if got and ids:
+                elif got and photos.allowed(got["url"]):
+                    x["foto_auto"] = {**got, "at": db.now()}
+                    if ids or not _own_photo_names(x):
                         x["cover_mode"] = "auto"
+                else:
+                    x["foto_auto"] = {"url": None, "at": db.now()}
         db.update_settings({"my_guitars": cur})
-        done += bool(got)
+        ok_saved = bool(saved_local_name or (got and photos.allowed(got.get("url") or "")))
+        done += ok_saved
         log(
             f"{g['marca']} {g['modelo']}: "
             + (
                 f"elegida por IA ({got.get('fuente') or 'web'}): {got.get('por_que') or got.get('de', '')[:60]}"
-                if got
+                if ok_saved and got
                 else "ninguna foto candidata calzó con el modelo exacto"
             )
         )
@@ -779,16 +974,13 @@ def value(ids: list[str] | None, log) -> dict:
         jobs.progress(n - 1, len(todo))
         extra_bits = [g.get("anio"), g.get("acabado"), g.get("pastillas"), g.get("puente"), g.get("notas")]
         details = " · ".join(str(x).strip() for x in extra_bits if x and str(x).strip())
-        c = trade.card({"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": details}, settings, log)
+        c = trade.card(
+            {"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": details},
+            settings,
+            log,
+            force_reprice=bool(ids),
+        )
         f = c.get("ficha") or {}
-        specs = [
-            f.get("cuerdas") and f"{f['cuerdas']} cuerdas",
-            f.get("escala") and f"escala {f['escala']}",
-            f.get("mastil") and f"mástil {f['mastil']}",
-            f.get("puente"),
-            f.get("pastillas"),
-            f.get("origen"),
-        ]
         got = {
             "key": c.get("key"),
             "valor_clp": c.get("valor_clp"),
@@ -798,24 +990,58 @@ def value(ids: list[str] | None, log) -> dict:
             "avisos_chile": c.get("avisos_chile"),
             "foto": c.get("foto"),
             "nombre": f.get("nombre"),
-            "specs": [x for x in specs if x],
             "tasada_at": db.now(),
         }
         cur = guitars()  # lo editaste mientras tasaba: solo se actualiza esta guitarra
         for x in cur:
             if x["id"] == g["id"] and (x["marca"], x["modelo"]) == (g["marca"], g["modelo"]):
                 x.update(got)
-                # Si aún no tenía foto propia ni auto, aprovecha una foto limpia de Reverb con 0 cuota extra.
+                _backfill_from_ficha(x, f)
+                x["specs"] = _specs_for_guitar(x, f)
+                # Si aún no tenía foto, aprovecha la foto oficial extraída de la ficha (wiki/catálogo) o Reverb con 0 cuota extra.
                 if not _own_photo_names(x) and not has_auto_photo(x) and not got.get("foto"):
-                    rv = _reverb_photo_candidates(f"{x['marca']} {x['modelo']}", marca=x["marca"], modelo=x["modelo"], limit=3)
-                    if rv:
-                        x["foto_auto"] = {
-                            "url": rv[0]["url"],
-                            "de": rv[0]["title"],
-                            "tuya": False,
-                            "por_que": "Foto de referencia (Reverb)",
-                            "at": db.now(),
-                        }
+                    ficha_imgs = [im for im in (f.get("imagenes") or []) if isinstance(im, dict) and im.get("url")]
+                    attached = False
+                    for im in ficha_imgs[:3]:
+                        im_url = str(im["url"])
+                        if photos.allowed(im_url):
+                            x["foto_auto"] = {
+                                "url": im_url,
+                                "de": str(im.get("title") or f.get("nombre") or f"{x['marca']} {x['modelo']}")[:120],
+                                "fuente": str(im.get("source") or "Ficha oficial"),
+                                "tuya": False,
+                                "por_que": f"Foto oficial ({im.get('source') or 'ficha'})",
+                                "at": db.now(),
+                            }
+                            attached = True
+                            break
+                        fname = _save_web_image_locally(x["id"], im_url)
+                        if fname:
+                            names = [fname] + _own_photo_names(x)
+                            _sync_own_fields(x, names[:10])
+                            x["cover_mode"] = "own"
+                            x["foto_auto"] = {
+                                "url": im_url,
+                                "local": fname,
+                                "de": str(im.get("title") or f.get("nombre") or f"{x['marca']} {x['modelo']}")[:120],
+                                "fuente": str(im.get("source") or "Ficha oficial"),
+                                "tuya": False,
+                                "por_que": f"Foto oficial ({im.get('source') or 'ficha'})",
+                                "at": db.now(),
+                            }
+                            attached = True
+                            break
+                    if not attached:
+                        rv = _reverb_photo_candidates(f"{x['marca']} {x['modelo']}", marca=x["marca"], modelo=x["modelo"], limit=3)
+                        if rv:
+                            x["foto_auto"] = {
+                                "url": rv[0]["url"],
+                                "de": rv[0]["title"],
+                                "fuente": "Reverb",
+                                "tuya": False,
+                                "por_que": "Foto de referencia (Reverb)",
+                                "at": db.now(),
+                            }
                 done += bool(got["valor_ejemplar"])
         db.update_settings({"my_guitars": cur})
         log(

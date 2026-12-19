@@ -2300,24 +2300,28 @@ function setupGallery(g) {
   const ownNames = Array.isArray(g.fotos_propias) && g.fotos_propias.length
     ? g.fotos_propias
     : (g.foto_propia ? [String(g.foto_propia).split("?")[0]] : []);
-  const ownItems = ownNames.map((fn) => ({
-    kind: "own",
-    name: fn,
-    src: `/api/setup/${encodeURIComponent(g.id)}/foto/${encodeURIComponent(fn)}`,
-    tag: "Tu foto",
-    title: "Foto subida por ti",
-  }));
+  const autoLocal = g.foto_auto?.local || "";
+  const ownItems = ownNames.map((fn) => {
+    const isAutoLocal = autoLocal && fn === autoLocal;
+    return {
+      kind: "own",
+      name: fn,
+      src: `/api/setup/${encodeURIComponent(g.id)}/foto/${encodeURIComponent(fn)}`,
+      tag: isAutoLocal ? (g.foto_auto?.fuente || "Referencia IA") : "Tu foto",
+      title: isAutoLocal ? (g.foto_auto?.de || g.foto_auto?.por_que || "Foto encontrada por IA") : "Foto subida por ti",
+    };
+  });
   const refItems = [];
-  if (g.foto_auto?.url) {
+  if (g.foto_auto?.url && !(autoLocal && ownNames.includes(autoLocal))) {
     refItems.push({
       kind: "auto",
       name: "auto",
       url: g.foto_auto.url,
       src: img(g.foto_auto.url),
-      tag: g.foto_auto.tuya ? "Tu aviso" : "Referencia",
+      tag: g.foto_auto.tuya ? "Tu aviso" : (g.foto_auto.fuente || "Referencia"),
       title: g.foto_auto.de || "Foto de referencia",
     });
-  } else if (g.foto) {
+  } else if (g.foto && !ownItems.length) {
     refItems.push({
       kind: "auto",
       name: "auto",
@@ -2552,7 +2556,16 @@ function renderSetupModal() {
   const b = g.respaldo || {};
   const sureLabel = { alta: "Certeza alta", media: "Certeza media" }[g.certeza] || (g.valor_ejemplar ? "Certeza baja" : "Valor manual");
   const userSpecs = setupSpecsList(g);
-  const hubSpecs = (g.specs || []).filter((s) => s && !userSpecs.some(([, uv]) => s.toLowerCase().includes(uv.toLowerCase())));
+  const hubSpecs = (g.specs || []).filter((s) => {
+    if (!s) return false;
+    const low = s.toLowerCase().trim();
+    if (userSpecs.some(([, uv]) => low.includes(uv.toLowerCase()) || uv.toLowerCase().includes(low))) return false;
+    if (g.cuerdas && /^\d+\s*cuerdas$/i.test(low)) return false;
+    if (g.pastillas && (/^(?:hh|hsh|hss|sss|hs|ss|h)\b|pastillas|humbucker|single|dimarzio|emg|fishman|seymour|duncan|pasivas|activas|cer[aá]micas/i.test(low))) return false;
+    if (g.puente && (/floyd|\bedge\b|tr[eé]molo|tremolo|puente|tune-o-matic|hardtail|fixed|evertune|gotoh|kahler|wilkinson/i.test(low))) return false;
+    if (g.origen && low === String(g.origen).toLowerCase().trim()) return false;
+    return true;
+  });
   const permLabel = g.permuta === "si" || g.permuta === true ? "Disponible para permuta" : g.permuta === "muy_buena" ? "Solo oferta muy buena" : "No se permuta";
 
   const pickerHTML = state.setupPickerOpen ? `

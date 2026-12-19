@@ -523,13 +523,14 @@ class AskBody(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
     ids: list[str] | None = Field(None, max_length=10)  # vacío = todas las guitarras del mercado activo
     scope: Literal["", "local", "international", "import"] = ""
+    brand: str = Field("", max_length=60)
 
 
 @app.post("/api/ask")
 def ask(body: AskBody) -> dict:
-    rows = [r for r in map(db.get_listing, body.ids) if r] if body.ids else db.list_listings(scope=body.scope, limit=150)
+    rows = [r for r in map(db.get_listing, body.ids) if r] if body.ids else db.list_listings(scope=body.scope, brand=body.brand, limit=150)
     if not rows:
-        raise HTTPException(400, "Todavía no hay avisos guardados en esta pestaña.")
+        raise HTTPException(400, f"No hay avisos de {body.brand} guardados en esta pestaña." if body.brand else "Todavía no hay avisos guardados en esta pestaña.")
     try:
         return ranker.ask(body.question, rows, db.get_settings())
     except ranker.ClaudeError as exc:

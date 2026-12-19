@@ -780,6 +780,23 @@ class ImportsTest(unittest.TestCase):
         self.assertEqual([r["id"] for r in ltd_rows], [r_ltd["id"]])
         self.assertEqual(ltd_rows[0]["brand"], "ESP LTD")
 
+        # /api/ask respeta el filtro de marca activo
+        from fastapi.testclient import TestClient
+        from unittest.mock import patch
+        from hub import ranker, server
+
+        asked_rows = []
+
+        def fake_ask(q, rows, settings):
+            asked_rows.extend(rows)
+            return {"answer": "Solo Ibanez", "picks": []}
+
+        client = TestClient(server.app)
+        with patch.object(ranker, "ask", side_effect=fake_ask):
+            resp = client.post("/api/ask", json={"question": "Mejores opciones", "scope": "local", "brand": "Ibanez"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual({r["id"] for r in asked_rows}, {r_ib["id"], r_pend["id"]})
+
 
 if __name__ == "__main__":
     unittest.main()

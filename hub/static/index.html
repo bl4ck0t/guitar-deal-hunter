@@ -184,6 +184,11 @@
           <option value="sospechosa">Sospechosa</option>
           <option value="sin_datos">Faltan datos</option>
         </select>
+        <select id="f-reach" title="Filtrar por tu presupuesto">
+          <option value="">Cualquier presupuesto</option>
+          <option value="cash">✓ En presupuesto</option>
+          <option value="trade">⇄ Efectivo o permuta</option>
+        </select>
         <div class="price-range">
           <input id="f-min" type="number" placeholder="Mín $" step="10000">
           <span>–</span>
@@ -197,7 +202,7 @@
           <option value="price_desc">Precio ↓</option>
         </select>
         <details class="filter-more">
-          <summary class="btn ghost">Más filtros</summary>
+          <summary id="filter-more-summary" class="btn ghost">Más filtros</summary>
           <div class="filter-extra">
             <label class="chk"><input id="f-fav" type="checkbox"> ★ Favoritos</label>
             <label class="chk"><input id="f-hidden" type="checkbox"> Ocultos</label>
@@ -223,7 +228,13 @@
         </div>
       </div>
 
+      <div id="active-filters" class="active-filters hidden" aria-label="Filtros activos"></div>
+
       <div id="grid" class="grid"></div>
+      <div id="grid-more" class="grid-more hidden">
+        <span id="grid-more-info" class="muted"></span>
+        <button id="btn-grid-more" class="btn ghost sm" type="button">Cargar más</button>
+      </div>
       <div id="empty" class="empty hidden"></div>
     </section>
 
@@ -764,6 +775,7 @@
     <button class="btn ghost sm" id="btn-compare-clear">Limpiar</button>
   </div>
 
+  <button id="btn-scroll-top" class="scroll-top hidden" type="button" title="Volver arriba" aria-label="Volver arriba">↑</button>
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js" type="module"></script>
 </body>

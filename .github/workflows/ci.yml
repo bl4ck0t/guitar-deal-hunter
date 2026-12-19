@@ -1,0 +1,52 @@
+name: CI & Deploy Prod
+
+on:
+  push:
+    branches:
+      - main
+      - prod
+  pull_request:
+    branches:
+      - main
+      - prod
+
+jobs:
+  test:
+    name: Unit tests (hub)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements-cloud.txt
+
+      - name: Install cloud dependencies
+        run: pip install -r requirements-cloud.txt
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p "test_hub_*.py" -v
+
+      - name: Verify Docker image builds cleanly
+        run: docker build -t guitar-hub:ci .
+
+  notify-render-prod:
+    name: Trigger Render Prod Deploy Hook (optional)
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prod'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook if configured
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+            echo "Render deploy hook triggered."
+          else
+            echo "RENDER_DEPLOY_HOOK_URL no configurado: Render auto-despliega directo por push a prod."
+          fi

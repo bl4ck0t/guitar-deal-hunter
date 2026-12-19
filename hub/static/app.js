@@ -1,0 +1,2466 @@
+// Guitar Hub — interfaz (JS sin dependencias)
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clp = (n) => (n == null ? "—" : new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(n));
+const img = (u) => (u ? `/img?u=${encodeURIComponent(u)}` : "");
+
+const VERDICT = {
+  ganga: "Ganga", muy_buena: "Muy buena", buena: "Buena", precio_justo: "Precio justo",
+  cara: "Cara", sospechosa: "Sospechosa", sin_datos: "Faltan datos", no_es_guitarra: "No es guitarra",
+};
+const STAGE = { interesa: "Me interesa", contactado: "Contactado", negociando: "Negociando", visita: "Visita agendada", comprada: "Comprada" };
+const SRC = {
+  facebook: ["fb", "Facebook"],
+  mercadolibre: ["ml", "Mercado Libre"],
+  permuta: ["pm", "Te la ofrecen en permuta"],
+  reverb: ["rv", "Reverb"],
+  sweetwater: ["sw", "Sweetwater"],
+  guitarcenter: ["gc", "Guitar Center"],
+  thomann: ["th", "Thomann"],
+  ebay: ["eb", "eBay"],
+  digimart: ["dg", "Digimart"],
+  ishibashi: ["is", "Ishibashi"],
+  andertons: ["an", "Andertons"],
+  musicstore: ["ms", "Music Store"],
+  international: ["in", "Internacional"],
+};
+const LOCAL_SOURCES = new Set(["facebook", "mercadolibre", "permuta"]);
+const isInternational = (l) => !LOCAL_SOURCES.has(l?.source);
+const isDealsView = (v = state.view) => v === "local" || v === "international";
+const displayTitle = (l) => l?.ai?.display_title || l?.ai?.std_name || l?.display_title || l?.title || "";
+const CUR_SYM = { USD: "US$", EUR: "€", GBP: "£", JPY: "¥", CAD: "CA$", AUD: "A$", CHF: "CHF " };
+const fmtForeign = (amount, currency = "USD") => {
+  if (amount == null || !Number.isFinite(Number(amount))) return "";
+  const cur = String(currency || "USD").toUpperCase();
+  const sym = CUR_SYM[cur] || `${cur} `;
+  return `${sym}${Number(amount).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+};
+
+const defaultFilters = () => ({ q: "", source: "", region: "", verdict: "", min_price: "", max_price: "", sort: "score", favorites: false, hidden: false, discarded: false, dropped: false, stage: "" });
+
+const state = {
+  view: "local",
+  market: "local",
+  filtersByMarket: { local: defaultFilters(), international: defaultFilters() },
+  filters: null,
+  compare: new Map(), // id → título
+  listings: [],
+  importRows: [],
+  importSearches: [],
+  importConfig: null,
+  importRate: 950,
+  importRatesToUsd: { USD: 1, EUR: 1.09, GBP: 1.27, JPY: 1 / 155, CAD: 0.72, AUD: 0.65, CHF: 1.13 },
+  rankTabs: {
+    local: localStorage.rankTab_local || localStorage.rankTab || "para_mi",
+    international: localStorage.rankTab_international || "para_mi",
+  },
+  tab: localStorage.rankTab_local || localStorage.rankTab || "para_mi",
+  current: null, // aviso abierto en el modal
+  photoIdx: 0,
+  jobRunning: false,
+  lastJobFinished: null,
+  loadSeq: 0,
+  cloud: false,
+  internationalEnabled: false,
+  authRequired: false,
+  authenticated: true,
+  cloudConfigured: false,
+  cloudLastSync: "",
+  cloudDb: null,
+  version: "",
+  booted: false,
+};
+state.filters = state.filtersByMarket[state.market];
+
+let deferredInstallPrompt = null;
+let swWaiting = null;
+
+function showAuthGate(show, errMsg = "") {
+  const gate = $("#auth-gate");
+  if (!gate) return;
+  gate.classList.toggle("hidden", !show);
+  document.body.classList.toggle("auth-locked", show);
+  const errEl = $("#auth-error");
+  if (errEl) {
+    errEl.textContent = errMsg || "";
+    errEl.classList.toggle("hidden", !errMsg);
+  }
+  if (show) {
+    setTimeout(() => $("#auth-username")?.focus(), 40);
+  }
+}
+
+function applyRuntimeMode(info) {
+  if (!info) return;
+  state.desktop = !!info.desktop;
+  state.cloud = !!info.cloud;
+  state.internationalEnabled = !!info.international_enabled;
+  state.authRequired = !!info.auth_required;
+  state.cloudConfigured = !!info.cloud_configured;
+  state.cloudLastSync = info.cloud_last_sync || "";
+  state.cloudDb = info.cloud_db || null;
+  state.version = info.version || "";
+  state.mlLastCapture = info.ml_last_capture || state.mlLastCapture || null;
+
+  document.body.classList.toggle("is-cloud", state.cloud);
+  document.body.classList.toggle("intl-off", !state.internationalEnabled);
+
+  // Desactivar pestañas y selector de Internacional cuando está apagado por bandera de entorno.
+  $$('.tab[data-view="international"], .tab[data-view="imports"]').forEach((el) => el.classList.toggle("hidden", !state.internationalEnabled));
+  $("#market-tabs")?.classList.toggle("hidden", !state.internationalEnabled);
+  if (!state.internationalEnabled) {
+    $("#btn-goto-imports")?.classList.add("hidden");
+  }
+  const sub = $("#brand-sub");
+  if (sub) {
+    sub.textContent = state.cloud
+      ? `Chile · Nube${state.version ? ` · ${state.version.slice(0, 7)}` : ""}`
+      : state.internationalEnabled
+        ? "Chile + Internacional · Google IA"
+        : "Chile · Google IA";
+  }
+
+  // Botón de cerrar sesión cuando hay autenticación activa.
+  $("#btn-logout")?.classList.toggle("hidden", !state.authRequired);
+
+  // Adaptación de interfaz en modo Nube (celular / Render) vs Escritorio PC.
+  const pcOnly = [
+    "#btn-refresh", "#btn-sync-freshness", "#btn-cloud-sync", "#btn-cloud-sync-now",
+    "#settings-cloud-fields", "#ext-panel", "#balance-panel", "#btn-rerank-all",
+    "#btn-verify-top", "#btn-rank", ".source-helper",
+  ];
+  if (state.cloud) {
+    pcOnly.forEach((sel) => $$(sel).forEach((el) => el.classList.add("hidden")));
+    $$("[data-ai-login]").forEach((el) => el.classList.add("hidden"));
+    const aiTitle = $("#ai-conn-title");
+    const aiDesc = $("#ai-conn-desc");
+    if (aiTitle) aiTitle.textContent = "Google Gemini API (modo nube)";
+    if (aiDesc) aiDesc.textContent = "En el celular las preguntas, notas con IA y mensajes usan tu clave gratuita GEMINI_API_KEY configurada en Render.";
+    const pill = $("#cloud-sync-pill");
+    if (pill) {
+      pill.classList.remove("hidden");
+      pill.textContent = state.cloudLastSync ? `☁ Sync PC: ${timeAgo(state.cloudLastSync)}` : "☁ Modo Nube";
+    }
+    const cStatus = $("#cloud-sync-status");
+    if (cStatus) {
+      const dbTxt = state.cloudDb?.enabled ? "Supabase Postgres conectado" : "almacenamiento temporal (configura DATABASE_URL)";
+      const syncTxt = state.cloudLastSync ? `Última sincronización desde tu PC: ${timeAgo(state.cloudLastSync)}.` : "Esperando primera sincronización desde tu PC.";
+      cStatus.innerHTML = `<b>Modo Nube activo</b> (${esc(dbTxt)}) · versión <code>${esc(state.version || "prod")}</code>.<br>${esc(syncTxt)} Para instalar en tu celular: en Chrome/Safari usa <b>Añadir a pantalla de inicio</b>.`;
+    }
+  } else {
+    $("#cloud-sync-pill")?.classList.add("hidden");
+    $("#btn-cloud-sync")?.classList.toggle("hidden", !state.cloudConfigured);
+    const syncBtn = $("#btn-cloud-sync-now");
+    if (syncBtn) syncBtn.disabled = !state.cloudConfigured || state.jobRunning;
+    const cStatus = $("#cloud-sync-status");
+    if (cStatus) {
+      cStatus.innerHTML = state.cloudConfigured
+        ? `Conectado a tu servidor nube.${state.cloudLastSync ? ` Última sincronización: <b>${esc(timeAgo(state.cloudLastSync))}</b>.` : " Pulsa «Sincronizar ahora» para enviar tus ofertas al celular."}`
+        : "Sin configurar todavía. Ingresa tu URL de Render y Sync Token en el formulario y guarda para sincronizar tus avisos con tu celular.";
+    }
+  }
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+    body: opts.body && typeof opts.body !== "string" ? JSON.stringify(opts.body) : opts.body,
+  });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).detail || msg; } catch {}
+    if (res.status === 401 && !path.startsWith("/api/auth/")) {
+      state.authenticated = false;
+      showAuthGate(true, msg || "Tu sesión expiró. Inicia sesión de nuevo.");
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function toast(msg, err = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "toast" + (err ? " err" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("hidden"), 4200);
+}
+
+function timeAgo(iso) {
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "recién";
+  if (s < 3600) return `hace ${Math.floor(s / 60)} min`;
+  if (s < 86400) return `hace ${Math.floor(s / 3600)} h`;
+  const d = Math.floor(s / 86400);
+  return d === 1 ? "ayer" : `hace ${d} días`;
+}
+
+function scoreColor(s) {
+  if (s == null) return "var(--muted)";
+  if (s >= 85) return "var(--great)";
+  if (s >= 70) return "var(--good)";
+  if (s >= 55) return "var(--ok)";
+  if (s >= 40) return "var(--fair)";
+  return "var(--bad)";
+}
+
+function ring(score, lg = false) {
+  if (score == null) return `<div class="ring none ${lg ? "lg" : ""}" title="Sin analizar"><b>—</b></div>`;
+  return `<div class="ring ${lg ? "lg" : ""}" style="--p:${score};--c:${scoreColor(score)}" title="Puntaje IA"><b>${Math.round(score)}</b></div>`;
+}
+
+function verdictChip(v) {
+  return v ? `<span class="verdict v-${esc(v)}">${esc(VERDICT[v] || v)}</span>` : "";
+}
+
+const sure = (ai) => ["alta", "media"].includes(ai?.price_basis?.certeza); // hay precios reales que respaldan el precio justo
+// El presupuesto no cambia la nota: es solo este indicador.
+function reachChip(l) {
+  const { budget_max_clp: cash = 0, trade_max_clp: trade = 0 } = state.money || {};
+  if (!cash || !(l.price >= 10000)) return "";
+  if (l.price <= cash) return `<span class="reach in" title="Hasta ${clp(cash)} en efectivo">✓ En presupuesto</span>`;
+  if (l.price <= trade && !l.ai?.parts?.sin_permuta && !isInternational(l)) return `<span class="reach mid" title="Sobre tu efectivo; alcanza entregando una guitarra">⇄ Con permuta</span>`;
+  return `<span class="reach out">Fuera de presupuesto</span>`;
+}
+
+const realPrice = (l) => l.price >= 10000; // menos que eso es precio de relleno o abreviado (650 = 650 mil)
+
+function delta(l) {
+  const fair = l.ai?.fair_price_clp;
+  if (!fair || !realPrice(l)) return "";
+  const pct = Math.round(((l.price - fair) / fair) * 100);
+  if (Math.abs(pct) < 2) return `<span class="delta">≈ precio justo</span>`;
+  return `<span class="delta ${pct < 0 ? "down" : "up"}">${pct > 0 ? "+" : ""}${pct}%</span>`;
+}
+
+const lastDrop = (l) => {
+  const h = (l.price_history || []).filter((x) => x.price);
+  const [a, b] = h.slice(-2);
+  return b && b.price < a.price ? Math.round((1 - b.price / a.price) * 100) : 0;
+};
+const isGuitar = (l) => (l.kind_user || (l.ai?.verdict === "no_es_guitarra" ? "otro" : l.kind)) === "guitarra";
+const isNew = (l) => Date.now() - new Date(l.first_seen).getTime() < 24 * 3600 * 1000;
+
+// ------------------------------------------------------------------ vistas
+const MARKET_META = {
+  local: {
+    eyebrow: "✦ RADAR DE GUITARRAS · CHILE",
+    title: "Ofertas locales",
+    sub: "Oportunidades en Chile (Facebook Marketplace, Mercado Libre y permutas) filtradas según tu setup y gustos.",
+    placeholder: "Pregunta por tus avisos locales, compara modelos o pide consejo… (Ctrl+K)",
+    chips: [
+      "¿Cuáles son las 3 mejores compras hoy en Chile?",
+      "¿Cuál podría revender con ganancia?",
+      "La mejor para metal bajo $600.000",
+      "¿Qué japonesas o coreanas valen la pena?",
+    ],
+    sources: [
+      ["", "Todas"],
+      ["facebook", "FB"],
+      ["mercadolibre", "ML"],
+      ["permuta", "Permutas"],
+    ],
+  },
+  international: {
+    eyebrow: "✦ RADAR DE GUITARRAS · TODO EL MUNDO",
+    title: "Ofertas internacionales",
+    sub: "Oportunidades de todo el mundo (Reverb global, Japón, Europa, Reino Unido, EE. UU. y más) con costo estimado puesto en Chile.",
+    placeholder: "Pregunta por tus avisos internacionales, compara importaciones o pide consejo… (Ctrl+K)",
+    chips: [
+      "¿Cuáles son las 3 mejores importaciones hoy?",
+      "¿Qué japonesas o europeas valen la pena traer?",
+      "¿Cuál tiene mejor costo puesta en Chile?",
+      "Compara las mejores de 7 u 8 cuerdas afuera",
+    ],
+    sources: [
+      ["", "Todas"],
+      ["reverb", "Reverb"],
+      ["sweetwater", "Sweetwater"],
+      ["guitarcenter", "GC"],
+      ["thomann", "Thomann"],
+      ["ebay", "eBay"],
+      ["other_intl", "Otras"],
+    ],
+  },
+};
+
+function syncMarketChrome() {
+  const m = state.market;
+  const meta = MARKET_META[m];
+  const f = state.filters;
+  $("#deals-eyebrow").textContent = meta.eyebrow;
+  $("#deals-title").textContent = meta.title;
+  $("#deals-sub").textContent = meta.sub;
+  $$("#market-tabs button").forEach((b) => {
+    const on = b.dataset.market === m;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  $("#btn-goto-imports").classList.toggle("hidden", !state.internationalEnabled || m !== "international");
+  const syncBtn = $("#btn-sync-freshness");
+  if (syncBtn) {
+    syncBtn.classList.toggle("hidden", state.cloud);
+    syncBtn.textContent = m === "international" ? "↻ Actualizar precios" : "↻ Revisar vigentes";
+    syncBtn.title = m === "international"
+      ? "Consulta en vivo precio y disponibilidad de los avisos internacionales (0 cuota IA)"
+      : "Revisa en rotación precios y retira vendidos/eliminados de Facebook (0 cuota IA)";
+  }
+  $("#ask-q").placeholder = meta.placeholder;
+  $("#ask-chips").innerHTML = meta.chips.map((c) => `<button type="button">${esc(c)}</button>`).join("");
+  $("#f-source").innerHTML = meta.sources
+    .map(([val, label]) => `<button type="button" data-v="${esc(val)}" class="${f.source === val ? "on" : ""}">${esc(label)}</button>`)
+    .join("");
+  const regEl = $("#f-region");
+  regEl.classList.toggle("hidden", m !== "international");
+  regEl.value = f.region || "";
+  $("#f-q").value = f.q || "";
+  $("#f-verdict").value = f.verdict || "";
+  $("#f-min").value = f.min_price || "";
+  $("#f-max").value = f.max_price || "";
+  $("#f-sort").value = f.sort || "score";
+  $("#f-fav").checked = !!f.favorites;
+  $("#f-hidden").checked = !!f.hidden;
+  $("#f-discarded").checked = !!f.discarded;
+  $("#f-dropped").checked = !!f.dropped;
+  $("#f-stage").value = f.stage || "";
+  $("#btn-csv").href = `/api/export.csv?scope=${m}`;
+}
+
+function setView(v) {
+  if (v === "deals") v = state.market || "local";
+  if (!state.internationalEnabled && (v === "international" || v === "imports")) v = "local";
+  const prevMarket = state.market;
+  state.view = v;
+  const deals = isDealsView(v);
+  if (deals) {
+    state.market = v;
+    state.filters = state.filtersByMarket[v];
+    state.tab = state.rankTabs[v] || "para_mi";
+    if (prevMarket !== v) {
+      state.listings = [];
+      $("#podium-wrap").classList.add("hidden");
+      $("#podium").innerHTML = "";
+      $("#grid").innerHTML = "";
+      $("#ask-answer").classList.add("hidden");
+      $("#ask-answer").innerHTML = "";
+    }
+  }
+  $$(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === v));
+  $$(".mobile-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === (deals ? "local" : v)));
+  $$(".view").forEach((s) => s.classList.toggle("hidden", s.id !== (deals ? "view-deals" : `view-${v}`)));
+  window.scrollTo(0, 0);
+  if (deals) { syncMarketChrome(); loadDeals(); }
+  if (v === "searches") loadSearches();
+  if (v === "settings") loadSettings();
+  if (v === "imports") loadImports();
+  if (v === "trades") loadTrades();
+  if (v === "setup") loadSetup();
+}
+
+// ------------------------------------------------------------------ pestañas del ranking
+const plain = (l) => `${l.title} ${l.ai?.model || ""} ${l.description || ""}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const discount = (l) => (l.ai?.fair_price_clp && realPrice(l) ? 1 - l.price / l.ai.fair_price_clp : -9);
+const BAD = ["sospechosa", "sin_datos", "no_es_guitarra"];
+
+function acceptsTrade(l) {
+  const t = plain(l);
+  if (/\b(no|sin|ni)\s+(acepto\s+|hago\s+|se\s+)?(permut|cambio)|\bsol[oa]\s+(la\s+)?venta\b|\bno\s+trades?\b|\bnot\s+interested\s+in\s+trades?\b|\bcash\s+only\b/.test(t)) return false;
+  return /\bpermut|\bv\s?[o/]\s?p\b|\bvop\b|\bparte de pago\b|\bopen\s+to\s+trades?\b|\baccept(?:s|ing)?\s+trades?\b|\btrades?\s+(?:welcome|considered)\b|\bwill\s+trade\b|\bfs\/ft\b|\bft\/fs\b/.test(t);
+}
+function extendedRange(l) {
+  // Lo contado manda: tu corrección, y si no, las cuerdas que contaron los agentes en las fotos y la ficha.
+  const counted = (l.seen?.revisado && l.seen.cuerdas) || l.ai?.seen?.cuerdas;
+  if (counted) return counted >= 7;
+  // Sin conteo: el modelo en el título manda; "busco una de 7" en la descripción no convierte a una de 6 en una de 7.
+  const t = `${l.title} ${l.ai?.model || ""}`.toLowerCase();
+  const own = (l.description || "").toLowerCase().slice(0, 160);
+  const rx = /\b([789]|siete|ocho|nueve)[\s-]?(cuerdas|strings?)\b/;
+  return rx.test(t) || (rx.test(own) && !/(permut|cambi|busco|parte de pago)[^.\n]{0,60}([789]|siete|ocho)/.test(own))
+    || /\brg[a-z]*\d*7\d{2,3}[a-z]*\b(?=.*\b7\b)|\b(km-?7|c-?7|te-?7|sl7|ht\s?7|e-?8|c-?8|universe|uv\d{2,3}|rgaix7u?|rg1527|rg7\d{3}|rgd7\d{3}|az24027|m80m)\b/.test(t);
+}
+
+const TABS = {
+  para_mi: ["★ Mejores para mí", "Primero las ofertas recomendadas por la decisión final; después, el resto por puntaje.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las de mayor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.095 && !BAD.includes(l.ai?.verdict)],
+  siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
+  permuta: ["Aceptan permuta", "El aviso menciona permuta, parte de pago o trades.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
+  nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
+  revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
+  todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
+};
+
+function tabHint(k) {
+  if (k === "gangas") {
+    return state.market === "international"
+      ? "Te sirven (60 puntos o más) y puestas en Chile quedan al menos 10% bajo lo que normalmente cuesta importar ese modelo. Primero las de mayor descuento."
+      : "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo en Chile. Primero las de mayor descuento.";
+  }
+  if (k === "revisar") {
+    return state.market === "international"
+      ? "Sin descripción o sin analizar todavía. Pulsa «Rankear pendientes» para evaluarlas."
+      : "Sin descripción o sin analizar todavía. El Hub va leyendo las de Facebook en cada pasada; las de Mercado Libre, ábrelas tú.";
+  }
+  if (k === "todas") {
+    return state.market === "international"
+      ? "Todas las guitarras eléctricas internacionales guardadas (Reverb global, Japón, Europa, EE. UU. y más)."
+      : "Todas las guitarras eléctricas locales guardadas en Chile.";
+  }
+  return TABS[k]?.[1] || "";
+}
+
+const turn = (l) => ({ ver: 0, preguntar: 1, pasar: 3 })[l.ai?.decision] ?? (l.ai?.verified ? 1 : 2);
+const rank = (l) => l.ai?.decided_rank ?? 99; // el orden en que la decisión final dejó a las finalistas
+
+// Las guitarras que te ofrecen en permuta salen en todas las pestañas de Local, arriba: son ofertas hechas a ti.
+const offered = (l) => l.source === "permuta";
+const inTab = (k) => (l) => offered(l) || TABS[k][2](l);
+
+function visible() {
+  if (state.filters.discarded) return state.listings; // los descartados se miran aparte
+  const rows = state.listings.filter(inTab(state.tab));
+  const top = (l) => (offered(l) ? 0 : 1);
+  if (state.filters.sort !== "score") return rows.sort((a, b) => top(a) - top(b));
+  if (state.tab === "gangas") return rows.sort((a, b) => top(a) - top(b) || discount(b) - discount(a));
+  // Primero las que te ofrecen en permuta; después las que recomienda la decisión final; el resto, por puntaje.
+  const first = (l) => (l.ai?.decision === "ver" ? rank(l) : 100);
+  return rows.sort((a, b) => top(a) - top(b) || (state.tab === "para_mi" ? first(a) - first(b) : 0) || (state.tab === "para_mi" ? (b.ai_score ?? 0) - (a.ai_score ?? 0) : 0));
+}
+
+function renderTabs() {
+  if (!TABS[state.tab]) state.tab = "para_mi";
+  const off = state.filters.discarded;
+  $("#rank-tabs").innerHTML = Object.entries(TABS).map(([k, [name]]) => {
+    const on = !off && k === state.tab;
+    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tab="${k}">${name}<b>${off ? "" : state.listings.filter(inTab(k)).length}</b></button>`;
+  }).join("");
+  $("#rank-hint").textContent = off ? "Viendo los descartados por el filtro de guitarras eléctricas." : tabHint(state.tab);
+}
+
+function renderDeals() { renderTabs(); renderPodium(); renderGrid(); }
+
+// ------------------------------------------------------------------ ofertas
+async function loadStats(scope = state.market) {
+  const s = await api(`/api/stats?scope=${encodeURIComponent(scope)}`);
+  if (scope !== state.market) return;
+  const lc = $("#count-local"), ic = $("#count-international");
+  if (lc) lc.textContent = s.by_scope?.local ?? "";
+  if (ic) ic.textContent = s.by_scope?.international ?? "";
+  let totalSub;
+  if (scope === "local") {
+    const fb = s.by_source.facebook || 0, ml = s.by_source.mercadolibre || 0, pm = s.by_source.permuta || 0;
+    totalSub = `Avisos locales · ${fb} FB / ${ml} ML${pm ? ` / ${pm} permuta${pm === 1 ? "" : "s"}` : ""}`;
+  } else {
+    const parts = Object.entries(s.by_source || {})
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1])
+      .map(([src, n]) => `${n} ${SRC[src]?.[1] || src}`);
+    totalSub = `Avisos internacionales${parts.length ? ` · ${parts.slice(0, 4).join(" / ")}${parts.length > 4 ? " …" : ""}` : ""}`;
+  }
+  const lastLabel = scope === "international" ? "Última captura" : "Última búsqueda";
+  $("#stats").innerHTML = `
+    <div class="stat"><div class="v">${s.total}</div><div class="l">${esc(totalSub)}</div></div>
+    <div class="stat"><div class="v">${s.ranked}</div><div class="l">Avisos analizados</div></div>
+    <div class="stat hl" title="Avisos que te sirven (≥60 puntos) con precio bajo respaldado por datos de mercado (Muy buena o Ganga)"><div class="v">${s.deals}</div><div class="l">Buen precio y para ti</div></div>
+    <div class="stat"><div class="v">${s.favorites}</div><div class="l">Favoritos</div></div>
+    <div class="stat"><div class="v" style="font-size:18px;padding-top:6px">${s.last_run ? timeAgo(s.last_run) : "nunca"}</div><div class="l">${lastLabel}</div></div>`;
+  const btn = $("#btn-rank");
+  btn.textContent = s.pending ? `✦ Rankear pendientes (${s.pending})` : "✦ Todo rankeado";
+  btn.disabled = !s.pending || state.jobRunning;
+  $("#dropped-label").textContent = `↓ Bajaron de precio (${s.dropped})`;
+  $("#btn-verify-top").disabled = !s.ranked || state.jobRunning;
+  $("#discarded-label").textContent = `Descartados (${s.discarded})`;
+}
+
+async function loadDeals() {
+  const scope = state.market;
+  const f = state.filters;
+  const qs = new URLSearchParams();
+  qs.set("scope", scope);
+  for (const [k, v] of Object.entries(f)) {
+    if (k === "region" && scope !== "international") continue;
+    if (v !== "" && v !== false) qs.set(k, v);
+  }
+  const seq = ++state.loadSeq;
+  const [rows] = await Promise.all([api(`/api/listings?${qs}`), loadStats(scope)]);
+  if (seq !== state.loadSeq || scope !== state.market) return;
+  state.listings = rows;
+  renderDeals();
+}
+
+function importLinks() {
+  const query = ($("#import-custom-q").value || "").trim();
+  const region = ($("#import-region")?.value || "").trim().toUpperCase();
+  const min = Math.max(0, Number($("#import-min").value) || 0);
+  const max = Math.max(min + 1, Number($("#import-max").value) || 3000);
+  const brands = [["ibanez", "Ibanez"], ["charvel", "Charvel"], ["jackson", "Jackson"], ["esp", "ESP"], ["schecter", "Schecter"], ["fender", "Fender"], ["gibson", "Gibson"], ["solar", "Solar"], ["strandberg", "Strandberg"], ["kiesel", "Kiesel"], ["mayones", "Mayones"], ["caparison", "Caparison"], ["carvin", "Carvin"], ["fgn", "FGN"], ["music man", "Music Man"]];
+  const brand = brands.find(([needle]) => query.toLowerCase().includes(needle))?.[1];
+  const sw = new URL("https://www.sweetwater.com/used/gear/electric-guitars");
+  if (brand) sw.searchParams.append("brands[0]", brand);
+  const cleanQuery = query.toLowerCase().replace(/guitarras?\s+eléctricas?|electric guitars?/g, "").trim();
+  if (cleanQuery && (!brand || cleanQuery !== brand.toLowerCase())) sw.searchParams.set("query", query);
+  sw.searchParams.set("price_ranges[0]", `$${Math.floor(min)} to $${Math.max(min, Math.ceil(max) - 1)}`);
+  const gc = new URL("https://www.guitarcenter.com/Used/Electric-Guitars.gc");
+  gc.searchParams.set("facetChangeCategory", "Electric Guitars");
+  gc.searchParams.set("range", `price:${Math.floor(min)}-${Math.ceil(max)}`);
+  if (query) gc.searchParams.set("Ntt", query);
+  const rv = new URL("https://reverb.com/marketplace");
+  if (query) rv.searchParams.set("query", query);
+  rv.searchParams.set("product_type", "electric-guitars");
+  rv.searchParams.set("condition", "used");
+  rv.searchParams.set("price_min", String(Math.floor(min)));
+  rv.searchParams.set("price_max", String(Math.ceil(max)));
+  rv.searchParams.set("currency", "USD");
+  const rvRegMap = { US: "US_CON", JP: "JP", EU: "EUR_EU", GB: "GB", CA: "CA", AU: "AU" };
+  if (rvRegMap[region]) rv.searchParams.set("item_region", rvRegMap[region]);
+  const th = new URL("https://www.thomannmusic.com/search_dir.html");
+  th.searchParams.set("sw", query || "electric guitar");
+  const dg = new URL("https://www.digimart.net/search");
+  dg.searchParams.set("category12Id", "101");
+  if (query) dg.searchParams.set("keywordAnd", query);
+  const ish = new URL("https://store.ishibashi.co.jp/ec/srDispProductListProductLink/doProductLink/1/1/A/0/10/0");
+  if (query) ish.searchParams.set("keyword", query);
+  const eb = new URL("https://www.ebay.com/sch/i.html");
+  eb.searchParams.set("_nkw", query ? `${query} electric guitar` : "electric guitar");
+  eb.searchParams.set("LH_ItemCondition", "3000");
+  if (min > 0) eb.searchParams.set("_udlo", String(Math.floor(min)));
+  if (max > 0) eb.searchParams.set("_udhi", String(Math.ceil(max)));
+  const an = new URL("https://www.andertons.co.uk/search");
+  an.searchParams.set("search", query || "electric guitar");
+
+  $("#import-sweetwater").href = sw.href;
+  $("#import-guitarcenter").href = gc.href;
+  $("#import-reverb").href = rv.href;
+  if ($("#import-thomann")) $("#import-thomann").href = th.href;
+  if ($("#import-digimart")) $("#import-digimart").href = dg.href;
+  if ($("#import-ishibashi")) $("#import-ishibashi").href = ish.href;
+  if ($("#import-ebay")) $("#import-ebay").href = eb.href;
+  if ($("#import-andertons")) $("#import-andertons").href = an.href;
+}
+
+function updateCalc() {
+  const box = $("#calc-result");
+  if (!box) return;
+  const rawPrice = Math.max(0, Number($("#calc-usd").value) || 0);
+  const rawShip = Math.max(0, Number($("#calc-us-ship").value) || 0);
+  const currency = ($("#calc-currency")?.value || "USD").toUpperCase();
+  const route = $("#calc-route")?.value || "courier";
+  const fxToUsd = Number(state.importRatesToUsd?.[currency]) || 1;
+  const priceUsd = rawPrice * fxToUsd;
+  const shipUsd = rawShip * fxToUsd;
+  const origin = $("#calc-origin").value;
+  const s = state.importConfig || {};
+  const rate = Number(state.importRate) || 950;
+  const freight = route === "direct" ? shipUsd : Math.max(0, Number(s.import_freight_usd ?? 220));
+  const usShip = route === "direct" ? 0 : shipUsd;
+  const insPct = Math.max(0, Number(s.import_insurance_pct ?? 2));
+  const courier = Math.max(0, Number(s.import_courier_fee_usd ?? 25));
+  const broker = Math.max(0, Number(s.import_customs_broker_clp ?? 0));
+  const other = Math.max(0, Number(s.import_other_clp ?? 0));
+  const tlc = s.import_tlc_usa !== false;
+  const fob = priceUsd + usShip;
+  const ins = priceUsd * insPct / 100;
+  const cif = fob + freight + ins;
+  const noDuty = (origin === "usa" && tlc) || fob < 500;
+  const duty = noDuty ? 0 : cif * 0.06;
+  const used = noDuty ? 0 : cif * 0.03;
+  const vat = (cif + duty + used) * 0.19;
+  const reqBroker = fob >= 1000;
+  const totalUsd = cif + duty + used + vat + courier;
+  const totalClp = Math.round(totalUsd * rate + other + (reqBroker ? broker : 0));
+  const effRate = priceUsd > 0 ? Math.round(totalClp / priceUsd) : Math.round(rate);
+  const taxTag = origin === "usa" && tlc ? "TLC 0 %" : fob < 500 ? "Exento <US$500" : "Usado 6%+3%";
+  const convNote = currency !== "USD" ? `≈ US$${Math.round(priceUsd).toLocaleString("en-US")} · ` : "";
+  box.innerHTML = `
+    <div class="calc-total">
+      <strong>${clp(totalClp)}</strong>
+      <span>${convNote}Dólar efectivo: ${clp(effRate)} / US$1 · ${taxTag}</span>
+    </div>
+    <div class="calc-mini">
+      <span>${route === "direct" ? "Envío directo" : "Casilla"} · Flete US$${Math.round(freight)}</span>
+      <span>CIF US$${Math.round(cif)}</span>
+      <span>Arancel US$${Math.round(duty + used)}</span>
+      <span>IVA 19% US$${Math.round(vat)}</span>
+      <span>Courier US$${Math.round(courier)}</span>
+      ${reqBroker ? `<span style="color:var(--fair)">⚠ ≥US$1k FOB (puede pedir Agente Aduanas)</span>` : ""}
+    </div>`;
+}
+
+function renderImportStats() {
+  const rows = state.importRows;
+  const worth = rows.filter((r) => r.import_verdict === "vale_pena");
+  const maxSave = rows.reduce((m, r) => (r.diff_clp && r.diff_clp > m ? r.diff_clp : m), 0);
+  const pending = rows.filter((r) => r.score == null).length;
+  const effRates = rows.map((r) => r.estimate?.effective_rate_clp).filter((n) => n > 0);
+  const avgEff = effRates.length ? Math.round(effRates.reduce((a, b) => a + b, 0) / effRates.length) : null;
+  $("#import-stats").innerHTML = `
+    <div class="stat"><div class="v">${rows.length}</div><div class="l">Internacionales guardadas</div></div>
+    <div class="stat hl"><div class="v">${worth.length}</div><div class="l">Más baratas que Chile (≥10%)</div></div>
+    <div class="stat"><div class="v">${maxSave ? clp(maxSave) : "—"}</div><div class="l">Mayor ahorro estimado</div></div>
+    <div class="stat"><div class="v">${clp(state.importRate)}</div><div class="l">Dólar observado${avgEff ? ` · ef. ~${clp(avgEff)}` : ""}</div></div>`;
+  const rbtn = $("#import-rank");
+  rbtn.textContent = pending ? `✦ Rankear pendientes (${pending})` : "✦ Todo rankeado";
+  rbtn.disabled = !pending || state.jobRunning;
+}
+
+async function loadImports() {
+  const [rows, config, searches] = await Promise.all([api("/api/imports"), api("/api/imports/config"), api("/api/searches")]);
+  state.importRows = rows;
+  state.importSearches = searches;
+  state.importConfig = config.settings;
+  state.importRate = config.rate_clp;
+  if (config.rates_to_usd) state.importRatesToUsd = config.rates_to_usd;
+  const dl = $("#import-q-options");
+  dl.innerHTML = searches.map((s) => `<option value="${esc(s.query)}"></option>`).join("");
+  if (!$("#import-custom-q").value) {
+    const preferred = searches.find((s) => /rg5170b/i.test(s.query)) || searches.find((s) => /ibanez prestige/i.test(s.query)) || searches[0];
+    if (preferred) $("#import-custom-q").value = preferred.query;
+  }
+  const s = config.settings;
+  $("#import-freight").value = s.import_freight_usd;
+  $("#import-us-shipping").value = s.import_us_shipping_usd;
+  $("#import-insurance").value = s.import_insurance_pct;
+  $("#import-courier").value = s.import_courier_fee_usd;
+  $("#import-broker").value = s.import_customs_broker_clp;
+  $("#import-other").value = s.import_other_clp;
+  $("#import-tlc").checked = !!s.import_tlc_usa;
+  $("#import-rate").textContent = `Dólar observado: ${clp(config.rate_clp)} por US$1${config.euro_clp ? ` · Euro: ${clp(config.euro_clp)}` : ""}`;
+  importLinks();
+  updateCalc();
+  renderImportStats();
+  renderImports();
+}
+
+const IMP_VERDICT = {
+  vale_pena: "Ahorra vs Chile",
+  similar: "Similar a Chile",
+  mas_cara: "Más cara que Chile",
+  solo_afuera: "No vista en Chile",
+  sin_comparar: "Sin comparar aún",
+};
+
+function renderImports() {
+  const rows = state.importRows;
+  $("#import-list").innerHTML = rows.map((row) => {
+    const e = row.estimate || {};
+    const score = row.score == null ? "Pendiente" : `${Math.round(row.score)} · ${VERDICT[row.verdict] || ""}`;
+    const detail = `FOB US$${e.fob_usd ?? "—"} · Flete US$${e.freight_usd ?? "—"} · Seguro US$${e.insurance_usd ?? "—"} · Arancel US$${Math.round((e.duty_usd || 0) + (e.used_surcharge_usd || 0))} · IVA US$${e.vat_usd ?? "—"} · Courier US$${e.courier_fee_usd ?? "—"} · Dólar ef. ${clp(e.effective_rate_clp)}`;
+    const isUsa = row.origin === "usa";
+    const cmpText = row.diff_clp != null
+      ? `${row.diff_clp >= 0 ? `Ahorras ${clp(row.diff_clp)}` : `+${clp(-row.diff_clp)}`} (${row.diff_pct > 0 ? "+" : ""}${row.diff_pct}%)`
+      : row.chile_count ? `${row.chile_count} vista${row.chile_count === 1 ? "" : "s"} en Chile` : "Sin avisos iguales en Chile";
+    const shipNote = row.shipping_mode === "direct"
+      ? `Envío directo US$${Math.round(e.freight_usd || 0)}`
+      : e.us_shipping_usd ? `+ US$${e.us_shipping_usd} envío origen` : "Envío origen $0 / inc.";
+    const origPriceLine = row.currency && row.currency !== "USD" && row.original_price
+      ? `${fmtForeign(row.original_price, row.currency)} (~US$${Math.round(row.price_usd || 0).toLocaleString("en-US")})`
+      : `US$ ${Number(row.price_usd || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}`;
+    return `<article class="imp-card" data-imp-id="${esc(row.id)}">
+      <div class="imp-thumb">${row.photo ? `<img src="${img(row.photo)}" alt="" loading="lazy" onerror="this.remove()">` : "✦"}</div>
+      <div class="imp-main">
+        <a class="imp-title" href="${esc(row.url)}" target="_blank" rel="noopener" title="${esc(row.title)}">${esc(row.display_title || row.title)}</a>
+        <div class="imp-meta">
+          <span class="badge ${SRC[row.source]?.[0] || "in"}">${esc(SRC[row.source]?.[1] || row.source)}</span>
+          ${row.seller_country_name ? `<span>🌍 ${esc(row.seller_country_name)}</span>` : ""}
+          ${row.condition ? `<span>${esc(row.condition)}</span>` : ""}
+          <span>Puntaje: <b>${esc(score)}</b></span>
+        </div>
+        ${row.headline ? `<span class="muted" style="font-size:12px">${esc(row.headline)}</span>` : ""}
+      </div>
+      <div class="imp-usd">
+        <b>${esc(origPriceLine)}</b>
+        <small>${esc(shipNote)}</small>
+      </div>
+      <div class="imp-landed" title="${esc(detail)}">
+        <b>${clp(row.landed_clp)}</b>
+        <small>${e.effective_rate_clp ? `ef. ${clp(e.effective_rate_clp)}/US$1` : ""}${e.overhead_pct != null ? ` (+${e.overhead_pct}%)` : ""}</small>
+        ${e.requires_broker ? `<span class="imp-broker">⚠ ≥US$1k FOB (DIN)</span>` : ""}
+      </div>
+      <div class="imp-chile">
+        <span class="imp-chip ${esc(row.import_verdict || "sin_comparar")}">${esc(IMP_VERDICT[row.import_verdict] || "Sin comparar")}</span>
+        <span style="color:var(--text-2)">${esc(cmpText)}</span>
+        ${row.chile_valor ? `<small class="muted">Ref. Chile: ${clp(row.chile_valor)}</small>` : ""}
+      </div>
+      <div class="imp-actions">
+        <button class="btn sm imp-origin ${isUsa ? "usa" : ""}" data-imp-act="origin" data-origin="${isUsa ? "other" : "usa"}" title="Cambiar entre fabricación USA (TLC 0%) y otro país (6%+3%)">${isUsa ? "USA · TLC 0%" : "Otro · 9%"}</button>
+        <button class="btn sm ghost" data-imp-act="open" title="Ver ficha y análisis">Ver</button>
+        <button class="btn sm ghost danger" data-imp-act="del" title="Quitar">✕</button>
+      </div>
+    </article>`;
+  }).join("");
+  $("#import-empty").classList.toggle("hidden", Boolean(rows.length));
+}
+
+function fxChip(l) {
+  if (!isInternational(l)) return "";
+  const a = l.attributes || {};
+  const usd = a["Precio USD"] ?? a["Precio USA USD"] ?? a["Importación"]?.price_usd;
+  if (!usd) return "";
+  const cur = a["Moneda origen"] || "USD";
+  const orig = a["Precio origen"];
+  const text = cur !== "USD" && orig
+    ? `${fmtForeign(orig, cur)} · ~US$${Math.round(usd).toLocaleString("en-US")}`
+    : fmtForeign(usd, "USD");
+  const e = a["Importación"];
+  const tip = e
+    ? `Precio afuera: ${text} · Puesta en Chile: ${clp(l.price)} (+${e.overhead_pct ?? "?"}%, ${e.shipping_mode === "direct" ? "envío directo" : "vía casilla"})`
+    : `Precio afuera: ${text}`;
+  return `<span class="fx-chip" title="${esc(tip)}">${esc(text)}</span>`;
+}
+
+function renderPodium() {
+  const f = state.filters;
+  const filtered = f.q || f.source || f.region || f.verdict || f.min_price || f.max_price || f.favorites || f.hidden || f.discarded || f.dropped || f.stage;
+  const rows = visible();
+  const nonCara = rows.filter((l) => l.ai && ![...BAD, "cara"].includes(l.ai.verdict));
+  let top;
+  if (state.tab === "gangas") {
+    top = [...nonCara];
+  } else {
+    const byPriority = (a, b) => turn(a) - turn(b) || rank(a) - rank(b) || (b.ai_score ?? 0) - (a.ai_score ?? 0);
+    top = [...nonCara].sort(byPriority);
+    // En Internacional el flete y aduana suelen dejar el costo puesto en Chile sobre el precio justo local:
+    // si hay menos de 3 bajo/en precio justo, completamos el podio con las mejores internacionales puntuadas (≥60).
+    if (state.market === "international" && top.length < 3) {
+      const seenIds = new Set(top.map((x) => x.id));
+      const extras = rows
+        .filter((l) => l.ai && !BAD.includes(l.ai.verdict) && (l.ai_score ?? 0) >= 60 && !seenIds.has(l.id))
+        .sort(byPriority);
+      top.push(...extras);
+    }
+  }
+  top.length = Math.min(3, top.length);
+  const marketTag = state.market === "international" ? "Internacional" : "Chile";
+  $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar");
+  $("#podium-title").textContent = state.tab === "gangas"
+    ? `Los 3 mayores descuentos · ${marketTag}`
+    : `Selección de Guitar Hub · ${marketTag}`;
+  $("#podium-subtitle").textContent = state.tab === "gangas"
+    ? "Ordenados por descuento detectado"
+    : "Ordenada por decisión y prioridad del análisis; el puntaje es una referencia";
+  $("#podium").innerHTML = top.map((l, i) => podHTML(l, `#${i + 1}`)).join("");
+}
+
+const podHTML = (l, tag) => `
+    <article class="pod" data-id="${esc(l.id)}">
+      <span class="pod-rank">${esc(tag)}</span>
+      <div class="pod-photo"><div class="noimg">🎸</div>${l.photos?.[0] ? framed(l.photos[0]) : ""}</div>
+      <div class="pod-body">
+        <div style="display:flex;align-items:center;gap:10px">${ring(l.ai_score)}${verdictChip(l.ai.verdict)}</div>
+        <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
+        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${delta(l)}${reachChip(l)}</div>
+        <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(llmName(l.ai))}: ${DECISION[l.ai.decision][0].toLowerCase()}.</b> ${esc(l.ai.decision_why || "")}` : esc(l.ai.headline || l.ai.summary || "")}</div>
+      </div>
+    </article>`;
+
+// Todas las fotos van en un marco del mismo tamaño: se ven enteras y el espacio que sobra se rellena con la misma foto difuminada.
+const framed = (url, lazy = true) => {
+  const attrs = `src="${img(url)}" alt="" ${lazy ? 'loading="lazy"' : ""} decoding="async"`;
+  return `<div class="frame"><img class="frame-bg" aria-hidden="true" ${attrs} onerror="this.remove()"><img class="frame-img" ${attrs} onerror="this.parentNode.remove()"></div>`;
+};
+
+const DECISION = { ver: ["Vale la pena verla"], preguntar: ["Pregunta antes"], pasar: ["Mejor pasar"] };
+const llmName = (ai) => (ai.decided_by || "Google IA").replace(/^./, (c) => c.toUpperCase());
+
+function cardHTML(l) {
+  const [cls, name] = SRC[l.source] || ["", l.source];
+  const ai = l.ai;
+  return `
+  <article class="card ${l.hidden ? "is-hidden" : ""} ${state.compare.has(l.id) ? "is-cmp" : ""}" data-id="${esc(l.id)}">
+    <div class="thumb">
+      <div class="thumb-img">
+        <div class="noimg">🎸</div>
+        ${l.photos?.[0] ? framed(l.photos[0]) : ""}
+      </div>
+      <div class="badges">
+        <span class="badge ${cls}">${name}</span>
+        ${isNew(l) ? `<span class="badge new">Nuevo</span>` : ""}
+        ${lastDrop(l) ? `<span class="badge drop">↓ ${lastDrop(l)}%</span>` : ""}
+        ${l.photos?.length > 1 ? `<span class="badge photos">📷 ${l.photos.length}</span>` : ""}
+      </div>
+      <div class="card-actions">
+        <button class="icon-btn ${state.compare.has(l.id) ? "on" : ""}" data-act="cmp" title="Comparar">⇄</button>
+        <button class="icon-btn ${l.favorite ? "on" : ""}" data-act="fav" title="Favorito">${l.favorite ? "★" : "☆"}</button>
+        <button class="icon-btn" data-act="hide" title="${l.hidden ? "Mostrar" : "Ocultar"}">${l.hidden ? "👁" : "✕"}</button>
+      </div>
+      ${l.favorite ? `<span class="fav-dot">★</span>` : ""}
+      <div class="score">${ring(l.ai_score)}</div>
+    </div>
+    <div class="card-body">
+      ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
+      ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
+      ${ai ? verdictChip(ai.verdict) : `<span class="pending">Pendiente de análisis</span>`}
+      <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
+      <div class="price-row">
+        <span class="price">${clp(l.price)}</span>${fxChip(l)}${delta(l)}${reachChip(l)}
+        ${ai?.fair_price_clp ? (() => {
+          const isLanded = isInternational(l) && ai.fair_basis === "landed";
+          const tipParts = [];
+          if (ai.fair_abroad_usd) tipParts.push(`Usada afuera ≈ US$${Math.round(ai.fair_abroad_usd).toLocaleString("en-US")}`);
+          if (ai.fair_chile_clp) tipParts.push(`Ref. Chile ≈ ${clp(ai.fair_chile_clp)}`);
+          const tip = tipParts.length ? ` title="${esc(tipParts.join(" · "))}"` : "";
+          return `<span class="fair"${tip}>${isLanded ? "justo imp." : "justo"} ≈ ${clp(ai.fair_price_clp)}${sure(ai) ? "" : " · sin comprobar"}</span>`;
+        })() : ""}
+        ${ai && DECISION[ai.decision] ? `<span class="ver yes" title="${esc(ai.decision_why || "")}">★ ${esc(llmName(ai))}: ${DECISION[ai.decision][0].toLowerCase()}</span>` : ai && (l.ai_score || 0) >= 60 ? (ai.verified ? `<span class="ver yes" title="Contrastada con datos investigados en internet y sus fotos">✓ Verificada</span>` : `<span class="ver" title="Nota preliminar, solo con el texto del aviso">Sin verificar</span>`) : ""}
+      </div>
+      ${ai ? `<div class="card-sum">${esc(ai.headline || ai.summary)}</div>` : ""}
+      <div class="card-foot"><span>${isInternational(l) ? "🌍" : "📍"} ${esc(l.location || "Sin ubicación")}</span><span>${timeAgo(l.posted_at || l.first_seen)}</span></div>
+    </div>
+  </article>`;
+}
+
+function renderGrid() {
+  const grid = $("#grid");
+  const rows = visible();
+  grid.innerHTML = rows.map(cardHTML).join("");
+  const empty = $("#empty");
+  if (rows.length) return empty.classList.add("hidden");
+  empty.classList.remove("hidden");
+  const anyFilter = Object.entries(state.filters).some(([k, v]) => k !== "sort" && v);
+  if (state.listings.length) {
+    empty.innerHTML = `<div class="big">🎸</div><h3>Nada en esta pestaña por ahora</h3><p>Mira en «Todas»: hay ${state.listings.length} avisos en ${state.market === "international" ? "Internacional" : "Local"}.</p>`;
+    return;
+  }
+  if (anyFilter) {
+    empty.innerHTML = `<div class="big">🔎</div><h3>Nada con esos filtros</h3><p>Prueba quitando alguno.</p>`;
+    return;
+  }
+  empty.innerHTML = state.market === "international"
+    ? `<div class="big">🌎</div><h3>Aún no hay avisos internacionales</h3>
+       <p>Ve a <b>Importación</b> para buscar en Reverb a nivel mundial (Japón, Europa, EE. UU.…),<br>
+       pegar un enlace de cualquier tienda extranjera o capturar páginas con la extensión.</p>
+       <p><button type="button" class="btn primary" data-goto="imports">＋ Buscar o importar guitarras</button></p>`
+    : `<div class="big">🎸</div><h3>Aún no hay avisos locales</h3>
+       <p>Pulsa <b>Buscar ahora</b> para revisar Facebook Marketplace y Mercado Libre en Chile.</p>`;
+}
+
+async function toggleListing(id, field) {
+  const l = state.listings.find((x) => x.id === id) || state.current;
+  const updated = await api(`/api/listings/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: !l[field] } });
+  Object.assign(l, updated);
+  if (state.current?.id === id) { state.current = updated; renderModal(); }
+  if (field === "hidden" && updated.hidden && !state.filters.hidden) {
+    state.listings = state.listings.filter((x) => x.id !== id);
+    toast("Aviso oculto. Puedes verlo marcando «Ocultos».");
+  }
+  renderDeals(); loadStats();
+}
+
+async function setKind(l) {
+  const value = !isGuitar(l);
+  await api(`/api/listings/${encodeURIComponent(l.id)}`, { method: "PATCH", body: { is_guitar: value } });
+  closeModal();
+  toast(value ? "Recuperado: ahora aparece entre tus ofertas." : "Enviado a «Descartados».");
+  loadDeals();
+}
+
+// ------------------------------------------------------------------ preguntar y comparar
+async function ask(question, ids = null) {
+  const box = $("#ask-answer");
+  const scopeLabel = state.market === "international" ? "tus avisos internacionales" : "tus avisos locales";
+  box.classList.remove("hidden");
+  box.innerHTML = `<span class="spinner"></span> La IA está revisando ${ids ? `${ids.length} avisos` : scopeLabel}…`;
+  box.scrollIntoView({ block: "center", behavior: "smooth" });
+  try {
+    const r = await api("/api/ask", { method: "POST", body: { question, ids, scope: ids ? "" : state.market } });
+    box.innerHTML = `<button class="icon-btn ask-close" title="Cerrar">✕</button><p>${esc(r.answer)}</p>
+      <div class="picks">${r.picks.map((p) => `<button class="pick" data-id="${esc(p.id)}">
+        ${p.photo ? `<div class="pick-photo">${framed(p.photo)}</div>` : ""}
+        <span><b>${esc(p.title)}</b><i>${clp(p.price)}</i>${esc(p.why)}</span></button>`).join("")}</div>`;
+  } catch (e) { box.innerHTML = `<span class="err-text">${esc(e.message)}</span>`; }
+}
+
+function toggleCompare(id) {
+  const l = state.listings.find((x) => x.id === id);
+  if (state.compare.has(id)) state.compare.delete(id);
+  else if (state.compare.size >= 5) return toast("Puedes comparar hasta 5 avisos", true);
+  else state.compare.set(id, l?.title || id);
+  renderCompare();
+}
+
+function renderCompare() {
+  const n = state.compare.size;
+  $("#compare-bar").classList.toggle("hidden", !n);
+  $("#compare-count").textContent = n === 1 ? "1 aviso elegido: suma otro para comparar" : `${n} avisos elegidos`;
+  $("#btn-compare").disabled = n < 2;
+  renderGrid();
+}
+
+async function sellerMessage(btn) {
+  const id = state.current.id, box = $("#seller-msg");
+  btn.disabled = true;
+  box.classList.remove("hidden");
+  box.innerHTML = `<span class="spinner"></span> Redactando…`;
+  try {
+    const { text } = await api(`/api/listings/${encodeURIComponent(id)}/message`, { method: "POST", body: {} });
+    if (state.current?.id !== id) return;
+    box.innerHTML = `<h4>Mensaje para el vendedor</h4><textarea id="msg-text" rows="5">${esc(text)}</textarea>
+      <div class="actions"><button class="btn primary" data-act="copy">Copiar y abrir aviso ↗</button></div>`;
+  } catch (e) { box.innerHTML = `<span class="err-text">${esc(e.message)}</span>`; }
+  btn.disabled = false;
+}
+
+async function setStage(stage) {
+  const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { stage } });
+  Object.assign(state.current, updated);
+  Object.assign(state.listings.find((x) => x.id === updated.id) || {}, updated);
+  renderGrid(); loadStats();
+}
+
+async function notifyDeals(since) {
+  if (localStorage.notify !== "1" || !("Notification" in window) || Notification.permission !== "granted") return;
+  const rows = await api("/api/listings?sort=score&limit=50");
+  const fresh = rows.filter((l) => l.first_seen >= since && (l.ai?.score >= 80 || (["ganga", "muy_buena"].includes(l.ai?.verdict) && l.ai.score >= 65))); // barata pero fuera de tu perfil: no avisar
+  if (!fresh.length) return;
+  const n = new Notification(fresh.length === 1 ? "🎸 Nueva oportunidad" : `🎸 ${fresh.length} nuevas oportunidades`,
+    { body: fresh.slice(0, 3).map((l) => `${clp(l.price)} · ${l.title}`).join("\n") });
+  n.onclick = () => { window.focus(); openListing(fresh[0].id); };
+}
+
+// ------------------------------------------------------------------ sesión de Google IA
+function showClaudeError(msg) {
+  $("#claude-alert").classList.toggle("hidden", !msg);
+  if (!msg) return;
+  $("#claude-alert-msg").textContent = /not signed|401|authenticate|login|inicia sesi/i.test(msg)
+    ? "La sesión de Google en Antigravity CLI no está activa o venció. Inicia sesión y vuelve a intentar."
+    : msg;
+}
+
+async function aiLogin() {
+  try {
+    await api("/api/ai/login", { method: "POST", body: {} });
+    toast("Se abrió una terminal para iniciar sesión con tu cuenta de Google en `agy`.");
+  } catch (e) { toast(e.message, true); }
+}
+
+function updateAiBadges(settings, balances) {
+  const mode = settings?.llm_provider || "google_hybrid";
+  const claudeWin = balances?.claude_google?.windows || [];
+  const claudeOk = balances?.claude_google?.status === "ok" && claudeWin.every((w) => (w.remaining_percent ?? 0) >= 10);
+  const gemWin = balances?.gemini?.windows || [];
+  const gemMin = gemWin.length ? Math.min(...gemWin.map((w) => w.remaining_percent ?? 100)) : null;
+  const label = mode === "google_hybrid" && claudeOk ? "Google + Claude vía Google" : "Google Gemini · Auto";
+  const askEl = $("#ask-model-label");
+  if (askEl) askEl.textContent = label;
+  const trEl = $("#trade-model-label");
+  if (trEl) trEl.textContent = mode === "google_hybrid" && claudeOk ? "Auto · Opus vía Google / Neon" : "Auto · Google Neon High";
+  const topEl = $("#top-ai-label");
+  if (topEl) topEl.textContent = gemMin != null ? `Google ${gemMin}%` : "Google IA";
+  const dot = $("#top-ai-dot");
+  if (dot) {
+    dot.className = "pulse-dot" + (balances?.status === "not_connected" ? " bad" : gemMin != null && gemMin <= 15 ? " warn" : "");
+  }
+}
+
+// ------------------------------------------------------------------ detalle
+async function openListing(id) {
+  state.current = await api(`/api/listings/${encodeURIComponent(id)}`);
+  state.photoIdx = 0;
+  renderModal();
+  $("#modal").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  // Abrir nunca gasta cuota: el análisis a fondo se pide con su botón.
+}
+
+const partial = new Map(); // id → texto a medio escribir
+const explaining = new Map(); // id → "cargando" o el mensaje de error
+
+async function explain(id, retry = false) {
+  const l = state.current;
+  if (l?.id !== id || !l.ai || (l.ai.analysis && !l.ai.analysis_old) || l.ai.verdict === "no_es_guitarra" || (explaining.has(id) && !retry)) return;
+  explaining.set(id, "cargando");
+  paintAnalysis();
+  // Mientras Claude escribe, se muestra lo que lleva.
+  const live = setInterval(async () => {
+    if (state.current?.id !== id) return;
+    const r = await api(`/api/listings/${encodeURIComponent(id)}/explain`).catch(() => null);
+    if (r?.text && explaining.get(id) === "cargando") { partial.set(id, r.text); paintAnalysis(); }
+  }, 600);
+  try {
+    const fresh = await api(`/api/listings/${encodeURIComponent(id)}/explain?force=true`, { method: "POST", body: {} });
+    explaining.delete(id);
+    // Al verificar puede cambiar la nota, el precio justo y los datos: se repinta todo.
+    for (const x of [state.current, state.listings.find((y) => y.id === id)]) if (x?.id === id) Object.assign(x, { ai: fresh.ai, ai_score: fresh.ai_score, ficha: fresh.ficha });
+    if (state.current?.id === id && document.activeElement?.id !== "notes") renderModal();
+  } catch (e) { explaining.set(id, e.message); }
+  clearInterval(live);
+  partial.delete(id);
+  if (state.current?.id === id) paintAnalysis();
+}
+
+function analysisHTML(l) {
+  const status = explaining.get(l.id);
+  const text = status === "cargando" ? partial.get(l.id) : l.ai?.analysis;
+  if (text) {
+    return text.split(/\n\s*\n/).map((p) => {
+      const m = p.match(/^(La guitarra|Para ti|El precio|Antes de comprar):\s*/);
+      return `<p>${m ? `<b>${m[1]}</b>` : ""}${esc(m ? p.slice(m[0].length).replace(/^./, (c) => c.toUpperCase()) : p)}</p>`;
+    }).join("") + (l.ai?.analysis_old && status !== "cargando" ? `<p class="muted">Este texto es anterior al último cambio de nota, precio o decisión.</p>
+      <button class="btn sm" data-act="explain">Actualizar texto (gasta cuota)</button>${status ? `<p class="err-text">${esc(status)}</p>` : ""}` : "");
+  }
+  if (status === "cargando") return `<p class="muted"><span class="spinner"></span>${l.ai?.verified ? "Preparando el análisis…" : "Investigando el modelo y revisando las fotos… puede tardar un par de minutos."}</p>`;
+  if (status) return `<p class="err-text">${esc(status)}</p><button class="btn sm" data-act="explain">Reintentar</button>`;
+  if (l.ai && l.ai.verdict !== "no_es_guitarra") return `<button class="btn sm" data-act="explain">✦ Analizar a fondo (gasta cuota)</button>
+    <p class="muted">${l.ai.verified ? "Escribe el análisis desarrollado. Queda guardado." : "La nota es preliminar: se hizo solo con el texto del aviso. Esto revisa las fotos, investiga el modelo y escribe el análisis. Queda guardado."}</p>`;
+  return "";
+}
+
+function paintAnalysis() {
+  const box = $("#ai-analysis");
+  if (box && state.current) box.innerHTML = analysisHTML(state.current);
+}
+
+function closeModal() {
+  $("#modal").classList.add("hidden");
+  document.body.style.overflow = "";
+  state.current = null;
+}
+
+// Por qué tiene esa nota: cada parte y cuánto sumó.
+function breakdownHTML(b) {
+  if (!b) return "";
+  const n = (v) => String(Math.round(v));
+  return `<div class="why"><h4>De dónde sale la nota</h4>
+    ${b.rows.map(([name, v, max]) => `<div class="why-row"><span>${esc(name)}</span><div class="why-bar"><i style="width:${(v / max) * 100}%"></i></div><b>${n(v)}<small>/${max}</small></b></div>`).join("")}
+    ${b.extra.map(([name, v]) => `<div class="why-row extra ${v < 0 ? "neg" : "pos"}"><span>${esc(name)}</span><b>${v > 0 ? "+" : "−"}${n(Math.abs(v))}</b></div>`).join("")}
+    ${b.cap != null ? `<div class="why-row extra neg"><span>Tope para este caso (tu perfil o falta de datos)</span><b>máx. ${n(b.cap)}</b></div>` : ""}
+  </div>`;
+}
+
+const seenText = (s) => s ? [s.cuerdas && `${s.cuerdas} cuerdas`, s.puente && `puente ${s.puente}`, s.mastil && `mástil ${s.mastil}`, s.pastillas, s.danos].filter(Boolean).join(" · ") : "";
+
+// Si un agente se equivocó (por ejemplo en las cuerdas), lo corriges tú y eso pasa a ser definitivo.
+function factsHTML(l) {
+  const s = { ...(l.ai?.seen || {}), ...(l.seen?.revisado ? l.seen : {}) };
+  const sel = (name, opts, now) => `<select data-fact="${name}"><option value="">${name === "cuerdas" ? "Cuerdas" : name === "puente" ? "Puente" : "Mástil"}…</option>${opts.map((o) => `<option ${String(now) === String(o) ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+  return `<details class="facts"><summary>¿Algún dato está mal? Corrígelo${l.seen?.por_ti ? " · ya corregido por ti" : ""}</summary>
+    <div class="facts-row">${sel("cuerdas", [6, 7, 8, 9], s.cuerdas)}${sel("puente", ["fijo", "trémolo"], s.puente)}${sel("mastil", ["apernado", "pasante", "encolado"], s.mastil)}
+    <button class="btn sm" data-act="facts" ${state.jobRunning ? "disabled" : ""}>Corregir y volver a evaluar (gasta poca cuota)</button></div></details>`;
+}
+
+// Qué aportó cada agente, para poder rastrear de dónde salió cada dato.
+function teamHTML(l) {
+  const ai = l.ai || {}, f = l.ficha || {}, rows = [];
+  if (seenText(l.seen)) rows.push(["Observador", `Sin saber el modelo: ${esc(seenText(l.seen))}`]);
+  if ("ok" in f) rows.push(["Investigador", f.ok ? `Especificaciones con ${f.src.length} fuente${f.src.length === 1 ? "" : "s"}` : "No halló fuentes confiables del modelo"]);
+  if (f.precios?.length) rows.push(["Tasador", `Usadas afuera: ${f.precios.filter((p) => /^https:/.test(p.url)).map((p) =>
+    `<a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.version)}">US$${Number(p.usd)}${p.vendida ? " vendida" : ""}${p.anio ? ` (≈${Number(p.anio)})` : " (sin fecha)"}${p.misma ? "" : ", otra versión"}${p.anio && p.anio < new Date().getFullYear() - 2 ? ", viejo: no cuenta" : ""}</a>`).join(" · ")}`]);
+  if (ai.verified) rows.push(["Evaluador", esc(seenText(ai.seen)) || (ai.n_photos ? `Revisó ${Number(ai.n_photos)} fotos` : "Sin fotos nítidas")]);
+  for (const r of ai.revisiones || []) rows.push([`Revisión: ${esc(r.agente)}`, `<i>${esc(r.pregunta)}</i><br>${esc(r.respuesta)}`]);
+  return rows.length ? `<details class="team"><summary>Informe de cada agente (${rows.length})</summary><dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl></details>` : "";
+}
+
+// Lo que se sabe del modelo, de dónde salió y con qué se calculó el precio.
+function fichaHTML(l) {
+  const f = l.ficha, b = l.ai?.price_basis;
+  const intlBasis = b?.scope === "international" || l.ai?.fair_basis === "landed";
+  const price = b ? [
+    b.avisos ? `${b.avisos} avisos en Chile (mediana ${clp(b.mediana)})` : "",
+    b.avisos_intl ? `${b.avisos_intl} avisos internacionales (mediana US$${Math.round(b.mediana_usd).toLocaleString("en-US")})` : "",
+    b.usd?.length ? `usada afuera a US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")} (dólar a ${clp(b.dolar)}${intlBasis ? " + costos de importación" : b.factor && b.factor !== 1 ? `, ajustado ×${String(b.factor).replace(".", ",")} porque en Chile se pide ${b.factor > 1 ? "más" : "menos"}` : ""})` : "",
+  ].filter(Boolean).join(" y ") : "";
+  const fairLabel = intlBasis ? "Precio justo importada" : "Precio justo";
+  const basis = `<p class="basis">${price ? `<b>${fairLabel} según</b> ${esc(price)}${intlBasis && !b.usd?.length ? " + costos de importación" : ""}${b.otra_version ? ". Este aviso parece otra versión del modelo, así que se tasó aparte" : ""}.`
+    : `<b>${fairLabel} estimado</b>: no hay todavía avisos ni precios investigados que lo respalden.`}</p><p class="basis">${{ alta: "<b>Certeza alta:</b> varios precios recientes de esta versión coinciden.", media: "<b>Certeza media:</b> hay precios recientes, pero pocos o dispersos." }[b?.certeza]
+    || "<b>Certeza baja:</b> faltan precios recientes y comprobados de esta versión. No lo uses solo para negociar."}</p>`;
+  const look = seenText(l.ai?.verified ? l.ai.seen : l.seen);
+  const seen = look ? `<p class="seen"><b>En las fotos de este aviso:</b> ${esc(look)}</p>` : "";
+  if (!f) return `<div class="ficha"><h4>Datos del modelo</h4>${seen}<p class="muted">Aún no se investiga este modelo.</p>${basis}</div>`;
+  if (!f.ok) return `<div class="ficha"><h4>Datos del modelo</h4>${seen}<p class="warn">No encontré fuentes confiables de este modelo: confirma las especificaciones con el vendedor.</p>${basis}</div>`;
+  const rows = [["Cuerdas", f.cuerdas], ["Escala", f.escala], ["Multiescala", f.multiescala == null ? null : f.multiescala ? "Sí" : "No"], ["Puente", f.puente],
+    ["Mástil", f.mastil], ["Pastillas de fábrica", f.pastillas], ["Origen", f.origen], ["Años", f.anios]].filter(([, v]) => v != null && v !== "");
+  const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
+  const links = (f.src || []).filter((u) => u.startsWith("https://") && host(u)).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`);
+  return `<div class="ficha"><h4>Datos del modelo${f.nombre ? ` · ${esc(f.nombre)}` : ""}</h4>${seen}
+    <dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(Array.isArray(v) ? v.join(", ") : v)}</dd>`).join("")}</dl>
+    ${f.ojo ? `<p class="warn">Ojo: ${esc(f.ojo)}</p>` : ""}${basis}
+    ${links.length ? `<p class="muted">Fuentes de las especificaciones, no del precio: ${links.join(" · ")}</p>` : ""}</div>`;
+}
+
+function valueBar(price, fair, intl = false) {
+  if (!(price >= 10000) || !fair) return "";
+  const min = fair * 0.5, max = fair * 1.5;
+  const pos = Math.max(0, Math.min(100, ((price - min) / (max - min)) * 100));
+  return `<div class="value-bar">
+    <div class="track"><div class="mark" style="left:calc(${pos}% - 1px)"></div></div>
+    <div class="labels"><span>${clp(min)}</span><span>${intl ? "justo imp." : "justo"} ${clp(fair)}</span><span>${clp(max)}</span></div>
+  </div>`;
+}
+
+function list(title, items, cls = "") {
+  if (!items?.length) return "";
+  return `<div class="${cls}"><h4>${title}</h4><ul class="${cls}">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul></div>`;
+}
+
+function importBreakdownHTML(l) {
+  const imp = l.attributes?.["Importación"];
+  if (!imp || typeof imp !== "object") return "";
+  const a = l.attributes || {};
+  const isUsa = (a["Origen importación"] || imp.origin) === "usa";
+  const cur = a["Moneda origen"] || "USD";
+  const orig = a["Precio origen"];
+  const priceLabel = cur !== "USD" && orig
+    ? `${fmtForeign(orig, cur)} (~US$${Math.round(imp.price_usd || 0)})`
+    : `US$${Math.round(imp.price_usd || 0)}`;
+  const duty = Math.round((imp.duty_usd || 0) + (imp.used_surcharge_usd || 0));
+  return `<div class="imp-detail-box">
+    <div class="imp-detail-head">
+      <h4>🌎 Desglose de importación (${imp.shipping_mode === "direct" ? "envío directo a Chile" : "vía casilla / courier"})</h4>
+      <button type="button" class="btn sm imp-origin ${isUsa ? "usa" : ""}" data-act="imp-origin" data-origin="${isUsa ? "other" : "usa"}">${isUsa ? "Origen USA · TLC 0%" : "Otro origen · 6%+3%"}</button>
+    </div>
+    <div class="imp-detail-grid">
+      <div><small>Precio afuera</small><b>${esc(priceLabel)}</b></div>
+      <div><small>${imp.shipping_mode === "direct" ? "Envío directo" : "Flete + envío"}</small><b>US$${Math.round((imp.freight_usd || 0) + (imp.us_shipping_usd || 0))}</b></div>
+      <div><small>Arancel (${isUsa ? "TLC" : "6%+3%"})</small><b>US$${duty}</b></div>
+      <div><small>IVA 19%</small><b>US$${Math.round(imp.vat_usd || 0)}</b></div>
+      <div><small>Courier / seguro</small><b>US$${Math.round((imp.courier_fee_usd || 0) + (imp.insurance_usd || 0))}</b></div>
+      <div><small>Dólar efectivo</small><b>${clp(imp.effective_rate_clp)} (+${imp.overhead_pct ?? 0}%)</b></div>
+    </div>
+    <p class="muted" style="margin:0;font-size:12px">${esc(imp.tax_label || "")}${imp.requires_broker ? " · ⚠ FOB ≥ US$1.000 puede requerir Agente de Aduanas (DIN)." : ""}</p>
+    ${(l.ai?.fair_abroad_usd || l.ai?.fair_chile_clp) ? `<p class="muted" style="margin:4px 0 0;font-size:12px">Referencia del modelo: ${[
+      l.ai.fair_abroad_usd ? `usada afuera ≈ US$${Math.round(l.ai.fair_abroad_usd).toLocaleString("en-US")}` : "",
+      l.ai.fair_price_clp && l.ai.fair_basis === "landed" ? `importada a Chile ≈ ${clp(l.ai.fair_price_clp)}` : "",
+      l.ai.fair_chile_clp ? `usada en Chile ≈ ${clp(l.ai.fair_chile_clp)}` : "",
+    ].filter(Boolean).join(" · ")}</p>` : ""}
+  </div>`;
+}
+
+function notesForumHTML(l) {
+  const thread = Array.isArray(l.note_thread) ? l.note_thread : [];
+  const lastIsUser = thread.length > 0 && thread[thread.length - 1].role === "user";
+  const countLabel = thread.length ? `<span class="muted" style="font-size:12px">${thread.length} ${thread.length === 1 ? "mensaje" : "mensajes"}</span>` : "";
+  const posts = thread.map((e) => {
+    const isAi = e.role === "assistant";
+    let deltaPill = "";
+    if (isAi) {
+      if (e.score_before != null && e.score_after != null && e.score_before !== e.score_after) {
+        const cls = e.score_after > e.score_before ? "pos" : "neg";
+        deltaPill = `<span class="note-delta ${cls}">${e.score_before} → ${e.score_after}</span>`;
+      } else if (e.delta_nota) {
+        const cls = e.delta_nota > 0 ? "pos" : "neg";
+        deltaPill = `<span class="note-delta ${cls}">${e.delta_nota > 0 ? "+" : ""}${e.delta_nota} pts</span>`;
+      } else {
+        deltaPill = `<span class="note-delta">Sin cambio</span>`;
+      }
+    }
+    let propPill = "";
+    if (isAi && e.propagated_count) {
+      propPill = `<span class="note-delta prop">+${e.propagated_count} ${e.propagated_count === 1 ? "copia" : "copias"}</span>`;
+    }
+    return `<div class="note-post ${isAi ? "is-ai" : "is-user"}${e.auto_from ? " is-auto" : ""}" data-note-id="${esc(e.id || "")}">
+      <div class="note-meta">
+        <span class="note-author ${isAi ? "ai" : ""}">${isAi ? `↳ ✦ ${esc(e.llm || "Guitar Hub")}` : "Tú"}</span>
+        ${deltaPill}${propPill}
+        ${e.at ? `<span class="note-time">${timeAgo(e.at)}</span>` : ""}
+        ${e.id ? `<button type="button" class="note-del" data-act="note-del" data-note-id="${esc(e.id)}" title="${e.auto_from ? "Quitar ajuste automático" : isAi ? "Quitar respuesta" : "Eliminar nota"}">✕</button>` : ""}
+      </div>
+      <div class="note-body">${esc(e.text)}</div>
+    </div>`;
+  }).join("");
+  return `<div class="block notes">
+    <div class="notes-head"><h4>Mis notas</h4>${countLabel}</div>
+    ${thread.length ? `<div class="note-forum">${posts}</div>` : `<p class="note-empty">Sin notas todavía. Agrega datos del vendedor, detalles reales o tu opinión: quedará como hilo con la respuesta breve de Guitar Hub.</p>`}
+    <textarea id="notes" rows="2" placeholder="Escribe una nota (ej. no acepta permuta, bajó a 2M, trastes gastados)…"></textarea>
+    <div class="note-row">
+      <button type="button" class="btn sm primary" data-act="rescore">✦ ${lastIsUser ? "Comentar o recalcular notas" : "Comentar y recalcular"}</button>
+      <button type="button" class="btn sm ghost" data-act="note-only" title="Guarda la nota en el hilo sin gastar cuota IA">Solo anotar</button>
+      <span class="muted">Ctrl+Enter para enviar · respuesta breve de Guitar Hub.</span>
+    </div>
+  </div>`;
+}
+
+function renderModal() {
+  const l = state.current;
+  if (!l) return;
+  const ai = l.ai;
+  const photos = l.photos || [];
+  const [cls, name] = SRC[l.source] || ["in", l.source];
+  const hiddenKeys = new Set(["Importación", "Precio USA USD", "Envío USA USD", "Tienda", "Origen importación", "País vendedor"]);
+  const attrs = Object.entries(l.attributes || {}).filter(([k, v]) => !hiddenKeys.has(k) && v != null && typeof v !== "object");
+  const hist = (l.price_history || []).filter((h) => h.price);
+  const intl = isInternational(l);
+
+  $("#modal-card").innerHTML = `
+    <button class="icon-btn modal-close" data-close title="Cerrar (Esc)">✕</button>
+    <div class="gallery">
+      <div class="gallery-main">
+        ${photos.length ? framed(photos[state.photoIdx], false) : `<div class="noimg" style="font-size:80px;opacity:.2">🎸</div>`}
+        ${photos.length > 1 ? `<button class="gal-nav prev" data-gal="-1">‹</button><button class="gal-nav next" data-gal="1">›</button>
+          <span class="gal-count">${state.photoIdx + 1} / ${photos.length}</span>` : ""}
+      </div>
+      ${photos.length > 1 ? `<div class="thumbs">${photos.map((p, i) => `<img src="${img(p)}" data-idx="${i}" class="${i === state.photoIdx ? "on" : ""}" loading="lazy">`).join("")}</div>` : ""}
+    </div>
+    <div class="detail">
+      <div>
+        <div class="meta-line" style="margin-bottom:8px">
+          <span class="badge ${cls}" style="background:var(--surface-2)">${name}</span>
+          ${l.location ? `<span>${intl ? "🌍" : "📍"} ${esc(l.location)}</span>` : ""}
+          ${l.posted_at ? `<span>Publicado ${timeAgo(l.posted_at)}</span>` : ""}
+          <span>Visto por primera vez ${timeAgo(l.first_seen)}</span>
+          ${l.seller ? `<span>👤 ${esc(l.seller)}</span>` : ""}
+        </div>
+        <h1>${esc(displayTitle(l))}</h1>
+        ${displayTitle(l) !== l.title ? `<p class="orig-title" title="Título publicado por el vendedor">Aviso original: ${esc(l.title)}</p>` : ""}
+      </div>
+
+      <div class="price-block">
+        ${ring(l.ai_score, true)}
+        <div style="flex:1;min-width:0">
+          <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${delta(l)} ${ai ? verdictChip(ai.verdict) : ""} ${reachChip(l)}</div>
+          ${valueBar(l.price, ai?.fair_price_clp, intl && ai?.fair_basis === "landed")}
+        </div>
+      </div>
+
+      <form id="price-edit-form" class="price-edit-box hidden">
+        <input id="price-edit-input" type="text" inputmode="numeric" value="${l.price || ""}" placeholder="Nuevo precio CLP (ej. 1000000 o 1m)" autocomplete="off">
+        <button class="btn primary sm" type="submit">Guardar precio</button>
+        <button class="btn ghost sm" type="button" data-act="price-cancel">Cancelar</button>
+      </form>
+
+      ${importBreakdownHTML(l)}
+
+      <div class="actions">
+        ${l.source === "permuta" ? `<button class="btn primary" data-act="trade">Ver la permuta ⇄</button>` : `<a class="btn primary" href="${esc(l.url)}" target="_blank" rel="noopener">Abrir aviso ↗</a>`}
+        <button class="btn" data-act="price-edit" title="Corregir el precio manualmente y recalcular el puntaje sin gastar cuota IA">✎ Precio</button>
+        <button class="btn" data-act="fav">${l.favorite ? "★ En favoritos" : "☆ Favorito"}</button>
+        <button class="btn" data-act="verify" ${state.jobRunning || !ai ? "disabled" : ""}>✦ ${ai?.verified ? "Volver a verificar" : "Investigar y verificar"}</button>
+        <button class="btn ghost" data-act="hide">${l.hidden ? "Mostrar" : "Ocultar"}</button>
+        <button class="btn" data-act="msg">💬 Escribir al vendedor</button>
+        ${!state.cloud && ["facebook", "mercadolibre", "reverb"].includes(l.source) ? `<button class="btn" data-act="recheck" ${l.source !== "mercadolibre" && state.jobRunning ? "disabled" : ""} title="${l.source === "mercadolibre" ? "Abre el aviso en Mercado Libre para leer el precio y estado actuales" : "Vuelve a leer el aviso en vivo para ver si cambió el precio o se vendió"}">↻ Actualizar precio</button>` : ""}
+        <select id="stage" title="Seguimiento"><option value="">Seguimiento…</option>${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${l.stage === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+        <button class="btn ghost" data-act="kind">${isGuitar(l) ? "No es guitarra eléctrica" : "Sí es guitarra eléctrica"}</button>
+      </div>
+
+      ${l.attributes?.Vendido ? `<div class="flags"><h4>Este aviso figura como vendido</h4></div>` : ""}
+      <div id="seller-msg" class="seller-msg hidden"></div>
+
+      ${ai ? `
+      <div class="ai-box">
+        <div class="ai-head"><h3>Análisis de Guitar Hub</h3>
+          <span class="muted" style="font-size:12px">${esc(ai.llm || "")}${ai.verified ? ` · verificada${ai.n_photos ? " con fotos" : ", sin fotos nítidas"}` : " · sin verificar"} · ${timeAgo(ai.at)}</span></div>
+        ${[ai.brand, ai.model, ai.origin].some(Boolean) ? `<div class="ident">
+          ${ai.brand ? `<span><b>Marca</b>${esc(ai.brand)}</span>` : ""}
+          ${ai.model ? `<span><b>Modelo</b>${esc(ai.model)}</span>` : ""}
+          ${ai.origin ? `<span><b>Origen</b>${esc(ai.origin)}</span>` : ""}
+        </div>` : ""}
+        ${DECISION[ai.decision] ? `<div class="decision d-${ai.decision}"><b>Decisión de ${esc(llmName(ai))} comparando las mejores: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>` : ""}
+        <p class="ai-summary">${esc(ai.summary)}</p>
+        <div id="ai-analysis" class="ai-analysis">${analysisHTML(l)}</div>
+        ${fichaHTML(l)}
+        ${factsHTML(l)}
+        ${teamHTML(l)}
+        <div class="lists">${list("A favor", ai.pros, "pros")}${list("En contra", ai.cons, "cons")}</div>
+        ${ai.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
+        ${breakdownHTML(ai.breakdown)}
+        ${ai.negotiation ? `<div class="nego"><b>💬 Negociación:</b> ${esc(ai.negotiation)}</div>` : ""}
+        ${list("Preguntas para el vendedor", ai.questions_for_seller, "block")}
+        ${ai.fit ? `<div class="block"><h4>Calce con tu perfil</h4><div style="font-size:14px;line-height:1.5">${esc(ai.fit)}</div></div>` : ""}
+      </div>` : `<div class="ai-box"><div class="ai-head"><h3>Análisis de Guitar Hub</h3></div>
+        <p class="ai-summary muted">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p></div>`}
+
+      <div class="block"><h4>Descripción del vendedor</h4>
+        ${l.description ? `<pre class="desc">${esc(l.description)}</pre>`
+          : `<p class="muted" style="margin:0;font-size:14px">Sin descripción todavía. ${l.source === "mercadolibre" ? "Pulsa «Abrir aviso» y el Hub la guarda con todas las fotos." : "El Hub la lee en las próximas pasadas; «¿Sigue disponible?» la trae ahora."}</p>`}
+      </div>
+
+      ${attrs.length ? `<div class="block"><h4>Características</h4><dl class="attrs">${attrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>` : ""}
+      ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
+
+      ${notesForumHTML(l)}
+    </div>`;
+}
+
+function setPhoto(i) {
+  const n = state.current?.photos?.length || 0;
+  if (!n) return;
+  state.photoIdx = (i + n) % n;
+  renderModal();
+}
+
+// ------------------------------------------------------------------ tareas
+let pollTimer = null;
+async function pollJob() {
+  clearTimeout(pollTimer);
+  if (!state.authenticated) return;
+  let data;
+  try { data = await api("/api/job"); } catch { if (state.authenticated) pollTimer = setTimeout(pollJob, 4000); return; }
+  const job = data.current;
+  const bar = $("#jobbar");
+  const wasRunning = state.jobRunning;
+  state.jobRunning = job?.status === "running";
+  $("#btn-refresh").disabled = state.jobRunning;
+  const syncBtn = $("#btn-sync-freshness");
+  if (syncBtn) syncBtn.disabled = state.jobRunning;
+  $("#job-cancel").classList.toggle("hidden", !state.jobRunning);
+  const pr = state.jobRunning && job.progress?.total ? job.progress : null;
+  const pct = pr ? Math.max(2, Math.min(100, Math.round((pr.done / pr.total) * 100))) : null;
+  bar.classList.toggle("has-progress", !!pr);
+  $(".jobbar-progress div").style.width = pct != null ? `${pct}%` : "0%";
+  const pctEl = $("#job-pct");
+  if (pctEl) {
+    pctEl.classList.toggle("hidden", !pr);
+    if (pr) pctEl.textContent = `${pct}% · ${pr.done}/${pr.total}`;
+  }
+  const elEl = $("#job-elapsed");
+  if (elEl) {
+    const secs = state.jobRunning && job?.started ? Math.max(0, Math.floor((Date.now() - new Date(job.started).getTime()) / 1000)) : null;
+    elEl.classList.toggle("hidden", secs == null);
+    if (secs != null) elEl.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  }
+  if (job) {
+    const recent = job.status === "running" || Date.now() - new Date(job.finished).getTime() < 15000;
+    bar.classList.toggle("hidden", !recent && !bar.dataset.pinned);
+    bar.classList.toggle("done", ["done", "cancelled"].includes(job.status));
+    bar.classList.toggle("error", job.status === "error");
+    $("#job-label").textContent = job.status === "running" ? job.label : job.status === "done" ? `${job.label} ✓` : job.status === "cancelled" ? `${job.label}: detenido` : `${job.label}: error`;
+    const last = job.log[job.log.length - 1];
+    const step = pr?.label ? `${pr.label} · ` : "";
+    $("#job-msg").textContent = step + (last ? last.msg.trim() : "Iniciando…");
+    $("#job-log").textContent = job.log.map((x) => `${x.t}  ${x.msg}`).join("\n");
+    const log = $("#job-log"); log.scrollTop = log.scrollHeight;
+  }
+  const r0 = job?.result || {};
+  const claudeJob = job && (["rank", "verify"].includes(job.kind) || r0.claude_error || r0.ranked);
+  if (claudeJob && !state.jobRunning) showClaudeError(r0.claude_error || r0.error || "");
+  if (state.jobRunning) {
+    // refresco progresivo de resultados mientras trabaja
+    if (isDealsView() && Date.now() - (pollJob._lastReload || 0) > 3000) {
+      pollJob._lastReload = Date.now();
+      loadDeals();
+    }
+    if (state.view === "imports" && Date.now() - (pollJob._lastImportReload || 0) > 3000) {
+      pollJob._lastImportReload = Date.now();
+      api("/api/imports").then((rows) => { state.importRows = rows; renderImportStats(); renderImports(); });
+    }
+    pollTimer = setTimeout(pollJob, 1500);
+  } else {
+    if (wasRunning) {
+      if (isDealsView()) loadDeals();
+      if (state.view === "searches") loadSearches();
+      if (state.view === "setup") loadSetup();
+      if (state.view === "imports") loadImports();
+      if (job?.kind === "setup") api("/api/settings").then((s) => { state.money = s; });
+      if (job?.kind === "sync") api("/api/app").then(applyRuntimeMode).catch(() => {});
+      if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea"))) openListing(state.current.id);
+      if (job?.kind === "refresh") notifyDeals(job.started);
+      const r = job?.result || {};
+      if (job?.status === "error") toast(r.error || "La tarea falló", true);
+      else if (r.claude_error) toast(`${r.found ?? 0} avisos encontrados (${r.new ?? 0} nuevos), pero la IA no pudo analizarlos.`, true);
+      else if (job?.kind === "sync") toast(`☁ Sincronizado con la nube (${r.pushed_listings ?? 0} avisos, ${r.pushed_photos ?? 0} fotos).`);
+      else if (job?.kind === "refresh") toast(`Listo: ${r.found ?? 0} avisos (${r.new ?? 0} nuevos), ${r.ranked ?? 0} analizados.`);
+      else if (job?.kind === "import_discover") toast(`Internacional: ${r.found ?? 0} avisos verificados (${r.new ?? 0} nuevos).`);
+      else if (job?.status === "cancelled") toast("Detenido. Lo avanzado quedó guardado.");
+      else if (r.message) toast(r.message);
+      else if (job?.kind === "rank") toast(`Se analizaron ${r.ranked ?? 0} avisos.`);
+      else toast("Análisis listo.");
+    }
+    pollTimer = setTimeout(pollJob, 10000);
+  }
+}
+
+async function startJob(path, body = {}) {
+  try {
+    await api(path, { method: "POST", body });
+    state.jobRunning = true;
+    $("#jobbar").classList.remove("hidden");
+    pollJob();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ------------------------------------------------------------------ Mercado Libre (abre en Chrome como Facebook)
+const ML_DEFAULT_URL = "https://listado.mercadolibre.cl/instrumentos/guitarras/electricas/usado/";
+
+async function openMl(url) {
+  let target = url || ML_DEFAULT_URL;
+  if (target === "__stale__") {
+    try {
+      const next = await api("/api/ml/next-stale");
+      target = next?.url || ML_DEFAULT_URL;
+      if (next?.remaining) toast(`Abriendo el aviso más antiguo de ML en Chrome (${next.remaining} por revisar).`);
+    } catch {
+      target = ML_DEFAULT_URL;
+    }
+  }
+  window.open(target, "_blank", "noopener");
+}
+
+// ------------------------------------------------------------------ búsquedas
+async function loadSearches() {
+  const rows = await api("/api/searches");
+  const ml = (q) => `https://listado.mercadolibre.cl/instrumentos/guitarras/electricas/usado/${encodeURIComponent(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-"))}`;
+  const settings = await api("/api/settings");
+  const fb = (s) => `https://www.facebook.com/marketplace/${settings.fb_city || "santiago"}/search/?query=${encodeURIComponent(s.query)}`;
+  $("#search-list").innerHTML = rows.map((s) => {
+    const res = s.last_result?.by_source || {};
+    const resLines = Object.entries(res).map(([src, r]) =>
+      r.error ? `<span class="err">${SRC[src]?.[1] || src}: ${esc(r.error)}</span>` : `<span>${SRC[src]?.[1] || src}: ${r.found} avisos, ${r.new} nuevos</span>`).join("");
+    return `<div class="srow ${s.enabled ? "" : "off"}" data-id="${s.id}">
+      <div>
+        <h4>${esc(s.query)}</h4>
+        <div class="sub">
+          ${s.sources.map((x) => `<span class="badge ${SRC[x]?.[0]}" style="background:var(--surface-2)">${SRC[x]?.[1]}</span>`).join("")}
+          <span>${s.last_run ? `última: ${timeAgo(s.last_run)}` : "nunca ejecutada"}</span>
+        </div>
+      </div>
+      <div class="btns">
+        ${!state.cloud ? `<button class="btn sm" data-sact="run" ${state.jobRunning ? "disabled" : ""}>↻ Ejecutar</button>` : ""}
+        <a class="btn sm ghost" href="${ml(s.query)}" target="_blank" rel="noopener" title="Abre esta búsqueda; el Hub guarda los avisos que veas">Abrir en ML ↗</a>
+        <a class="btn sm ghost" href="${fb(s)}" target="_blank" rel="noopener">Abrir en FB ↗</a>
+        <button class="btn sm ghost" data-sact="toggle">${s.enabled ? "Pausar" : "Activar"}</button>
+        <button class="btn sm ghost" data-sact="edit">Editar</button>
+        <button class="btn sm ghost danger" data-sact="del">Eliminar</button>
+      </div>
+      ${resLines ? `<div class="res">${resLines}</div>` : ""}
+    </div>`;
+  }).join("") || `<div class="empty"><h3>Sin búsquedas</h3><p>Crea una a la derecha.</p></div>`;
+  state.searches = rows;
+}
+
+function fillSearchForm(s) {
+  const f = $("#search-form");
+  f.id.value = s?.id || "";
+  f.query.value = s?.query || "";
+  f.src_facebook.checked = !s || s.sources.includes("facebook");
+  f.src_mercadolibre.checked = !s || s.sources.includes("mercadolibre");
+  $("#search-form-title").textContent = s ? "Editar búsqueda" : "Nueva búsqueda";
+}
+
+// ------------------------------------------------------------------ ajustes
+async function loadSettings() {
+  const s = await api("/api/settings");
+  const f = $("#settings-form");
+  for (const [k, v] of Object.entries(s)) {
+    const el = f.elements[k];
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+  }
+  const t = f.elements.trade_max_clp;
+  t.readOnly = !!s.trade_auto;
+  t.title = s.trade_auto ? "Se calcula solo: tu presupuesto + lo que valen las guitarras que marcaste «para permuta» en Mi setup" : "";
+  state.money = s;
+  updateAiBadges(s, state.balances);
+  refreshAiStatus().catch(() => {});
+  if (!state.cloud) loadProviderBalances().catch(() => {});
+  loadModelLibrary().catch(() => {});
+  api("/api/app").then(applyRuntimeMode).catch(() => {});
+}
+
+async function loadModelLibrary() {
+  const sum = $("#models-summary");
+  const list = $("#models-prefs");
+  if (!sum || !list) return;
+  try {
+    const data = await api("/api/models");
+    const st = data.stats || {};
+    sum.innerHTML = `<b>${st.total_models || 0}</b> modelos memorizados · <b>${st.with_prefs || 0}</b> preferencias guardadas · <b>${st.total_hits || 0}</b> evaluaciones ahorradas con caché (0 cuota IA).`;
+    const prefs = data.prefs || [];
+    if (!prefs.length) {
+      list.innerHTML = `<p class="muted" style="margin:6px 0 0;font-size:12.5px">Todavía no has guardado preferencias de modelo (aparecen aquí cuando comentas sobre el diseño o modelo en las notas de una guitarra).</p>`;
+      return;
+    }
+    list.innerHTML = prefs.map((m) => {
+      const tag = m.user_discard ? "Descartado" : `${m.user_nota > 0 ? "+" : ""}${Math.round(m.user_nota)} pts`;
+      const cls = m.user_discard || m.user_nota < 0 ? "neg" : "pos";
+      return `<div class="note-post" style="display:flex;align-items:center;gap:10px;margin-top:8px">
+        <div style="flex:1;min-width:0">
+          <div class="note-meta" style="margin-bottom:2px"><span class="note-author">${esc(m.std_name || m.key)}</span><span class="note-delta ${cls}">${esc(tag)}</span></div>
+          ${m.user_reason ? `<div class="note-body" style="font-size:12.5px;color:var(--text-2)">«${esc(m.user_reason)}»</div>` : ""}
+        </div>
+        <button type="button" class="btn sm ghost danger" data-model-clear="${esc(m.key)}" title="Quitar preferencia y restaurar avisos">Quitar</button>
+      </div>`;
+    }).join("");
+  } catch {
+    sum.textContent = "No se pudo leer la biblioteca de modelos.";
+  }
+}
+
+async function loadProviderBalances(refresh = false) {
+  const box = $("#provider-balances");
+  const button = $("#btn-refresh-balances");
+  if (refresh && button) button.disabled = true;
+  if (box) box.innerHTML = '<div class="balance-empty">Consultando cuota de Google…</div>';
+  try {
+    const data = await api("/api/provider-balances" + (refresh ? "?refresh=true" : ""));
+    state.balances = data;
+    updateAiBadges(state.money, data);
+    if (!box) return;
+    const providers = [data.gemini, data.claude_google, ...(data.legacy || [])].filter(Boolean);
+    box.innerHTML = providers.map((provider) => {
+      const windows = (provider.windows || []).map((window) => {
+        const remaining = Math.max(0, Math.min(100, Number(window.remaining_percent) || 0));
+        const used = Math.max(0, Math.min(100, Number(window.used_percent) || 0));
+        const reset = window.resets_at ? new Date(window.resets_at) : null;
+        const resetText = reset && !Number.isNaN(reset.getTime())
+          ? "Se renueva " + reset.toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" })
+          : "Renovación no informada";
+        const tip = `${window.label}: ${remaining}% disponible · ${used}% usado. ${resetText}.`;
+        const low = remaining <= 12 ? " low" : "";
+        return `<div class="balance-window" title="${esc(tip)}">
+          <div class="balance-window-head"><span>${esc(window.label)}</span><b>${remaining}% disponible</b></div>
+          <div class="balance-track" role="progressbar" aria-label="${esc(window.label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${remaining}"><div class="balance-fill${low}" style="width:${remaining}%"></div></div>
+          <div class="balance-reset">${esc(resetText)}</div>
+        </div>`;
+      }).join("");
+      const plan = provider.plan ? `<span class="balance-plan">${esc(provider.plan)}</span>` : "";
+      const stateText = provider.status === "ok"
+        ? windows || '<div class="balance-empty">Sin ventanas de cuota reportadas.</div>'
+        : `<div class="balance-empty">${esc(provider.message || "Cuota no disponible.")}</div>`;
+      return `<article class="balance-provider"><header><b>${esc(provider.provider)}</b>${plan}</header>${stateText}</article>`;
+    }).join("") + `<div class="balance-updated">Actualizado ${new Date(data.updated_at).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</div>`;
+  } catch (error) {
+    if (box) box.innerHTML = `<div class="balance-empty">No pude leer la cuota. ${esc(error.message || "Revisa Antigravity CLI.")}</div>`;
+    if (refresh) throw error;
+  } finally {
+    if (refresh && button) button.disabled = false;
+  }
+}
+
+async function refreshAiStatus() {
+  const box = $("#ai-status");
+  if (!box) return;
+  box.className = "claude-status";
+  box.textContent = "Comprobando sesión de Google…";
+  const r = await api("/api/ai/status");
+  box.className = "claude-status " + (r.connected ? "ok" : "err");
+  box.textContent = (r.connected ? "✓ " : "✕ ") + r.message;
+}
+
+// ------------------------------------------------------------------ eventos
+function bind() {
+  $$(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
+  $$(".mobile-nav-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  $("#btn-cloud-sync")?.addEventListener("click", () => startJob("/api/sync/now"));
+  $("#btn-cloud-sync-now")?.addEventListener("click", () => startJob("/api/sync/now"));
+  $("#btn-pwa-install")?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch {}
+    deferredInstallPrompt = null;
+    $("#btn-pwa-install")?.classList.add("hidden");
+  });
+  $("#btn-sw-reload")?.addEventListener("click", () => {
+    if (swWaiting) swWaiting.postMessage({ type: "SKIP_WAITING" });
+    else location.reload();
+  });
+  $("#market-tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-market]");
+    if (b) setView(b.dataset.market);
+  });
+  $("#btn-ml").addEventListener("click", () => openMl());
+  $("#btn-ml-stale")?.addEventListener("click", () => openMl("__stale__"));
+  $("#import-custom-q").addEventListener("input", importLinks);
+  for (const id of ["#import-min", "#import-max", "#import-region"]) {
+    $(id)?.addEventListener("input", importLinks);
+    $(id)?.addEventListener("change", importLinks);
+  }
+  for (const id of ["#calc-usd", "#calc-us-ship", "#calc-origin", "#calc-currency", "#calc-route"]) {
+    $(id)?.addEventListener("input", updateCalc);
+    $(id)?.addEventListener("change", updateCalc);
+  }
+  $("#import-discover").addEventListener("click", async () => {
+    const query = ($("#import-custom-q").value || "").trim();
+    const region = ($("#import-region")?.value || "").trim();
+    if (query.length < 2) return toast("Escribe qué modelo buscar en Reverb.", true);
+    const btn = $("#import-discover");
+    btn.disabled = true;
+    const oldText = btn.textContent;
+    btn.textContent = "Buscando en Reverb…";
+    try {
+      const r = await api("/api/imports/discover", { method: "POST", body: {
+        query,
+        min_usd: Number($("#import-min").value) || 0,
+        max_usd: Number($("#import-max").value) || 3500,
+        region,
+      } });
+      toast(r.found ? `Reverb: ${r.found} guitarras usadas (${r.new} nuevas).` : `No encontré avisos usados de «${query}» en ese rango.`, !r.found);
+      await loadImports();
+    } catch (err) { toast(err.message, true); }
+    finally { btn.disabled = false; btn.textContent = oldText; }
+  });
+  $("#import-manual-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const shipVal = f.us_shipping_usd.value.trim();
+    const shipNum = shipVal === "" ? null : Number(shipVal);
+    const isDirect = f.shipping_mode?.value === "direct";
+    const body = {
+      title: f.title.value.trim(),
+      url: f.url.value.trim(),
+      price_usd: Number(f.price_usd.value),
+      currency: f.currency?.value || "USD",
+      seller_country: f.seller_country?.value || null,
+      us_shipping_usd: isDirect ? null : shipNum,
+      direct_shipping_usd: isDirect ? shipNum : null,
+      condition: f.condition.value.trim() || null,
+      origin: f.origin.value || null,
+    };
+    try {
+      const r = await api("/api/imports/manual", { method: "POST", body });
+      f.reset();
+      toast(r.created ? "Guitarra internacional agregada." : "Aviso internacional actualizado.");
+      loadImports();
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#import-list").addEventListener("click", async (e) => {
+    const card = e.target.closest("[data-imp-id]");
+    const btn = e.target.closest("[data-imp-act]");
+    if (!card || !btn) return;
+    const id = card.dataset.impId, act = btn.dataset.impAct;
+    if (act === "open") return openListing(id);
+    if (act === "origin") {
+      try {
+        await api(`/api/imports/${encodeURIComponent(id)}/origin`, { method: "PATCH", body: { origin: btn.dataset.origin } });
+        toast("Origen actualizado y costo recalculado sin gastar cuota.");
+        loadImports();
+      } catch (err) { toast(err.message, true); }
+    }
+    if (act === "del" && confirm("¿Quitar esta guitarra importada?")) {
+      try {
+        await api(`/api/imports/${encodeURIComponent(id)}`, { method: "DELETE" });
+        loadImports();
+      } catch (err) { toast(err.message, true); }
+    }
+  });
+  $("#import-save").addEventListener("click", async () => {
+    const button = $("#import-save");
+    button.disabled = true;
+    try {
+      const result = await api("/api/imports/config", { method: "POST", body: {
+        import_freight_usd: Number($("#import-freight").value),
+        import_us_shipping_usd: Number($("#import-us-shipping").value),
+        import_insurance_pct: Number($("#import-insurance").value),
+        import_courier_fee_usd: Number($("#import-courier").value),
+        import_customs_broker_clp: Number($("#import-broker").value),
+        import_other_clp: Number($("#import-other").value),
+        import_tlc_usa: $("#import-tlc").checked,
+      } });
+      state.importConfig = result.settings;
+      state.importRate = result.rate_clp;
+      $("#import-rate").textContent = `Dólar observado: ${clp(result.rate_clp)} por US$1`;
+      state.importRows = await api("/api/imports");
+      updateCalc();
+      renderImportStats();
+      renderImports();
+      toast(`Estimaciones actualizadas para ${result.updated} guitarras (sin gastar cuota IA).`);
+    } catch (e) { toast(e.message, true); }
+    finally { button.disabled = false; }
+  });
+  $("#import-recheck")?.addEventListener("click", () => startJob("/api/imports/recheck"));
+  $("#btn-sync-freshness")?.addEventListener("click", () => startJob("/api/sync-freshness", { scope: state.market, limit: 40 }));
+  $("#import-rank").addEventListener("click", async () => {
+    const button = $("#import-rank");
+    button.disabled = true;
+    try {
+      const result = await api("/api/imports/rank", { method: "POST", body: {} });
+      if (result.ranked === 0) { toast("No hay guitarras importadas pendientes de ranking."); return; }
+      state.jobRunning = true;
+      $("#jobbar").classList.remove("hidden");
+      pollJob();
+    } catch (e) { toast(e.message, true); }
+    finally { button.disabled = false; }
+  });
+  document.addEventListener("click", (e) => {
+    const go = e.target.closest("[data-goto]");
+    if (go) { e.preventDefault(); setView(go.dataset.goto); }
+  });
+
+  $("#btn-refresh").addEventListener("click", () => startJob("/api/refresh"));
+  $("#btn-rank").addEventListener("click", () => startJob("/api/rank", { scope: state.market }));
+  $("#job-toggle").addEventListener("click", () => {
+    const log = $("#job-log");
+    log.classList.toggle("hidden");
+    $("#jobbar").dataset.pinned = log.classList.contains("hidden") ? "" : "1";
+    $("#job-toggle").textContent = log.classList.contains("hidden") ? "Ver registro" : "Ocultar";
+  });
+
+  // filtros
+  let qTimer;
+  $("#f-q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.filters.q = e.target.value.trim(); loadDeals(); }, 250); });
+  $("#f-source").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    $$("#f-source button").forEach((x) => x.classList.toggle("on", x === b));
+    state.filters.source = b.dataset.v;
+    loadDeals();
+  });
+  $("#f-region").addEventListener("change", (e) => { state.filters.region = e.target.value; loadDeals(); });
+  for (const [id, key] of [["#f-verdict", "verdict"], ["#f-sort", "sort"], ["#f-min", "min_price"], ["#f-max", "max_price"]])
+    $(id).addEventListener("change", (e) => { state.filters[key] = e.target.value; loadDeals(); });
+  $("#rank-tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (!b) return;
+    state.tab = state.rankTabs[state.market] = b.dataset.tab;
+    localStorage[`rankTab_${state.market}`] = b.dataset.tab;
+    if (state.filters.discarded) { state.filters.discarded = $("#f-discarded").checked = false; loadDeals(); } else renderDeals();
+  });
+  $("#f-fav").addEventListener("change", (e) => { state.filters.favorites = e.target.checked; loadDeals(); });
+  $("#f-dropped").addEventListener("change", (e) => { state.filters.dropped = e.target.checked; loadDeals(); });
+  $("#f-stage").addEventListener("change", (e) => { state.filters.stage = e.target.value; loadDeals(); });
+  $("#btn-verify-top").addEventListener("click", () => startJob("/api/verify-top", { limit: 15, scope: state.market }));
+  $("#job-cancel").addEventListener("click", () => api("/api/job/cancel", { method: "POST", body: {} }).then(pollJob));
+  $("#ask-form").addEventListener("submit", (e) => { e.preventDefault(); const q = $("#ask-q").value.trim(); if (q.length > 2) ask(q); });
+  $("#ask-chips").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON") { $("#ask-q").value = e.target.textContent; ask(e.target.textContent); } });
+  $("#ask-answer").addEventListener("click", (e) => {
+    if (e.target.closest(".ask-close")) return $("#ask-answer").classList.add("hidden");
+    const p = e.target.closest("[data-id]");
+    if (p) openListing(p.dataset.id);
+  });
+  $("#btn-compare").addEventListener("click", () => {
+    const ids = [...state.compare.keys()];
+    state.compare.clear(); renderCompare();
+    ask("Compara estos avisos entre sí: diferencias clave, cuál me conviene más y por qué. Ordena todos en picks, del mejor al peor.", ids);
+  });
+  $("#btn-compare-clear").addEventListener("click", () => { state.compare.clear(); renderCompare(); });
+  $("#btn-notify").addEventListener("click", async () => {
+    if (!("Notification" in window)) return toast("Este navegador no admite avisos", true);
+    const ok = (await Notification.requestPermission()) === "granted";
+    localStorage.notify = ok ? "1" : "";
+    toast(ok ? "Listo: te avisaré cuando aparezca una ganga (con el Hub abierto)." : "El navegador bloqueó los avisos para esta página.", !ok);
+  });
+  $("#f-discarded").addEventListener("change", (e) => { state.filters.discarded = e.target.checked; loadDeals(); });
+  $$("[data-ai-login]").forEach((b) => b.addEventListener("click", aiLogin));
+  $("[data-ai-retry]").addEventListener("click", () => startJob("/api/rank", { scope: state.market }));
+  $("#f-hidden").addEventListener("change", (e) => { state.filters.hidden = e.target.checked; loadDeals(); });
+
+  // tarjetas
+  for (const sel of ["#grid", "#podium"]) {
+    $(sel).addEventListener("click", (e) => {
+      const card = e.target.closest("[data-id]");
+      if (!card) return;
+      const act = e.target.closest("[data-act]")?.dataset.act;
+      if (act === "cmp") return toggleCompare(card.dataset.id);
+      if (act === "fav") return toggleListing(card.dataset.id, "favorite");
+      if (act === "hide") return toggleListing(card.dataset.id, "hidden");
+      openListing(card.dataset.id);
+    });
+  }
+
+  // modal
+  $("#modal").addEventListener("click", async (e) => {
+    if (e.target.closest("[data-close]")) return closeModal();
+    const g = e.target.closest("[data-gal]");
+    if (g) return setPhoto(state.photoIdx + Number(g.dataset.gal));
+    const t = e.target.closest("[data-idx]");
+    if (t) return setPhoto(Number(t.dataset.idx));
+    const btn = e.target.closest("[data-act]");
+    const act = btn?.dataset.act;
+    if (!act || !state.current) return;
+    if (act === "msg") sellerMessage(btn);
+    if (act === "rescore") {
+      const id = state.current.id;
+      const old = state.current.ai_score;
+      const input = $("#notes");
+      const text = (input?.value || "").trim();
+      const hasUserNotes = (state.current.note_thread || []).some((n) => n.role === "user");
+      if (!text && !hasUserNotes) {
+        toast("Escribe una nota antes de recalcular.", true);
+        input?.focus();
+        return;
+      }
+      const prevLabel = btn.textContent;
+      btn.disabled = true; btn.textContent = "La IA está respondiendo…";
+      try {
+        const l = text
+          ? await api(`/api/listings/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, rescore: true } })
+          : await api(`/api/listings/${encodeURIComponent(id)}/rescore`, { method: "POST", body: {} });
+        const scoreMsg = old != null && l.ai_score != null && Math.round(old) !== Math.round(l.ai_score)
+          ? `Puntaje: ${Math.round(old)} → ${Math.round(l.ai_score)}`
+          : `Nota aplicada · puntaje ${l.ai_score == null ? "—" : Math.round(l.ai_score)}`;
+        const propN = (l.propagated || []).length;
+        toast(propN ? `${scoreMsg} · aplicado a ${propN} ${propN === 1 ? "copia más" : "copias más"} del modelo` : scoreMsg);
+        const inList = state.listings.find((x) => x.id === l.id);
+        if (inList) Object.assign(inList, l);
+        if (state.current?.id === id) {
+          explaining.delete(id);
+          state.current = l;
+          renderModal();
+          $(".note-forum .note-post:last-child")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        }
+        loadDeals();
+      } catch (err) {
+        toast(err.message, true);
+        if (state.current?.id === id) {
+          // Si la nota alcanzó a guardarse antes del error de IA, refresca el hilo para que no se pierda.
+          try { state.current = await api(`/api/listings/${encodeURIComponent(id)}`); renderModal(); } catch {}
+        }
+        btn.disabled = false; btn.textContent = prevLabel;
+      }
+      return;
+    }
+    if (act === "note-only") {
+      const id = state.current.id;
+      const input = $("#notes");
+      const text = (input?.value || "").trim();
+      if (!text) { toast("Escribe una nota primero.", true); input?.focus(); return; }
+      btn.disabled = true;
+      try {
+        const l = await api(`/api/listings/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, rescore: false } });
+        const inList = state.listings.find((x) => x.id === l.id);
+        if (inList) Object.assign(inList, l);
+        if (state.current?.id === id) { state.current = l; renderModal(); }
+        toast("Nota guardada en el foro (sin cuota IA).");
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (act === "note-del") {
+      const id = state.current.id;
+      const noteId = btn.dataset.noteId;
+      if (!noteId) return;
+      try {
+        const l = await api(`/api/listings/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" });
+        const inList = state.listings.find((x) => x.id === l.id);
+        if (inList) Object.assign(inList, l);
+        if (state.current?.id === id) { state.current = l; renderModal(); }
+        renderDeals(); loadStats();
+        toast("Mensaje eliminado del hilo.");
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === "explain") explain(state.current.id, true);
+    if (act === "price-edit") {
+      const box = $("#price-edit-form");
+      box?.classList.remove("hidden");
+      const inp = $("#price-edit-input");
+      inp?.focus(); inp?.select();
+      return;
+    }
+    if (act === "price-cancel") {
+      $("#price-edit-form")?.classList.add("hidden");
+      return;
+    }
+    if (act === "recheck") {
+      if (state.current.source === "mercadolibre") {
+        window.open(state.current.url, "_blank", "noopener");
+        toast("Abriendo en Chrome: envíalo con la extensión del Hub o actualiza el precio con «✎ Precio».");
+        return;
+      }
+      startJob(`/api/listings/${encodeURIComponent(state.current.id)}/recheck`);
+    }
+    if (act === "copy") {
+      const url = state.current.url;
+      navigator.clipboard.writeText($("#msg-text").value).then(() => toast("Copiado: pégalo en el chat del aviso."), () => toast("No pude copiar: selecciona el texto a mano.", true));
+      window.open(url, "_blank", "noopener");
+      if (!state.current.stage) setStage("interesa");
+    }
+    if (act === "fav") toggleListing(state.current.id, "favorite");
+    if (act === "hide") { toggleListing(state.current.id, "hidden"); closeModal(); }
+    if (act === "kind") setKind(state.current);
+    if (act === "trade") { closeModal(); setView("trades"); return loadTrades(Number(state.current.external_id)); }
+    if (act === "facts") {
+      const body = {};
+      for (const el of $$("[data-fact]")) if (el.value) body[el.dataset.fact] = el.dataset.fact === "cuerdas" ? Number(el.value) : el.value;
+      if (!Object.keys(body).length) return toast("Elige qué dato corregir", true);
+      return startJob(`/api/listings/${encodeURIComponent(state.current.id)}/facts`, body);
+    }
+    if (act === "imp-origin") {
+      try {
+        await api(`/api/imports/${encodeURIComponent(state.current.id)}/origin`, { method: "PATCH", body: { origin: btn.dataset.origin } });
+        toast("Origen actualizado y costo recalculado sin gastar cuota.");
+        await openListing(state.current.id);
+        if (isDealsView()) loadDeals();
+        if (state.view === "imports") loadImports();
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === "verify") startJob(`/api/listings/${encodeURIComponent(state.current.id)}/analyze`);
+  });
+  $("#modal").addEventListener("submit", async (e) => {
+    if (e.target.id !== "price-edit-form" || !state.current) return;
+    e.preventDefault();
+    const raw = ($("#price-edit-input")?.value || "").trim().toLowerCase().replace(/\s+/g, "");
+    let n = NaN;
+    const mMatch = raw.match(/^(\d+(?:[.,]\d+)?)m$/);
+    const kMatch = raw.match(/^(\d+(?:[.,]\d+)?)k$/);
+    if (mMatch) n = Math.round(Number(mMatch[1].replace(",", ".")) * 1_000_000);
+    else if (kMatch) n = Math.round(Number(kMatch[1].replace(",", ".")) * 1_000);
+    else n = Number(raw.replace(/[^\d]/g, ""));
+    if (!Number.isFinite(n) || n < 1000 || n > 500_000_000) return toast("Ingresa un precio válido en CLP (ej. 1000000 o 1m).", true);
+    try {
+      const old = state.current.price;
+      const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { price: Math.round(n) } });
+      state.current = updated;
+      const inList = state.listings.find((x) => x.id === updated.id);
+      if (inList) Object.assign(inList, updated);
+      renderModal();
+      if (isDealsView()) loadDeals();
+      if (state.view === "imports") loadImports();
+      toast(old && old !== updated.price ? `Precio actualizado: ${clp(old)} → ${clp(updated.price)}` : `Precio guardado: ${clp(updated.price)}`);
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#modal").addEventListener("change", async (e) => {
+    if (e.target.id === "stage" && state.current) return setStage(e.target.value);
+  });
+  $("#modal").addEventListener("keydown", (e) => {
+    if (e.target.id === "notes" && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      $("#modal [data-act='rescore']")?.click();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (!isDealsView()) setView(state.market || "local");
+      $("#ask-q").focus();
+      return;
+    }
+    if (e.key === "/" && $("#modal").classList.contains("hidden") && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
+      e.preventDefault();
+      if (!isDealsView()) setView(state.market || "local");
+      $("#f-q").focus();
+      return;
+    }
+    if ($("#modal").classList.contains("hidden")) return;
+    if (e.key === "Escape") return closeModal();
+    if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+    if (e.key === "ArrowRight") setPhoto(state.photoIdx + 1);
+    if (e.key === "ArrowLeft") setPhoto(state.photoIdx - 1);
+  });
+
+  // búsquedas
+  $("#search-list").addEventListener("click", async (e) => {
+    const row = e.target.closest(".srow");
+    const act = e.target.closest("[data-sact]")?.dataset.sact;
+    if (!row || !act) return;
+    const s = state.searches.find((x) => x.id === Number(row.dataset.id));
+    if (act === "run") startJob("/api/refresh", { search_ids: [s.id] });
+    if (act === "edit") fillSearchForm(s);
+    if (act === "toggle") { await api(`/api/searches/${s.id}`, { method: "PUT", body: { ...s, enabled: !s.enabled } }); loadSearches(); }
+    if (act === "del" && confirm(`¿Eliminar la búsqueda «${s.query}»? Los avisos ya encontrados se conservan.`)) {
+      await api(`/api/searches/${s.id}`, { method: "DELETE" }); loadSearches();
+    }
+  });
+  $("#search-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const sources = ["facebook", "mercadolibre"].filter((x) => f[`src_${x}`].checked);
+    if (!sources.length) return toast("Elige al menos una fuente", true);
+    const body = { query: f.query.value, sources, enabled: true };
+    try {
+      if (f.id.value) await api(`/api/searches/${f.id.value}`, { method: "PUT", body });
+      else await api("/api/searches", { method: "POST", body });
+      fillSearchForm(null); loadSearches(); toast("Búsqueda guardada");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#search-cancel").addEventListener("click", () => fillSearchForm(null));
+
+  // ajustes
+  $("#settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target, body = {};
+    for (const el of f.elements) {
+      if (!el.name) continue;
+      body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+    }
+    const before = await api("/api/settings");
+    state.money = await api("/api/settings", { method: "PUT", body });
+    api("/api/app").then(applyRuntimeMode).catch(() => {});
+    $("#settings-saved").textContent = "Guardado ✓";
+    setTimeout(() => ($("#settings-saved").textContent = ""), 2500);
+    if (!state.cloud && before.buyer_profile.trim() !== body.buyer_profile.trim()
+      && confirm("Cambiaste tu perfil. ¿Vuelvo a puntuar todos los avisos con IA? Usa cuota de tus planes. Si dices que no, el perfil nuevo se aplica solo a los avisos que lleguen."))
+      startJob("/api/rank", { all: true });
+  });
+  $("#btn-ai-check").addEventListener("click", async () => {
+    const box = $("#ai-status");
+    box.className = "claude-status"; box.textContent = "Probando Google Antigravity CLI…";
+    try {
+      const r = await api("/api/ai/check");
+      box.className = "claude-status " + (r.ok ? "ok" : "err");
+      box.textContent = (r.ok ? "✓ " : "✕ ") + r.message + (r.model ? ` (${r.model})` : "");
+      loadProviderBalances(true).catch(() => {});
+    } catch (e) {
+      box.className = "claude-status err";
+      box.textContent = "✕ " + e.message;
+    }
+  });
+  $("#models-prefs")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-model-clear]");
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      const r = await api(`/api/models/${encodeURIComponent(btn.dataset.modelClear)}/preference`, { method: "DELETE" });
+      toast(`Preferencia eliminada${r.restored ? ` · ${r.restored} aviso${r.restored === 1 ? "" : "s"} restaurado${r.restored === 1 ? "" : "s"}` : ""}.`);
+      loadModelLibrary();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+    }
+  });
+  $("#btn-refresh-balances").addEventListener("click", () => loadProviderBalances(true).catch((e) => toast(e.message, true)));
+  $("#btn-rerank-all").addEventListener("click", () => {
+    if (confirm("Esto vuelve a analizar todos los avisos visibles con tu plan Google. ¿Seguir?"))
+      startJob("/api/rank", { all: true });
+  });
+}
+
+function bindAuth() {
+  $("#auth-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const btn = $("#auth-submit");
+    const err = $("#auth-error");
+    err?.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Entrando…";
+    try {
+      await api("/api/auth/login", {
+        method: "POST",
+        body: {
+          username: f.username.value.trim(),
+          password: f.password.value,
+          remember: !!f.remember?.checked,
+        },
+      });
+      f.password.value = "";
+      state.authenticated = true;
+      showAuthGate(false);
+      await startApp();
+    } catch (ex) {
+      if (err) {
+        err.textContent = ex.message || "Credenciales incorrectas.";
+        err.classList.remove("hidden");
+      }
+      $("#auth-password")?.focus();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Entrar";
+    }
+  });
+  $("#btn-logout")?.addEventListener("click", async () => {
+    state.authenticated = false;
+    state.booted = false;
+    clearTimeout(pollTimer);
+    showAuthGate(true);
+    try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch {}
+    toast("Sesión cerrada.");
+  });
+}
+
+function registerServiceWorker() {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    $("#btn-pwa-install")?.classList.remove("hidden");
+  });
+  if (!("serviceWorker" in navigator)) return;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((reg) => {
+    const showUpdate = (w) => {
+      swWaiting = w;
+      $("#update-banner")?.classList.remove("hidden");
+    };
+    if (reg.waiting) showUpdate(reg.waiting);
+    reg.addEventListener("updatefound", () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener("statechange", () => {
+        if (installing.state === "installed" && navigator.serviceWorker.controller) {
+          showUpdate(installing);
+        }
+      });
+    });
+    // Comprobar actualizaciones al volver a abrir la app en el celular.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") reg.update().catch(() => {});
+    });
+  }).catch(() => {});
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
+}
+
+let desktopPollStarted = false;
+async function startApp() {
+  if (state.booted) {
+    setView(state.view || "local");
+    pollJob();
+    return;
+  }
+  state.booted = true;
+  const info = await api("/api/app").catch(() => null);
+  applyRuntimeMode(info);
+  api("/api/settings").then((s) => {
+    state.money = s;
+    updateAiBadges(s, state.balances);
+    if (isDealsView()) renderDeals();
+  }).catch(() => {});
+  if (!state.cloud) {
+    api("/api/provider-balances").then((b) => { state.balances = b; updateAiBadges(state.money, b); }).catch(() => {});
+  }
+  if (state.desktop && !desktopPollStarted) {
+    desktopPollStarted = true;
+    setInterval(async () => {
+      try {
+        const cur = await api("/api/app");
+        if (cur.ml_last_capture && cur.ml_last_capture !== state.mlLastCapture) {
+          state.mlLastCapture = cur.ml_last_capture;
+          if (isDealsView()) loadDeals();
+          if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea,input"))) {
+            openListing(state.current.id);
+          }
+        }
+      } catch {}
+    }, 2500);
+  }
+  setView("local");
+  pollJob();
+}
+
+bind();
+bindTrades();
+bindSetup();
+bindAuth();
+registerServiceWorker();
+
+api("/api/auth/me").then((me) => {
+  state.authRequired = !!me.auth_required;
+  state.authenticated = !!me.authenticated;
+  state.cloud = !!me.cloud;
+  state.version = me.version || "";
+  if (me.auth_required && !me.authenticated) {
+    showAuthGate(true);
+    return;
+  }
+  startApp();
+}).catch(() => {
+  startApp();
+});
+
+
+// ------------------------------------------------------------------ permutas
+const VEREDICTO = { aceptar: ["Acepta", "good"], aceptar_si: ["Acepta con una condición", "ok"], contraofertar: ["Contraoferta", "ok"], rechazar: ["No te conviene", "bad"] };
+const money = (n) => (n == null ? "—" : `${n < 0 ? "−" : ""}${clp(Math.abs(n))}`);
+let tradeTimer = null;
+
+async function loadTrades(open) {
+  const list = await api("/api/trades");
+  state.tradeId = open ?? state.tradeId ?? list[0]?.id ?? null;
+  $("#trade-list").innerHTML = list.map((t) => `<button class="trade-item ${t.id === state.tradeId ? "on" : ""}" data-trade="${t.id}">
+    <b>${esc(t.title || "Nueva permuta")}</b><span>${timeAgo(t.at)}${t.status === "trabajando" ? " · evaluando…" : ""}</span></button>`).join("")
+    || `<p class="muted" style="font-size:13px">Todavía no evalúas ninguna.</p>`;
+  if (state.tradeId) openTrade(state.tradeId); else renderTrade(null);
+}
+
+async function openTrade(id) {
+  clearTimeout(tradeTimer);
+  let t;
+  try { t = await api(`/api/trades/${id}`); } catch { state.tradeId = null; return renderTrade(null); }
+  state.tradeId = id;
+  renderTrade(t);
+  if (t.status === "trabajando") tradeTimer = setTimeout(() => state.view === "trades" && state.tradeId === id && openTrade(id), 1500);
+  else if ($("#trade-list .on span")?.textContent.includes("evaluando")) loadTrades(id);
+}
+
+function tradeCard(c, label, tid) {
+  if (!c) return "";
+  const own = (c.fotos_tuyas || []).map((f) => `/api/trades/${tid}/fotos/${encodeURIComponent(f)}`);
+  const f = c.ficha || {}, b = c.respaldo || {};
+  const specs = [f.cuerdas && `${f.cuerdas} cuerdas`, f.escala && `escala ${f.escala}`, f.mastil && `mástil ${f.mastil}`, f.puente, f.pastillas, f.origen].filter(Boolean);
+  const sure = { alta: "Certeza alta", media: "Certeza media" }[c.certeza] || "Certeza baja: valor sin comprobar bien";
+  return `<article class="tcard">
+    <div class="tcard-photo"><div class="noimg">🎸</div>${own[0] ? `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${own[0]}" alt=""><img class="frame-img" src="${own[0]}" alt=""></div>` : c.foto ? framed(c.foto) : ""}</div>
+    ${own.length > 1 ? `<div class="tcard-thumbs">${own.map((u) => `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}
+    <div class="tcard-body">
+      <span class="tcard-label">${label}</span>
+      <h3>${esc(f.nombre || `${c.marca} ${c.modelo}`)}</h3>
+      ${c.error ? `<p class="err-text">${esc(c.error)}</p>` : ""}
+      <div class="tcard-value"><span class="price">${money(c.valor_ejemplar)}</span><span class="muted">este ejemplar (estado ${esc(c.estado)}/10)</span></div>
+      <p class="muted tcard-basis">${esc(sure)}${b.avisos ? ` · ${b.avisos} avisos en Chile` : ""}${b.usd?.length ? ` · afuera US$${[...new Set(b.usd)].join("–")}` : ""}${c.avisos_chile != null ? ` · ${c.avisos_chile} publicadas ahora` : ""}</p>
+      ${specs.length ? `<p class="tcard-specs">${esc(specs.join(" · "))}</p>` : `<p class="muted">Sin especificaciones confirmadas.</p>`}
+      ${c.detalles ? `<p class="tcard-specs muted">${esc(c.detalles)}</p>` : ""}
+    </div></article>`;
+}
+
+function renderTrade(t) {
+  $("#trade-new").classList.toggle("on", !t);
+  const pic = (f) => `/api/trades/${t.id}/fotos/${encodeURIComponent(f)}`;
+  const chat = (t?.messages || []).map((m) => `<div class="msg ${m.role === "usuario" ? "me" : "hub"}">${m.text === "(fotos)" ? "" : esc(m.text)}${m.fotos?.length
+    ? `<div class="msg-photos">${m.fotos.map((f) => `<a href="${pic(f)}" target="_blank" rel="noopener"><img src="${pic(f)}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}</div>`).join("")
+    + (t?.status === "trabajando" ? `<div class="msg hub working"><span class="spinner"></span> ${esc(t.log?.at(-1) || "Pensando…")}</div>` : "")
+    + (t?.status === "error" ? `<div class="msg hub err-text">${esc(t.error || "Algo falló.")}</div>` : "");
+  $("#trade-chat").innerHTML = chat || `<div class="msg hub">Cuéntame la permuta como se la contarías a un amigo: qué guitarra entregas, cuál te ofrecen, cómo están y si hay plata de por medio.
+Ejemplo: «Me ofrecen una Aristides 080S por mi J.Custom, impecable, y yo no pongo plata».
+Puedes adjuntar fotos de las dos (📷, pegarlas o arrastrarlas): las reviso para ver estado, daños y si es original.</div>`;
+  $("#trade-chat").scrollTop = $("#trade-chat").scrollHeight;
+  const r = t?.result, c = t?.cards, cu = c?.cuentas || {};
+  $("#trade-result").innerHTML = !r || !c ? "" : `
+    <div class="tcards">${tradeCard(c.mia, "Entregas", t.id)}<div class="tarrow">⇄<small>${cu.dinero_ofrecido ? `${cu.dinero_ofrecido > 0 ? "te pagan" : "pones"} ${clp(Math.abs(cu.dinero_ofrecido))}` : "sin plata"}</small></div>${tradeCard(c.otra, "Recibes", t.id)}</div>
+    <div class="tverdict v-${(VEREDICTO[r.veredicto] || [])[1] || "ok"}">
+      <div class="tverdict-head"><b>${esc((VEREDICTO[r.veredicto] || [r.veredicto])[0])}</b><span>${esc(r.titular)}</span>${r.llm ? `<small class="muted">Evaluado por ${esc(r.llm)}</small>` : ""}</div>
+      <div class="tnums">
+        <div><small>Quedarían a mano con</small><b>${cu.diferencia_pareja == null ? "—" : cu.diferencia_pareja >= 0 ? `${clp(cu.diferencia_pareja)} a tu favor` : `${clp(-cu.diferencia_pareja)} que pones tú`}</b></div>
+        <div><small>Pide</small><b>${r.dinero_justo >= 0 ? `${clp(r.dinero_justo)} a tu favor` : `poner ${clp(-r.dinero_justo)}`}</b></div>
+        <div><small>Lo mínimo que te conviene</small><b>${r.minimo >= 0 ? `${clp(r.minimo)} a tu favor` : `poner hasta ${clp(-r.minimo)}`}</b></div>
+        ${cu.balance != null ? `<div><small>Así como te la ofrecen</small><b class="${cu.balance >= 0 ? "pos" : "neg"}">${cu.balance >= 0 ? "ganas" : "pierdes"} ${clp(Math.abs(cu.balance))}</b></div>` : ""}
+      </div>
+      <div class="lists">${list("Por qué", r.razones, "pros")}${list("Riesgos", r.riesgos, "cons")}</div>
+      ${list("Antes de cerrar, pregunta o revisa", r.preguntas, "block")}
+      ${r.mensaje ? `<div class="block"><h4>Mensaje sugerido</h4><pre class="desc">${esc(r.mensaje)}</pre><button class="btn sm" data-copy-trade>Copiar mensaje</button></div>` : ""}
+      ${t.parsed?.faltan?.length ? `<p class="muted" style="font-size:13px">Para afinar: ${esc(t.parsed.faltan.join(" · "))}</p>` : ""}
+    </div>`;
+  const busy = t?.status === "trabajando";
+  $("#trade-input").disabled = busy;
+  $("#trade-send").disabled = busy;
+  $("#trade-input").placeholder = t ? "Agrega contexto o corrige: «la suya tiene un golpe», «me ofrecen 300 lucas más»…" : "Ej: me ofrecen una Aristides 080S por mi J.Custom, sin plata de por medio";
+}
+
+// Fotos por enviar: se achican en el navegador (lado mayor 1600 px) para que viajen rápido y gasten menos cuota.
+const pending = [];
+function shrink(file) {
+  return new Promise((ok, fail) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      ok(c.toDataURL("image/jpeg", 0.85));
+    };
+    img.onerror = () => fail(new Error(`No pude abrir ${file.name}`));
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function addPhotos(files) {
+  for (const f of [...files].filter((f) => f.type.startsWith("image/"))) {
+    if (pending.length >= 8) { toast("Máximo 8 fotos por mensaje", true); break; }
+    try { pending.push(await shrink(f)); } catch (e) { toast(e.message, true); }
+  }
+  showPending();
+}
+function showPending() {
+  $("#trade-pending").innerHTML = pending.map((u, i) => `<span class="pend"><img src="${u}" alt=""><button type="button" data-unpend="${i}" title="Quitar">✕</button></span>`).join("");
+}
+
+function bindTrades() {
+  $("#trade-files").addEventListener("change", (e) => { addPhotos(e.target.files); e.target.value = ""; });
+  $("#trade-pending").addEventListener("click", (e) => { const b = e.target.closest("[data-unpend]"); if (b) { pending.splice(Number(b.dataset.unpend), 1); showPending(); } });
+  $("#trade-input").addEventListener("paste", (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addPhotos(fs); } });
+  const main = $(".trade-main");
+  main.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); main.classList.add("drop"); } });
+  main.addEventListener("dragleave", () => main.classList.remove("drop"));
+  main.addEventListener("drop", (e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); main.classList.remove("drop"); addPhotos(e.dataTransfer.files); });
+  $("#trade-new").addEventListener("click", () => { clearTimeout(tradeTimer); state.tradeId = null; pending.length = 0; showPending(); renderTrade(null); $$(".trade-item").forEach((b) => b.classList.remove("on")); $("#trade-input").focus(); });
+  $("#trade-list").addEventListener("click", (e) => { const b = e.target.closest("[data-trade]"); if (b) loadTrades(Number(b.dataset.trade)); });
+  $("#trade-result").addEventListener("click", (e) => {
+    if (!e.target.closest("[data-copy-trade]")) return;
+    navigator.clipboard.writeText($("#trade-result pre.desc").textContent).then(() => toast("Mensaje copiado"));
+  });
+  $("#trade-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("#trade-input").value.trim();
+    if (!text && !pending.length) return;
+    try {
+      const t = await api(state.tradeId ? `/api/trades/${state.tradeId}/messages` : "/api/trades", { method: "POST", body: { text, images: pending } });
+      $("#trade-input").value = "";
+      pending.length = 0; showPending();
+      await loadTrades(t.id);
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#trade-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#trade-form").requestSubmit(); } });
+}
+
+
+// ------------------------------------------------------------------ mi setup
+const pesos = (n) => (n ? clp(n) : "—");
+async function loadSetup(data) {
+  const d = data || (await api("/api/setup"));
+  state.setup = d.guitars;
+  $("#setup-sum").innerHTML = `
+    <div><small>Tu setup vale</small><b>${pesos(d.total)}</b>${d.sin_tasar ? `<span class="muted">${d.sin_tasar} sin tasar</span>` : ""}</div>
+    <div><small>Disponible para permuta</small><b>${pesos(d.en_permuta)}</b></div>
+    <div><small>Puedes comprar hasta</small><b>${pesos(d.alcance_permuta || d.presupuesto)}</b><span class="muted">${pesos(d.presupuesto)} en plata${d.en_permuta ? ` + ${pesos(d.en_permuta)} en guitarras` : ""}</span></div>`;
+  $("#setup-value-all").disabled = !d.sin_tasar || state.jobRunning;
+  $("#setup-photos-all").disabled = state.jobRunning || !d.guitars.some((g) => !g.foto_propia && !g.foto_auto?.url);
+  $("#setup-grid").innerHTML = d.guitars.map(setupCard).join("") || `<p class="muted">Agrega tus guitarras abajo.</p>`;
+  state.roles = d.roles;
+  $("#setup-roles").innerHTML = d.roles.map((r, i) => roleHTML(r, i, d.roles.length, d.guitars)).join("") || `<p class="muted">Todavía no tienes roles. Agrega el primero abajo.</p>`;
+  $("#roles-reco-all").disabled = state.jobRunning || !d.roles.some((r) => !r.recomendaciones || r.recomendaciones.desactualizada);
+}
+
+const LEVEL_CLS = { Entrada: "l1", Intermedio: "l2", Alto: "l3", Tope: "l4" };
+function roleHTML(r, i, n, gs) {
+  const rec = r.recomendaciones;
+  const free = gs.filter((g) => !(r.guitarras || []).includes(g.id));
+  const editing = state.roleEdit === r.id;
+  return `<section class="role" data-rid="${esc(r.id)}">
+    <header class="role-head">
+      <span class="role-n">${i + 1}</span>
+      ${editing ? `<form class="role-form" data-rform>
+          <input name="nombre" value="${esc(r.nombre)}" maxlength="80" required>
+          <textarea name="descripcion" rows="2" maxlength="600" placeholder="Qué tiene que tener: escala, puente, mástil, pastillas…">${esc(r.descripcion || "")}</textarea>
+          <div><button class="btn sm primary">Guardar</button> <button type="button" class="btn sm ghost" data-ract="cancel">Cancelar</button></div></form>`
+        : `<div class="role-title"><h3>${esc(r.nombre)}</h3>${r.descripcion ? `<p class="muted">${esc(r.descripcion)}</p>` : ""}</div>`}
+      <div class="role-tools">
+        <button class="btn sm ghost" data-ract="up" ${i === 0 ? "disabled" : ""} title="Subir prioridad">↑</button>
+        <button class="btn sm ghost" data-ract="down" ${i === n - 1 ? "disabled" : ""} title="Bajar prioridad">↓</button>
+        <button class="btn sm ghost" data-ract="edit" title="Editar">✎</button>
+        <button class="btn sm ghost" data-ract="del" title="Borrar rol">🗑</button>
+      </div>
+    </header>
+    <div class="role-have">
+      <h4>Lo que tienes</h4>
+      <div class="role-chips">${r.tienes.map((g) => `<span class="gchip">${g.foto ? `<img src="${img(g.foto)}" alt="">` : "🎸"}<b>${esc(g.nombre)}</b>${g.valor ? `<small>${clp(g.valor)}</small>` : ""}<button data-ract="unassign" data-gid="${esc(g.id)}" title="Quitar de este rol">✕</button></span>`).join("")
+        || `<span class="muted">Nada todavía: este rol está por cubrir.</span>`}
+        ${free.length ? `<select data-ract="assign"><option value="">＋ Asignar una guitarra tuya…</option>${free.map((g) => `<option value="${esc(g.id)}">${esc(g.marca)} ${esc(g.modelo)}</option>`).join("")}</select>` : ""}
+      </div>
+    </div>
+    <div class="role-recs">
+      <div class="role-recs-head"><h4>Recomendaciones por nivel</h4>
+        <button class="btn sm" data-ract="reco" ${state.jobRunning ? "disabled" : ""}>${rec ? `↻ Actualizar${rec.desactualizada ? " (cambiaste el rol)" : ""}` : "✦ Recomendar"}</button>
+        ${rec ? `<span class="muted" style="font-size:12px">${timeAgo(rec.at)}</span>` : ""}</div>
+      ${rec ? `<div class="levels">${rec.niveles.map((lv) => `<div class="level ${LEVEL_CLS[lv.nivel] || ""}"><h5>${esc(lv.nivel)}</h5>${lv.modelos.map((m) => `
+          <div class="reco">
+            <b>${esc(m.marca)} ${esc(m.modelo)}</b>
+            <span class="reco-price">${m.valor ? `${clp(m.valor)} <small title="Calculado con precios reales que el Hub ya investigó">usada · dato del Hub${m.certeza ? `, certeza ${esc(m.certeza)}` : ""}</small>` : m.usado_clp ? `~${clp(m.usado_clp)} <small>usada · estimado</small>` : ""}</span>
+            <p>${esc(m.por_que)}</p>
+            ${m.publicadas?.length ? `<div class="reco-ads">${m.publicadas.map((a) => `<button class="reco-ad" data-open="${esc(a.id)}">● Publicada: ${clp(a.price)}${a.score != null ? ` · ${Math.round(a.score)} pts` : ""}</button>`).join("")}</div>`
+              : `<a class="reco-search" href="https://www.facebook.com/marketplace/${esc(state.money?.fb_city || "santiago")}/search/?query=${encodeURIComponent(m.buscar || `${m.marca} ${m.modelo}`)}" target="_blank" rel="noopener">Buscar en Marketplace ↗</a>`}
+          </div>`).join("")}</div>`).join("")}</div>
+        ${rec.nota ? `<p class="muted role-note">💡 ${esc(rec.nota)}</p>` : ""}` : `<p class="muted" style="font-size:13px">Pulsa «Recomendar»: Google IA arma una lista por nivel según tu perfil y tu setup. Los precios los corrige el Hub con datos reales.</p>`}
+    </div>
+  </section>`;
+}
+
+async function saveRoles(list) {
+  try { state.roleEdit = null; loadSetup(await api("/api/setup/roles", { method: "PUT", body: { roles: list } })); }
+  catch (e) { toast(e.message, true); loadSetup(); }
+}
+const roleList = () => state.roles.map(({ id, nombre, descripcion, guitarras }) => ({ id, nombre, descripcion, guitarras: [...(guitarras || [])] }));
+
+function setupCard(g) {
+  const v = g.venta_sugerida || {}, tp = v.tu_precio;
+  const sure = { alta: "certeza alta", media: "certeza media" }[g.certeza] || "certeza baja";
+  const b = g.respaldo || {};
+  return `<article class="tcard scard" data-gid="${esc(g.id)}">
+    <div class="tcard-photo"><div class="noimg">🎸</div>${setupPhoto(g)}
+      <label class="btn sm photo-up" title="Subir tu propia foto">📷<input type="file" accept="image/*" data-up hidden></label></div>
+    <div class="tcard-body">
+      <div class="scard-flags">${g.permuta === "si" || g.permuta === true ? `<span class="reach mid">⇄ Para permuta</span>` : g.permuta === "muy_buena" ? `<span class="reach out">⇄ Solo oferta muy buena</span>` : ""}${g.venta ? `<span class="reach in">$ A la venta</span>` : ""}</div>
+      <h3>${esc(g.nombre || `${g.marca} ${g.modelo}`)}</h3>
+      ${g.specs?.length ? `<p class="tcard-specs muted">${esc(g.specs.join(" · "))}</p>` : ""}
+      ${g.valor_ejemplar ? `
+        <div class="tcard-value"><span class="price">${clp(g.valor_ejemplar)}</span><span class="muted">vale hoy (estado ${g.estado}/10, ${sure}${b.usd?.length ? `, afuera US$${[...new Set(b.usd)].join("–")}` : ""}${g.avisos_chile ? `, ${g.avisos_chile} publicadas en Chile` : ""})</span></div>
+        <div class="tnums snums">
+          <div><small>Publícala en</small><b>${clp(v.publicar)}</b></div>
+          <div><small>Venta rápida</small><b>${clp(v.rapida)}</b></div>
+          ${tp ? `<div><small>Tu precio</small><b class="${Math.abs(tp.diff) <= 12 ? "pos" : "neg"}">${clp(g.precio_venta)} · ${tp.diff > 0 ? "+" : ""}${tp.diff}%</b><span class="muted">${esc(tp.nota)}</span></div>` : ""}
+        </div>
+        <p class="muted" style="font-size:12px;margin:0">Tasada ${timeAgo(g.tasada_at)}</p>`
+      : `<p class="muted">Sin tasar todavía.</p>`}
+      <div class="scard-edit">
+        <label>Estado <input type="number" min="1" max="10" data-f="estado" value="${g.estado}"></label>
+        <label>Permuta <select data-f="permuta">${[["si", "Sí"], ["muy_buena", "Solo por una oferta muy buena"], ["no", "No"]].map(([k, t]) => `<option value="${k}" ${(g.permuta === true ? "si" : g.permuta || "no") === k ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+        <label class="chk"><input type="checkbox" data-f="venta" ${g.venta ? "checked" : ""}> A la venta</label>
+        <label ${g.venta ? "" : "hidden"}>Precio publicado <input type="number" step="10000" min="0" data-f="precio_venta" value="${g.precio_venta || ""}"></label>
+        <textarea data-f="notas" rows="2" placeholder="Notas: cambios, daños, estuche… (los agentes las leen)">${esc(g.notas || "")}</textarea>
+      </div>
+      <div class="actions">
+        <button class="btn sm" data-sact="value" ${state.jobRunning ? "disabled" : ""}>${g.valor_ejemplar ? "↻ Volver a tasar" : "✦ Tasar"}</button>
+        <button class="btn sm ghost" data-sact="photo" ${state.jobRunning ? "disabled" : ""} title="El agente de fotos busca otra">📷 Otra foto</button>
+        <button class="btn sm ghost" data-sact="del">Quitar</button>
+      </div>
+    </div></article>`;
+}
+
+// Tu foto manda; después la del modelo tasado; después una de referencia sacada de los avisos.
+function setupPhoto(g) {
+  const own = g.foto_propia && `/api/setup/${encodeURIComponent(g.id)}/foto?${g.foto_propia.split("?")[1] || ""}`;
+  const local = (u) => `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${u}" alt=""><img class="frame-img" src="${u}" alt=""></div>`;
+  if (own) return local(own);
+  const a = g.foto_auto;
+  if (a?.url) return framed(a.url) + `<span class="photo-tag" title="${esc(`${a.de}${a.por_que ? ` · ${a.por_que}` : ""}`)}">${a.tuya ? "Foto de tu aviso" : "Foto de referencia"}</span>`;
+  if (g.foto) return framed(g.foto);
+  return a ? `<span class="photo-tag">No encontré foto de este modelo: sube la tuya 📷</span>` : "";
+}
+
+let setupTimer = null;
+async function saveSetup(list) {
+  try { loadSetup(await api("/api/setup", { method: "PUT", body: { guitars: list } })); api("/api/settings").then((s) => { state.money = s; }); }
+  catch (e) { toast(e.message, true); loadSetup(); }
+}
+function setupEdit(gid, field, value) {
+  const list = state.setup.map((g) => (g.id === gid ? { ...g, [field]: value } : g));
+  state.setup = list;
+  clearTimeout(setupTimer);
+  setupTimer = setTimeout(() => saveSetup(list), field === "notas" || field === "precio_venta" || field === "estado" ? 700 : 0);
+}
+
+function bindSetup() {
+  const grid = $("#setup-grid");
+  grid.addEventListener("change", (e) => {
+    const el = e.target.closest("[data-f]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
+    if (!el || !gid || el.matches("[data-up]")) return;
+    setupEdit(gid, el.dataset.f, el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value);
+  });
+  grid.addEventListener("change", async (e) => {
+    const inp = e.target.closest("input[data-up]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
+    if (!inp || !gid || !inp.files[0]) return;
+    try { loadSetup(await api(`/api/setup/${gid}/foto`, { method: "POST", body: { image: await shrink(inp.files[0]) } })); toast("Foto guardada"); }
+    catch (err) { toast(err.message, true); }
+  });
+  grid.addEventListener("input", (e) => {
+    const el = e.target.closest("textarea[data-f]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
+    if (el && gid) setupEdit(gid, "notas", el.value);
+  });
+  grid.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sact]"), gid = e.target.closest("[data-gid]")?.dataset.gid;
+    if (!b || !gid) return;
+    if (b.dataset.sact === "del") {
+      const g = state.setup.find((x) => x.id === gid);
+      if (confirm(`¿Quitar ${g.marca} ${g.modelo} de tu setup?`)) saveSetup(state.setup.filter((x) => x.id !== gid));
+    }
+    if (b.dataset.sact === "value") startJob("/api/setup/tasar", { ids: [gid] });
+    if (b.dataset.sact === "photo") startJob("/api/setup/fotos", { ids: [gid] });
+  });
+  $("#setup-value-all").addEventListener("click", () => startJob("/api/setup/tasar", {}));
+  $("#setup-photos-all").addEventListener("click", () => startJob("/api/setup/fotos", {}));
+  const roles = $("#setup-roles");
+  roles.addEventListener("click", (e) => {
+    const open = e.target.closest("[data-open]");
+    if (open) return openListing(open.dataset.open);
+    const b = e.target.closest("button[data-ract]"), rid = e.target.closest("[data-rid]")?.dataset.rid;
+    if (!b || !rid) return;
+    const list = roleList(), i = list.findIndex((r) => r.id === rid), act = b.dataset.ract;
+    if (act === "up" || act === "down") { const j = act === "up" ? i - 1 : i + 1; [list[i], list[j]] = [list[j], list[i]]; return saveRoles(list); }
+    if (act === "edit") { state.roleEdit = rid; return loadSetup(); }
+    if (act === "cancel") { state.roleEdit = null; return loadSetup(); }
+    if (act === "del" && confirm(`¿Borrar el rol «${list[i].nombre}»? Tus guitarras no se borran.`)) return saveRoles(list.filter((r) => r.id !== rid));
+    if (act === "unassign") { list[i].guitarras = list[i].guitarras.filter((g) => g !== b.dataset.gid); return saveRoles(list); }
+    if (act === "reco") return startJob("/api/setup/recomendar", { ids: [rid] });
+  });
+  roles.addEventListener("change", (e) => {
+    const s = e.target.closest("select[data-ract=assign]"), rid = e.target.closest("[data-rid]")?.dataset.rid;
+    if (!s?.value || !rid) return;
+    const list = roleList(); list.find((r) => r.id === rid).guitarras.push(s.value); saveRoles(list);
+  });
+  roles.addEventListener("submit", (e) => {
+    const f = e.target.closest("[data-rform]"), rid = e.target.closest("[data-rid]")?.dataset.rid;
+    if (!f) return;
+    e.preventDefault();
+    const list = roleList(), r = list.find((x) => x.id === rid);
+    r.nombre = f.nombre.value.trim(); r.descripcion = f.descripcion.value.trim();
+    saveRoles(list);
+  });
+  $("#roles-reco-all").addEventListener("click", () => startJob("/api/setup/recomendar", {}));
+  $("#role-add").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    saveRoles([...roleList(), { nombre: f.nombre.value.trim(), descripcion: f.descripcion.value.trim(), guitarras: [] }]);
+    f.reset();
+  });
+  $("#setup-add").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    saveSetup([...state.setup, { marca: f.marca.value.trim(), modelo: f.modelo.value.trim(), estado: Number(f.estado.value) || 8, permuta: false, venta: false, precio_venta: 0, notas: "" }]);
+    f.reset();
+  });
+}

@@ -1,0 +1,294 @@
+"""El puntaje se calcula aquí, con la misma fórmula para todas las guitarras.
+
+Claude no pone la nota: evalúa por separado cada parte (calce, nivel, estado, valor del modelo, riesgo) y el resto es
+aritmética. Así dos avisos se diferencian solo por lo que de verdad cambia, y un cambio de precio no gasta cuota.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from statistics import median
+
+FAKE_PRICE = 10_000  # bajo esto, el precio de una guitarra es de relleno o está abreviado en miles
+TOO_CHEAP = .5
+PRICE_MAX = 5.0  # «Mejores para mí» es calidad y gusto: el precio solo desempata (las gangas tienen su pestaña) y el presupuesto no resta
+PRICED = ("ganga", "muy_buena", "buena", "precio_justo", "cara")
+MAX_BY_VERDICT = {"sin_datos": 45, "sospechosa": 24, "no_es_guitarra": 10}
+
+
+def clean_parts(r: dict) -> dict | None:
+    """Valida lo que respondió Claude. None si falta una parte indispensable."""
+    def num(key: str, lo: float, hi: float, default: float | None = None) -> float | None:
+        v = r.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return default
+        return max(lo, min(hi, float(v)))
+
+    parts = {"cal": num("cal", 0, 10), "niv": num("niv", 0, 10), "est": num("est", 0, 10, 8.0), "base": num("base", 0, 1e9),
+             "riesgo": num("k", 0, 10, 0.0), "nota": num("g", -60, 15, 0.0), "tope": num("t", 0, 100),
+             "sin_permuta": r.get("sp") is True}
+    if parts["cal"] is None or parts["niv"] is None:
+        return None
+    parts["base"] = int(parts["base"]) if parts["base"] else None
+    return parts
+
+
+def condition_factor(est: float) -> float:
+    """Ajuste multiplicativo según el estado del ejemplar respecto a estado 8 (buen estado)."""
+    return 1 + (est - 8) * (.03 if est > 8 else .05)
+
+
+def fair_price(base: int | None, est: float) -> int | None:
+    """Valor del modelo original y bien cuidado (estado 8), ajustado por el estado de este ejemplar."""
+    if not base:
+        return None
+    return int(round(base * condition_factor(est), -4)) or None
+
+
+def price_verdict(verdict: str, price: int | None, fair: int | None) -> str:
+    """La etiqueta de precio también sale de la cuenta: así nunca contradice al precio justo."""
+    if verdict not in PRICED or not fair or not price:
+        return verdict
+    if price < FAKE_PRICE:
+        return "buena" if verdict in ("ganga", "muy_buena") else verdict
+    off = round(1 - price / fair, 3)
+    return "ganga" if off >= .25 else "muy_buena" if off >= .095 else "buena" if off >= 0 else "precio_justo" if off >= -.08 else "cara"
+
+
+def apply(
+    ai: dict,
+    price: int | None,
+    settings: dict,
+    *,
+    fair_override: int | None = None,
+    fair_chile_clp: int | None = None,
+    fair_abroad_usd: int | None = None,
+) -> dict:
+    """Devuelve el análisis con puntaje, precio justo, etiqueta y desglose recalculados."""
+    p = {**ai["parts"], **(ai.get("level") or {})}
+    base_fair = fair_price(p["base"], p["est"])
+    fair = fair_override if fair_override else base_fair
+    real = price if price and price >= FAKE_PRICE else None
+    # A menos de la mitad de su valor casi nunca es una ganga: suele ser otra versión (Sterling por Music Man) o una estafa.
+    too_cheap = bool(real and fair and real < fair * TOO_CHEAP)
+    half = PRICE_MAX / 2
+    price_pts = half if too_cheap else max(0.0, min(PRICE_MAX, half + 2 * PRICE_MAX * (1 - real / fair))) if real and fair else half
+    # price_basis llega cuando ya se cruzó con el mercado. Si no hay respaldo, el descuento vale la mitad y no se llama ganga.
+    unsure = "price_basis" in ai and (ai["price_basis"] or {}).get("certeza") not in ("alta", "media")
+    if unsure:
+        price_pts = half + (price_pts - half) / 2
+    rows = [["Calce contigo", p["cal"] * 4, 40], ["Nivel", 45 * (p["niv"] / 10) ** 1.5, 45], ["Precio", price_pts, PRICE_MAX], ["Estado", p["est"], 10]]
+    extra = []
+    if too_cheap:
+        extra.append(["Precio demasiado bajo: confirma que sea ese modelo", -10])
+    if p["riesgo"]:
+        extra.append(["Riesgo", -3 * p["riesgo"]])
+    if p["nota"]:
+        extra.append(["Tu nota", p["nota"]])
+    total = sum(r[1] for r in rows) + sum(e[1] for e in extra)
+    # «Sin datos» es no saber qué guitarra es. Si se pudo tasar el modelo, se sabe.
+    given = "precio_justo" if ai["verdict"] == "sin_datos" and p["base"] else ai["verdict"]
+    verdict = "buena" if too_cheap and given in PRICED else price_verdict(given, price, fair)
+    if unsure and verdict in ("ganga", "muy_buena"):
+        verdict = "buena"
+    caps = [c for c in (p["tope"], MAX_BY_VERDICT.get(verdict)) if c is not None]
+    cap = min(caps) if caps and min(caps) < total else None
+    score = int(round(max(0.0, min(100.0, total if cap is None else cap))))
+    out = {k: v for k, v in ai.items() if k not in ("fair_chile_clp", "fair_abroad_usd", "fair_basis")}
+    out.update({
+        "score": score,
+        "fair_price_clp": fair,
+        "verdict": verdict,
+        "breakdown": {"rows": [[n, round(v, 1), m] for n, v, m in rows], "extra": [[n, round(v, 1)] for n, v in extra], "cap": cap},
+    })
+    if fair_override:
+        out["fair_basis"] = "landed"
+        if fair_chile_clp or base_fair:
+            out["fair_chile_clp"] = fair_chile_clp or base_fair
+        if fair_abroad_usd:
+            out["fair_abroad_usd"] = int(round(fair_abroad_usd))
+    return out
+
+
+def model_key(ai: dict | None) -> str | None:
+    """Clave para juntar avisos del mismo modelo aunque estén escritos distinto: «Prestige RG1527» y «RG1527 Prestige»."""
+    if ai and ai.get("key") and ai.get("verdict") in (*PRICED, "sin_datos"):
+        return ai["key"]  # ya verificada: conserva la ficha con que se contrastó aunque se haya corregido el nombre
+    if not ai or not ai.get("brand") or not ai.get("model") or ai.get("verdict") not in PRICED:
+        return None
+    flat = "".join(c for c in unicodedata.normalize("NFKD", f"{ai['brand']} {ai['model']}".lower()) if not unicodedata.combining(c))
+    brand, *words = re.findall(r"[a-z0-9]+", re.sub(r"(?<=[a-z])[\s-]+(?=\d{2,})", "", flat)) or [""]
+    codes = sorted(w for w in words if re.search(r"\d{2,}", w) and not re.fullmatch(r"(?:19|20)\d\d", w))
+    # «Genesis» es una reedición: se parece en el código, pero no es la misma guitarra ni vale lo mismo.
+    return " ".join([brand, *(codes[:1] + [w for w in ("genesis",) if w in words] if codes else sorted(set(words)))])
+
+
+_TITLE_NOISE = re.compile(
+    r"\b(?:vendo|permuto|remato|v/?o/?p|v/p|venta/?permuta|solo venta|used|pre-?owned|"
+    r"guitarra(?:s)?\s+el[eé]ctrica(?:s)?|electric\s+guitars?|guitars?|"
+    r"made\s+in\s+(?:japan|usa|u\.s\.a\.?|korea|indonesia|china|mexico|poland|germany)|"
+    r"20\d\d\s*[-–]\s*(?:present|20\d\d))\b",
+    re.I,
+)
+_CASE_FIXES = (
+    (re.compile(r"\bj\.?\s*-?\s*custom\b", re.I), "J.Custom"),
+    (re.compile(r"\be[\s-]?ii\b", re.I), "E-II"),
+    (re.compile(r"\bltd\b", re.I), "LTD"),
+    (re.compile(r"\besp\b", re.I), "ESP"),
+    (re.compile(r"\busa\b", re.I), "USA"),
+    (re.compile(r"\bprs\b", re.I), "PRS"),
+    (re.compile(r"\bemg\b", re.I), "EMG"),
+    (re.compile(r"\bmij\b", re.I), "MIJ"),
+    (re.compile(r"\bse\b", re.I), "SE"),
+    (re.compile(r"\bsg\b", re.I), "SG"),
+    (re.compile(r"\bnt\b", re.I), "NT"),
+    (re.compile(r"\bfr\b", re.I), "FR"),
+    (re.compile(r"\bht\b", re.I), "HT"),
+    (re.compile(r"\bgio\b", re.I), "GIO"),
+    (re.compile(r"\bprestige\b", re.I), "Prestige"),
+    (re.compile(r"\bpremium\b", re.I), "Premium"),
+    (re.compile(r"\bgenesis\b", re.I), "Genesis"),
+    (re.compile(r"\bduvelle\b", re.I), "Duvell"),
+)
+_PICKUP_UPGRADE_RE = re.compile(
+    r"(?:upgrade(?:s)?\s+(?:de\s+)?(?:pastillas?|c[aá]psulas?|pickups?)|"
+    r"(?:pastillas?|c[aá]psulas?|pickups?)\s+(?:cambiadas?|mejoradas?|upgradeadas?|no\s+originales)|"
+    r"(?:c[aá]psulas?|pastillas?|pickups?|\+|\bcon)\s+(?:emg|seymour\s*duncan|dimarzio|bare\s*knuckle|fishman|lundgren)\b)",
+    re.I,
+)
+_GENERIC_UPGRADE_RE = re.compile(
+    r"\b(?:upgrades?|upgradeada|mejorada|con\s+mejoras|clavijas?\s+(?:gotoh|grover|sperzel|locking))\b",
+    re.I,
+)
+_LEFTY_RE = re.compile(r"\b(?:zurda|zurdo|left[- ]?handed|lefty|lh)\b", re.I)
+_PACK_RE = re.compile(r"(?:\+\s*(?:ampli(?:ficador)?|amp|pedales?|pedalera|interfaz)|pack\s+guitarra)", re.I)
+_CASE_RE = re.compile(r"\b(?:con\s+estuche|c/\s*case|w/\s*(?:ohsc|case|hard\s*case)|estuche\s+r[ií]gido|hard\s*case)\b", re.I)
+_REPAIR_RE = re.compile(r"\b(?:para\s+reparar|repintada|con\s+reparaci[oó]n|detalle\s+est[eé]tico)\b", re.I)
+
+
+def _norm_ascii(s: str | None) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", str(s or "").lower()) if not unicodedata.combining(c))
+
+
+def _clean_model_text(s: str) -> str:
+    has_jcustom = bool(re.search(r"\bj\.?\s*-?\s*custom\b", s, re.I))
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", s)
+    s = _TITLE_NOISE.sub(" ", s)
+    # Quita códigos de acabado al final tras guión (ej. RG5170B-BK -> RG5170B, RG8870-AGT -> RG8870)
+    s = re.sub(r"\b([A-Za-z]{1,4}\d{2,5}[A-Za-z]{0,3})-(?:[A-Z]{2,4})\b", r"\1", s)
+    # Quita códigos de color sueltos de 2-3 letras tras un modelo Ibanez RG de 4 dígitos (ej. RG8670 DR -> RG8670)
+    s = re.sub(r"\b(RG[A-Z]{0,2}\d{4})\s+(?:DR|BK|SDE|AGT|BQZ|BSR|BX|WH|TB|RB)\b", r"\1", s)
+    # Compacta códigos separados tipo "RG 3550 ZDX" -> "RG3550ZDX"
+    s = re.sub(r"\b(RG[A-Z]{0,2}|AZ|EC|MH|JS|SL|RR|KV|DK|KH|EX|TE|AR|SA|GRG|RGD|RGA)\s+(\d{2,5})\b", r"\1\2", s, flags=re.I)
+    s = re.sub(r"\s*[-–—/|·]+\s*$", "", s)
+    s = re.sub(r"^\s*[-–—/|·]+\s*", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,.;:-–—")
+    for rx, rep in _CASE_FIXES:
+        s = rx.sub(rep, s)
+    if has_jcustom and not re.search(r"\bJ\.Custom\b", s):
+        s = re.sub(r"^(Ibanez)\s+", r"\1 J.Custom ", s, count=1, flags=re.I) if re.match(r"^Ibanez\b", s, re.I) else f"J.Custom {s}".strip()
+    return s
+
+
+def standardize_name(listing: dict, ficha: dict | None = None) -> tuple[str | None, str | None]:
+    """Nombre estandarizado del modelo y título limpio para tarjetas (ej. «Ibanez Prestige RG570 — Con upgrades»). 0 cuota IA."""
+    ai = listing.get("ai") or {}
+    if not ai or ai.get("verdict") == "no_es_guitarra":
+        return None, None
+    brand = str(ai.get("brand") or "").strip()
+    model = str(ai.get("model") or "").strip()
+    if ai.get("verdict") == "sin_datos" and not (brand and model):
+        return None, None
+    if not brand and not model:
+        return None, None
+
+    b_low = _norm_ascii(brand)
+    if b_low == "ltd":
+        brand = "ESP LTD"
+    elif b_low == "esp":
+        brand = "ESP"
+    elif b_low == "prs":
+        brand = "PRS"
+    elif b_low == "fgn":
+        brand = "FGN"
+    elif brand.isupper() and len(brand) > 3:
+        brand = brand.title()
+
+    raw_name = ""
+    f_name = str((ficha or {}).get("nombre") or "").strip() if (ficha or {}).get("ok") else ""
+    if f_name:
+        raw_name = _clean_model_text(f_name)
+    if not raw_name:
+        m_clean = _clean_model_text(model)
+        if brand and m_clean:
+            b_norm, m_norm = _norm_ascii(brand), _norm_ascii(m_clean)
+            if m_norm.startswith(b_norm + " ") or m_norm == b_norm:
+                raw_name = m_clean
+            elif b_norm in ("esp ltd", "esp") and m_norm.startswith("ltd "):
+                raw_name = "ESP " + m_clean
+            else:
+                b_words, m_words = brand.split(), m_clean.split()
+                if len(b_words) > 1 and m_words and _norm_ascii(b_words[-1]) == _norm_ascii(m_words[0]):
+                    raw_name = f"{brand} {' '.join(m_words[1:])}".strip()
+                else:
+                    raw_name = f"{brand} {m_clean}".strip()
+        else:
+            raw_name = brand or m_clean
+
+    raw_name = re.sub(r"^LTD\b", "ESP LTD", raw_name, flags=re.I)
+    raw_name = re.sub(r"\s+", " ", raw_name).strip()
+    if not raw_name:
+        return None, None
+    if len(raw_name) > 58:
+        raw_name = raw_name[:58].rsplit(" ", 1)[0]
+
+    title = str(listing.get("title") or "")
+    desc_head = str(listing.get("description") or "")[:300]
+    tags: list[str] = []
+    if _PICKUP_UPGRADE_RE.search(title) or _PICKUP_UPGRADE_RE.search(desc_head):
+        tags.append("Upgrade de pastillas")
+    elif _GENERIC_UPGRADE_RE.search(title):
+        tags.append("Con upgrades")
+    if _LEFTY_RE.search(title) and not _LEFTY_RE.search(raw_name):
+        tags.append("Zurda")
+    if _PACK_RE.search(title):
+        tags.append("Pack")
+    if _REPAIR_RE.search(title):
+        tags.append("Con detalle")
+    if not tags and _CASE_RE.search(title):
+        tags.append("Con estuche")
+
+    display = f"{raw_name} — {' · '.join(tags[:2])}" if tags else raw_name
+    return raw_name, display
+
+
+def std_key(std_name: str | None) -> str | None:
+    """Clave normalizada del nombre estandarizado para encontrar copias del mismo modelo al instante."""
+    if not std_name:
+        return None
+    words = re.findall(r"[a-z0-9]+", _norm_ascii(std_name))
+    return " ".join(words) if words else None
+
+
+def level(group: list[dict]) -> list[dict]:
+    """Mismo modelo, misma vara: calce, nivel y valor del modelo se toman del centro del grupo.
+
+    Solo se iguala lo que está cerca; una diferencia grande suele ser otra versión (año, serie) y se respeta.
+    """
+    mid = {k: median(v) if (v := [p[k] for p in group if p[k] is not None]) else None for k in ("cal", "niv", "base")}
+    out = []
+    for p in group:
+        new = {}
+        for k, near in (("cal", lambda a, b: abs(a - b) <= 2.5), ("niv", lambda a, b: abs(a - b) <= 2), ("base", lambda a, b: abs(a / b - 1) <= .3)):
+            if p[k] is not None and mid[k] and near(p[k], mid[k]):
+                new[k] = int(mid[k]) if k == "base" else mid[k]
+        out.append(new)
+    # Un tope del perfil («no cumple ningún rol») es del modelo, no del aviso: vale para todos o para ninguno.
+    shared = [p["tope"] for p in group if p["tope"] is not None and not p.get("descartada")]
+    if shared:
+        yes, no = len(shared), len(group) - len(shared)
+        cap = min(shared) if yes > no or (yes == no and (mid["cal"] or 0) <= 4) else None
+        for p, new in zip(group, out):
+            if not p.get("descartada"):
+                new["tope"] = cap
+    return out

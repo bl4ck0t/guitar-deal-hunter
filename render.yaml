@@ -1,0 +1,28 @@
+# Render Blueprint — despliegue automático desde la rama `prod`
+# Conecta tu repo privado en https://dashboard.render.com/blueprints
+services:
+  - type: web
+    name: guitar-hub
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: prod
+    autoDeploy: true
+    healthCheckPath: /healthz
+    envVars:
+      - key: GUITAR_HUB_MODE
+        value: cloud
+      - key: GUITAR_HUB_INTERNATIONAL
+        value: "0"
+      - key: GUITAR_HUB_USERNAME
+        value: matias
+      - key: GUITAR_HUB_PASSWORD
+        sync: false
+      - key: GUITAR_HUB_SESSION_SECRET
+        generateValue: true
+      - key: GUITAR_HUB_SYNC_TOKEN
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

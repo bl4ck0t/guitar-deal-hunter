@@ -1,0 +1,154 @@
+"""Guitar Hub como app de Windows: ventana propia (WebView2) y servidor local en el mismo proceso.
+
+En desarrollo:  python -m hub.desktop      Compilar:  desktop\\build.ps1
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+LOCAL = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+if getattr(sys, "frozen", False):
+    # Playwright empaquetado buscaría Chromium dentro del .exe; usamos el que ya está instalado en el PC.
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(LOCAL / "ms-playwright"))
+
+import webview  # noqa: E402
+
+from .config import DATA_DIR, HOST, PORT  # noqa: E402
+
+TITLE = "Guitar Hub"
+URL = f"http://{HOST}:{PORT}"
+PAGE = """<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Guitar Hub</title>
+<body style="margin:0;height:100vh;display:grid;place-items:center;background:#05060a;color:#f3f6fc;font:15px 'Segoe UI',sans-serif;background-image:radial-gradient(600px 300px at 50% 0%,rgba(138,180,248,.14),transparent 70%)">
+<div style="text-align:center;max-width:520px;padding:24px"><div style="font-size:48px;margin-bottom:10px">✦</div><p style="color:#b4bdd0">__MSG__</p></div></body></html>"""
+
+_server = None
+_thread: threading.Thread | None = None
+
+
+def _already_open() -> bool:
+    """Una sola ventana: si la app ya está abierta, la trae al frente."""
+    k32, u32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("user32")
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    _already_open.mutex = k32.CreateMutexW(None, False, f"GuitarHub-{PORT}")  # vive lo que dure el proceso
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    u32.FindWindowW.restype = ctypes.c_void_p
+    hwnd = u32.FindWindowW(None, TITLE)
+    if hwnd:
+        if u32.IsIconic(ctypes.c_void_p(hwnd)):
+            u32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+        u32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    return True
+
+
+def _port_busy() -> bool:
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex((HOST, PORT)) == 0
+
+
+def _is_hub() -> bool:
+    import httpx
+
+    try:
+        return "ranked" in httpx.get(URL + "/api/stats", timeout=5).json()
+    except (httpx.HTTPError, ValueError, TypeError):
+        return False
+
+
+def _allow_notifications(window) -> None:
+    """WebView2 no pregunta por este permiso; se concede solo a la interfaz del Hub, cuando se activa en Ajustes."""
+    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind as Kind, CoreWebView2PermissionState as State
+    from System import Action
+
+    def on_request(_, args):
+        if args.PermissionKind == Kind.Notifications and str(args.Uri).startswith(URL + "/"):
+            args.State = State.Allow
+
+    def attach():
+        window.native.webview.CoreWebView2.PermissionRequested += on_request
+
+    window.native.Invoke(Action(attach))
+
+
+def _boot(window) -> None:
+    """Corre con la ventana ya visible: levanta el servidor y carga la interfaz."""
+    global _server, _thread
+    try:
+        if _port_busy():
+            if not _is_hub():
+                window.load_html(PAGE.replace("__MSG__", f"Otro programa está usando el puerto {PORT}. Ciérralo y vuelve a abrir Guitar Hub."))
+                return
+        else:
+            import uvicorn
+
+            from . import ml_window, server
+
+            server.open_ml = ml_window.open_window
+
+            _server = uvicorn.Server(uvicorn.Config(server.app, host=HOST, port=PORT, log_level="warning", log_config=None))
+            _thread = threading.Thread(target=_server.run, daemon=True, name="server")
+            _thread.start()
+            while not _server.started:
+                if not _thread.is_alive():
+                    raise RuntimeError("el servidor interno no partió")
+                time.sleep(0.05)
+        try:
+            window.events.loaded.wait(10)
+            _allow_notifications(window)
+        except Exception as exc:  # sin notificaciones la app sirve igual
+            print(f"Notificaciones no disponibles: {exc!r}")
+        window.load_url(URL)
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        window.load_html(PAGE.replace("__MSG__", f"Guitar Hub no pudo iniciar ({type(exc).__name__}). El detalle quedó en app.log, en la carpeta hub-data."))
+
+
+def _quit() -> None:
+    """Al cerrar la ventana principal termina todo, aunque siga abierta la de Mercado Libre."""
+    from . import ml_window
+
+    threading.Thread(target=ml_window.close, daemon=True).start()  # sin esperar: podría trabarse con una página cargando
+    _shutdown()
+    if sys.stdout:
+        sys.stdout.flush()
+    os._exit(0)  # no esperar hilos en segundo plano
+
+
+def _shutdown() -> None:
+    if not _server:
+        return
+    from . import jobs
+
+    jobs.cancel()  # lo avanzado ya está guardado
+    _server.should_exit = True
+    end = time.time() + 6
+    while time.time() < end and (jobs.busy() or _thread.is_alive()):
+        time.sleep(0.1)
+
+
+def main() -> None:
+    if _already_open():
+        return
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if getattr(sys, "frozen", False):  # sin consola: los mensajes van a un archivo, que parte limpio en cada inicio
+        sys.stdout = sys.stderr = open(DATA_DIR / "app.log", "w", encoding="utf-8", buffering=1)
+    webview.settings["ALLOW_DOWNLOADS"] = True  # botón Exportar
+    window = webview.create_window(TITLE, html=PAGE.replace("__MSG__", "Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
+                                   background_color="#05060a", text_select=True)
+    window.events.closed += _quit
+    profile = DATA_DIR / "webview" if os.environ.get("GUITAR_HUB_DATA") else LOCAL / "Guitar Hub" / "webview"
+    webview.start(_boot, window, gui="edgechromium", private_mode=False, storage_path=str(profile))
+    _quit()
+
+
+if __name__ == "__main__":
+    main()

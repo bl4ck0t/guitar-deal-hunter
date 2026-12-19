@@ -1,0 +1,752 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#05060a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Guitar Hub">
+  <title>Guitar Hub</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="cosmos" aria-hidden="true">
+    <div class="stars s1"></div>
+    <div class="stars s2"></div>
+    <div class="nebula"></div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m11.9 12.1 4.5-4.5M19 5l-2.6 2.6"/>
+          <path d="M9.5 14.5c-2.6-1-5.2.3-5.9 2.9-.7 2.5.8 5 3.3 5.2 2.7.2 4.3-2.2 3.8-4.7l2.5-2.5c.8-.8.8-2.1 0-2.9l-.3-.3c-.8-.8-2.1-.8-2.9 0l-.5 2.3z"/>
+          <path d="M17.5 3.5l3 3"/>
+        </svg>
+      </span>
+      <div>
+        <div class="brand-name">Guitar Hub</div>
+        <div class="brand-sub" id="brand-sub">Chile · Google IA</div>
+      </div>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="local">Local</button>
+      <button class="tab" data-view="international">Internacional</button>
+      <button class="tab" data-view="imports">Importación</button>
+      <button class="tab" data-view="trades">Permutas</button>
+      <button class="tab" data-view="setup">Mi setup</button>
+      <button class="tab" data-view="searches">Búsquedas</button>
+      <button class="tab" data-view="settings">Ajustes</button>
+    </nav>
+
+    <div class="top-actions">
+      <span id="cloud-sync-pill" class="cloud-pill hidden" title="Sincronizado desde tu PC"></span>
+      <button id="btn-cloud-sync" class="btn hidden" type="button" title="Sincroniza bidireccionalmente con tu app móvil en la nube (Render + Supabase)">☁ Sincronizar nube</button>
+      <button class="ai-pill" data-goto="settings" id="top-ai-pill" title="Estado de tu suscripción y cuota Google">
+        <span class="pulse-dot" id="top-ai-dot"></span>
+        <span id="top-ai-label">Google IA</span>
+      </button>
+      <button id="btn-refresh" class="btn primary"><span class="ico">↻</span> Buscar ahora</button>
+      <button id="btn-logout" class="btn ghost sm hidden" type="button" title="Cerrar sesión">Salir</button>
+    </div>
+  </header>
+
+  <section id="jobbar" class="jobbar hidden">
+    <div class="jobbar-inner">
+      <span class="spinner"></span>
+      <span id="job-label" class="job-label"></span>
+      <span id="job-msg" class="job-msg"></span>
+      <span id="job-pct" class="job-pct hidden"></span>
+      <span id="job-elapsed" class="job-elapsed hidden"></span>
+      <button id="job-cancel" class="btn ghost sm">■ Detener</button>
+      <button id="job-toggle" class="btn ghost sm">Ver registro</button>
+    </div>
+    <div class="jobbar-progress"><div></div></div>
+    <pre id="job-log" class="job-log hidden"></pre>
+  </section>
+
+  <main>
+    <!-- ======================= OFERTAS (LOCAL / INTERNACIONAL) ======================= -->
+    <section id="view-deals" class="view">
+      <div class="page-heading deals-heading">
+        <div>
+          <span class="eyebrow" id="deals-eyebrow">✦ RADAR DE GUITARRAS · CHILE</span>
+          <h1 id="deals-title">Ofertas locales</h1>
+          <p id="deals-sub">Oportunidades en Chile (Facebook Marketplace, Mercado Libre y permutas) filtradas según tu setup y gustos.</p>
+        </div>
+        <div class="market-bar">
+          <div class="market-switch" id="market-tabs" role="tablist" aria-label="Mercado de ofertas">
+            <button type="button" role="tab" aria-selected="true" class="on" data-market="local">📍 Local (Chile) <b id="count-local"></b></button>
+            <button type="button" role="tab" aria-selected="false" data-market="international">🌎 Internacional <b id="count-international"></b></button>
+          </div>
+          <button type="button" id="btn-sync-freshness" class="btn sm" title="Revisa precios y retira vendidos/eliminados en rotación sin gastar cuota IA">↻ Revisar vigentes</button>
+          <button type="button" id="btn-goto-imports" class="btn sm hidden" data-goto="imports">＋ Buscar / importar afuera</button>
+        </div>
+      </div>
+
+      <div id="claude-alert" class="claude-alert hidden">
+        <div>
+          <b>La IA no pudo analizar los avisos</b>
+          <p id="claude-alert-msg"></p>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-ai-login>Iniciar sesión en Google</button>
+          <button class="btn" data-ai-retry>Reintentar ranking</button>
+        </div>
+      </div>
+
+      <div class="stats" id="stats"></div>
+
+      <!-- Compositor estilo Antigravity -->
+      <section class="ask">
+        <div class="composer-shell">
+          <form id="ask-form" class="composer">
+            <input id="ask-q" maxlength="1000" placeholder="Pregunta por tus avisos, compara modelos o pide consejo… (Ctrl+K)" autocomplete="off">
+            <div class="composer-bar">
+              <div class="composer-left">
+                <button type="button" class="composer-model" data-goto="settings" id="ask-model-pill" title="Configurar modelos Google en Ajustes">
+                  <span class="spark-icon">✦</span>
+                  <span id="ask-model-label">Google IA · Auto</span>
+                  <span class="chev">⌄</span>
+                </button>
+              </div>
+              <div class="composer-right">
+                <span class="composer-hint">Enter para preguntar</span>
+                <button class="composer-send" type="submit" title="Preguntar a la IA" aria-label="Preguntar">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/>
+                    <path d="M19 15l.7 2.1L22 18l-2.3.7L19 21l-.7-2.3L16 18l2.3-.9L19 15z"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+        <div class="chips" id="ask-chips">
+          <button type="button">¿Cuáles son las 3 mejores compras hoy?</button>
+          <button type="button">¿Cuál podría revender con ganancia?</button>
+          <button type="button">La mejor para metal bajo $600.000</button>
+          <button type="button">¿Qué japonesas o coreanas valen la pena?</button>
+        </div>
+        <div id="ask-answer" class="ask-answer hidden"></div>
+      </section>
+
+      <nav id="rank-tabs" class="rank-tabs" role="tablist" aria-label="Separar el ranking"></nav>
+      <p id="rank-hint" class="rank-hint"></p>
+
+      <div id="podium-wrap" class="podium-wrap hidden">
+        <h2 class="section-title"><span id="podium-title">Selección de Guitar Hub</span> <span id="podium-subtitle" class="muted">Ordenada por decisión y prioridad del análisis</span></h2>
+        <div id="podium" class="podium"></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="search-box">
+          <span>⌕</span>
+          <input id="f-q" type="search" placeholder="Filtrar marca, modelo… (tecla /)">
+        </div>
+        <div class="seg" id="f-source">
+          <button data-v="" class="on">Todas</button>
+          <button data-v="facebook">FB</button>
+          <button data-v="mercadolibre">ML</button>
+          <button data-v="permuta">Permutas</button>
+        </div>
+        <select id="f-region" class="hidden" title="País o región del vendedor">
+          <option value="">Todo el mundo</option>
+          <option value="JP">Japón</option>
+          <option value="EU">Europa</option>
+          <option value="US">EE. UU.</option>
+          <option value="GB">Reino Unido</option>
+          <option value="CA">Canadá</option>
+          <option value="AU">Australia / NZ</option>
+          <option value="OTHER">Otros / Sin país</option>
+        </select>
+        <select id="f-verdict" title="Veredicto">
+          <option value="">Todos los veredictos</option>
+          <option value="ganga">Ganga</option>
+          <option value="muy_buena">Muy buena</option>
+          <option value="buena">Buena</option>
+          <option value="precio_justo">Precio justo</option>
+          <option value="cara">Cara</option>
+          <option value="sospechosa">Sospechosa</option>
+          <option value="sin_datos">Faltan datos</option>
+        </select>
+        <div class="price-range">
+          <input id="f-min" type="number" placeholder="Mín $" step="10000">
+          <span>–</span>
+          <input id="f-max" type="number" placeholder="Máx $" step="10000">
+        </div>
+        <select id="f-sort" title="Orden">
+          <option value="score">Mejor puntaje</option>
+          <option value="discount">Mayor descuento</option>
+          <option value="new">Más recientes</option>
+          <option value="price_asc">Precio ↑</option>
+          <option value="price_desc">Precio ↓</option>
+        </select>
+        <details class="filter-more">
+          <summary class="btn ghost">Más filtros</summary>
+          <div class="filter-extra">
+            <label class="chk"><input id="f-fav" type="checkbox"> ★ Favoritos</label>
+            <label class="chk"><input id="f-hidden" type="checkbox"> Ocultos</label>
+            <label class="chk" title="Avisos que no son guitarras eléctricas: bajos, acústicas, amplificadores, repuestos…"><input id="f-discarded" type="checkbox"> <span id="discarded-label">Descartados</span></label>
+            <label class="chk"><input id="f-dropped" type="checkbox"> <span id="dropped-label">↓ Bajaron de precio</span></label>
+            <label class="filter-stage">Seguimiento
+              <select id="f-stage" title="Seguimiento">
+                <option value="">Todos</option>
+                <option value="any">Solo en seguimiento</option>
+                <option value="interesa">Me interesa</option>
+                <option value="contactado">Contactado</option>
+                <option value="negociando">Negociando</option>
+                <option value="visita">Visita agendada</option>
+                <option value="comprada">Comprada</option>
+              </select>
+            </label>
+          </div>
+        </details>
+        <div class="tool-actions">
+          <button id="btn-rank" class="btn">✦ Rankear pendientes</button>
+          <button id="btn-verify-top" class="btn" title="Investiga en internet los modelos de las 15 mejores sin verificar y revisa sus fotos">Verificar mejores</button>
+          <a id="btn-csv" class="btn ghost" href="/api/export.csv?scope=local" title="Se abre en Excel">⤓ CSV</a>
+        </div>
+      </div>
+
+      <div id="grid" class="grid"></div>
+      <div id="empty" class="empty hidden"></div>
+    </section>
+
+    <!-- ======================= IMPORTACIÓN ======================= -->
+    <section id="view-imports" class="view hidden">
+      <div class="page-heading deals-heading">
+        <div>
+          <span class="eyebrow">✦ MERCADO INTERNACIONAL</span>
+          <h1>Importación internacional → Chile</h1>
+          <p>Busca o agrega guitarras de Reverb (todo el mundo), Japón, Europa, Reino Unido y EE. UU., calcula su costo real puesto en Chile y compáralas contra el mercado local.</p>
+        </div>
+        <div class="market-bar">
+          <button type="button" class="btn primary" data-goto="international">🌎 Ver ranking Internacional →</button>
+        </div>
+      </div>
+
+      <div class="stats" id="import-stats"></div>
+
+      <div class="import-top-grid">
+        <section class="panel import-panel">
+          <h3>Buscar en tiendas internacionales</h3>
+          <div class="import-filters import-filters-4">
+            <label>Búsqueda o modelo<input id="import-custom-q" list="import-q-options" placeholder="Ej: Ibanez RG5170B, ESP M-II, J.Custom…"></label>
+            <datalist id="import-q-options"></datalist>
+            <label>Región Reverb
+              <select id="import-region">
+                <option value="">Todo el mundo</option>
+                <option value="JP">Japón</option>
+                <option value="EU">Europa</option>
+                <option value="US">EE. UU.</option>
+                <option value="GB">Reino Unido</option>
+                <option value="CA">Canadá</option>
+                <option value="AU">Australia</option>
+              </select>
+            </label>
+            <label>Desde US$<input id="import-min" type="number" min="0" step="100" value="1000"></label>
+            <label>Hasta US$<input id="import-max" type="number" min="50" step="100" value="3000"></label>
+          </div>
+          <div class="import-links">
+            <button id="import-discover" class="btn primary" type="button">✦ Buscar en Reverb en vivo</button>
+            <a id="import-reverb" class="btn" target="_blank" rel="noopener">Reverb ↗</a>
+            <a id="import-thomann" class="btn" target="_blank" rel="noopener">Thomann (EU) ↗</a>
+            <a id="import-digimart" class="btn" target="_blank" rel="noopener">Digimart (JP) ↗</a>
+            <a id="import-ishibashi" class="btn" target="_blank" rel="noopener">Ishibashi (JP) ↗</a>
+            <a id="import-ebay" class="btn" target="_blank" rel="noopener">eBay Global ↗</a>
+            <a id="import-sweetwater" class="btn" target="_blank" rel="noopener">Sweetwater (US) ↗</a>
+            <a id="import-guitarcenter" class="btn" target="_blank" rel="noopener">Guitar Center (US) ↗</a>
+            <a id="import-andertons" class="btn" target="_blank" rel="noopener">Andertons (UK) ↗</a>
+          </div>
+          <p class="muted import-help"><b>Buscar en Reverb en vivo</b> consulta la API pública oficial de Reverb a nivel mundial (Japón, Europa, EE. UU. y más, con país real, fotos y envío, sin gastar cuota IA). Para otras tiendas, ábrelas aquí, captura con la extensión o pega el enlace abajo.</p>
+        </section>
+
+        <section class="panel import-calc">
+          <h3>Simulador rápido</h3>
+          <div class="calc-row calc-row-4">
+            <label>Precio<input id="calc-usd" type="number" min="0" step="50" value="1800"></label>
+            <label>Moneda
+              <select id="calc-currency">
+                <option value="USD">USD ($)</option>
+                <option value="EUR">EUR (€)</option>
+                <option value="GBP">GBP (£)</option>
+                <option value="JPY">JPY (¥)</option>
+                <option value="CAD">CAD</option>
+                <option value="AUD">AUD</option>
+              </select>
+            </label>
+            <label>Envío<input id="calc-us-ship" type="number" min="0" step="5" value="45"></label>
+            <label>Ruta
+              <select id="calc-route">
+                <option value="courier">Casilla / courier</option>
+                <option value="direct">Envío directo a Chile</option>
+              </select>
+            </label>
+          </div>
+          <div class="calc-row" style="grid-template-columns:1fr">
+            <label>Fabricación
+              <select id="calc-origin">
+                <option value="other">No USA (Japón/Europa/IDN/etc. · 6%+3%)</option>
+                <option value="usa">Hecha en EE. UU. (TLC 0%)</option>
+              </select>
+            </label>
+          </div>
+          <div id="calc-result" class="calc-result"></div>
+        </section>
+      </div>
+
+      <section class="panel import-costs">
+        <div class="import-costs-head">
+          <div>
+            <h2>Supuestos de aduana y envío internacional</h2>
+            <p id="import-rate" class="muted">Dólar observado: cargando…</p>
+          </div>
+          <label class="chk"><input id="import-tlc" type="checkbox"> Aplicar TLC Chile–EE. UU. (0 % arancel si es origen USA)</label>
+        </div>
+        <div class="import-cost-grid">
+          <label>Flete internacional / casilla (US$)<input id="import-freight" type="number" min="0" step="10"></label>
+          <label>Envío interno origen (US$)<input id="import-us-shipping" type="number" min="0" step="5"></label>
+          <label>Seguro (%)<input id="import-insurance" type="number" min="0" max="25" step="0.5"></label>
+          <label>Fee courier / manejo (US$)<input id="import-courier" type="number" min="0" step="5"></label>
+          <label>Agente aduanas ≥US$1k ($)<input id="import-broker" type="number" min="0" step="10000"></label>
+          <label>Otros gastos Chile ($)<input id="import-other" type="number" min="0" step="10000"></label>
+        </div>
+        <div class="import-cost-foot">
+          <p class="muted" style="margin:0;font-size:12px">Aduana calcula IVA 19 % sobre CIF + arancel. Guitarras bajo US$500 FOB pagan solo IVA. Si el vendedor envía directo a Chile se usa ese flete en vez de la casilla. Sobre US$1.000 FOB suele exigirse Agente de Aduanas (DIN).</p>
+          <button id="import-save" class="btn">Actualizar estimaciones</button>
+        </div>
+      </section>
+
+      <details class="panel import-manual">
+        <summary><b>＋ Agregar un aviso internacional manualmente</b> <span class="muted">pega un enlace de Reverb, Thomann, Digimart, Ishibashi, eBay, Sweetwater, Guitar Center o cualquier tienda extranjera</span></summary>
+        <form id="import-manual-form" class="manual-grid">
+          <label>Modelo / título<input name="title" required minlength="3" maxlength="220" placeholder="Ibanez Prestige RG5170B BK"></label>
+          <label>Enlace HTTPS del aviso<input name="url" type="url" required placeholder="https://reverb.com/item/… o thomann.de / digimart.net / ebay…"></label>
+          <label>Precio<input name="price_usd" type="number" required min="1" max="50000000" step="any" placeholder="1650"></label>
+          <label>Moneda
+            <select name="currency">
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+              <option value="JPY">JPY</option>
+              <option value="CAD">CAD</option>
+              <option value="AUD">AUD</option>
+            </select>
+          </label>
+          <label>País tienda
+            <select name="seller_country">
+              <option value="">Automático</option>
+              <option value="JP">Japón</option>
+              <option value="US">EE. UU.</option>
+              <option value="DE">Alemania</option>
+              <option value="GB">Reino Unido</option>
+              <option value="NL">Países Bajos</option>
+              <option value="FR">Francia</option>
+              <option value="ES">España</option>
+              <option value="IT">Italia</option>
+              <option value="PL">Polonia</option>
+              <option value="SE">Suecia</option>
+              <option value="CA">Canadá</option>
+              <option value="AU">Australia</option>
+            </select>
+          </label>
+          <label>Envío<input name="us_shipping_usd" type="number" min="0" max="500000" step="any" placeholder="auto"></label>
+          <label>Tipo de envío
+            <select name="shipping_mode">
+              <option value="courier">Casilla / courier</option>
+              <option value="direct">Directo a Chile</option>
+            </select>
+          </label>
+          <label>Estado<input name="condition" maxlength="60" placeholder="Excellent, Mint…"></label>
+          <label>Fabricación
+            <select name="origin">
+              <option value="">Detectar automático</option>
+              <option value="other">Otro país (6% + 3%)</option>
+              <option value="usa">USA (TLC 0%)</option>
+            </select>
+          </label>
+          <button class="btn primary" type="submit">Agregar</button>
+        </form>
+      </details>
+
+      <div class="import-results-head">
+        <h2 class="section-title">Guitarras internacionales guardadas</h2>
+        <div class="actions">
+          <button id="import-recheck" class="btn" title="Consulta en vivo precio actual y disponibilidad en Reverb (0 cuota IA)">↻ Actualizar precios</button>
+          <button id="import-rank" class="btn primary">✦ Rankear pendientes</button>
+        </div>
+      </div>
+      <div id="import-list" class="import-list"></div>
+      <div id="import-empty" class="empty hidden">
+        <div class="big">🌎</div>
+        <h3>Aún no has agregado guitarras internacionales</h3>
+        <p>Pulsa <b>Buscar en Reverb en vivo</b> (todo el mundo o filtrando por Japón, Europa, EE. UU.…), pega cualquier enlace arriba o captura una página con la extensión del Hub.</p>
+      </div>
+    </section>
+
+    <!-- ======================= MI SETUP ======================= -->
+    <section id="view-setup" class="view hidden">
+      <div class="page-heading">
+        <div>
+          <span class="eyebrow">✦ TU COLECCIÓN</span>
+          <h1>Mi setup</h1>
+          <p>Organiza tus guitarras, define tus roles y deja que Google IA conozca exactamente lo que buscas.</p>
+        </div>
+      </div>
+      <div class="setup-head">
+        <div class="tnums" id="setup-sum"></div>
+        <button id="setup-photos-all" class="btn">Buscar fotos</button>
+        <button id="setup-value-all" class="btn primary">✦ Tasar las que faltan</button>
+      </div>
+      <p class="muted" style="font-size:13px">Lo que marques «para permuta» suma a cuánto puedes comprar. Tu setup también lo leen los agentes: saben qué tienes, qué vendes y qué entregarías.</p>
+      <h2 class="roles-head">Mis guitarras</h2>
+      <div id="setup-grid" class="setup-grid"></div>
+      <form id="setup-add" class="panel setup-add">
+        <b>＋ Agregar guitarra</b>
+        <input name="marca" placeholder="Marca (Ibanez)" required maxlength="60">
+        <input name="modelo" placeholder="Modelo (RG8420ZD J.Custom)" required maxlength="80">
+        <label>Estado <input name="estado" type="number" min="1" max="10" value="8"></label>
+        <button class="btn primary" type="submit">Agregar</button>
+      </form>
+      <div class="roles-head" style="margin-top:32px">
+        <h2>Mis roles</h2>
+        <span class="muted">en orden de prioridad · los agentes los usan para decidir</span>
+        <button id="roles-reco-all" class="btn sm">✦ Recomendar para los que faltan</button>
+      </div>
+      <div id="setup-roles" class="roles"></div>
+      <form id="role-add" class="panel role-add">
+        <b>＋ Nuevo rol</b>
+        <input name="nombre" placeholder="Nombre (ej. Thrasher con Floyd)" required maxlength="80">
+        <input name="descripcion" placeholder="Qué tiene que tener (ej. mástil pasante, Floyd Rose original)" maxlength="600">
+        <button class="btn primary" type="submit">Agregar rol</button>
+      </form>
+    </section>
+
+    <!-- ======================= PERMUTAS ======================= -->
+    <section id="view-trades" class="view hidden">
+      <div class="page-heading">
+        <div>
+          <span class="eyebrow">✦ NEGOCIACIÓN</span>
+          <h1>Permutas</h1>
+          <p>Evalúa ofertas con análisis de mercado, fotos y veredicto claro en un solo lugar.</p>
+        </div>
+      </div>
+      <div class="trades">
+        <aside class="trade-side">
+          <button id="trade-new" class="btn primary">＋ Nueva permuta</button>
+          <div id="trade-list" class="trade-list"></div>
+          <p class="muted" style="font-size:12px">Google Gemini ordena cada mensaje y las decisiones finales usan el mejor modelo disponible en tu plan Google (Claude vía Google si hay cuota, o Neon).</p>
+        </aside>
+        <div class="trade-main">
+          <div id="trade-result"></div>
+          <div id="trade-chat" class="trade-chat"></div>
+          <div id="trade-pending" class="trade-pending"></div>
+          <div class="composer-shell">
+            <form id="trade-form" class="composer trade-composer">
+              <textarea id="trade-input" rows="2" maxlength="2000"></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <label class="composer-attach" title="Adjuntar fotos (también puedes pegarlas o arrastrarlas)">
+                    ＋ Fotos
+                    <input id="trade-files" type="file" accept="image/*" multiple hidden>
+                  </label>
+                  <span class="composer-model static" id="trade-model-pill"><span class="spark-icon">✦</span> <span id="trade-model-label">Auto · Google IA</span></span>
+                </div>
+                <div class="composer-right">
+                  <button id="trade-send" class="composer-send" type="submit" title="Evaluar permuta" aria-label="Evaluar">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= BÚSQUEDAS ======================= -->
+    <section id="view-searches" class="view hidden">
+      <div class="page-heading">
+        <div>
+          <span class="eyebrow">✦ EXPLORAR</span>
+          <h1>Búsquedas</h1>
+          <p>Define los avisos que Guitar Hub debe rastrear en Chile.</p>
+        </div>
+      </div>
+      <div class="two-col">
+        <div>
+          <h2 class="section-title">Búsquedas guardadas</h2>
+          <p class="muted">Cada búsqueda se ejecuta en las fuentes marcadas al pulsar <b>Buscar ahora</b> (o automáticamente si lo activas en Ajustes).</p>
+          <div id="search-list" class="search-list"></div>
+        </div>
+        <aside class="panel">
+          <h3 id="search-form-title">Nueva búsqueda</h3>
+          <form id="search-form" class="form">
+            <input type="hidden" name="id">
+            <label>Qué buscar<input name="query" required placeholder="ej: fender telecaster, ibanez rg, gibson les paul"></label>
+            <p class="muted" style="margin:0;font-size:13px">Se guardan avisos de cualquier precio. Para acotar, usa los filtros Mín y Máx del ranking.</p>
+            <div class="row checks">
+              <label class="chk"><input type="checkbox" name="src_facebook" checked> Facebook Marketplace</label>
+              <label class="chk"><input type="checkbox" name="src_mercadolibre" checked> Mercado Libre</label>
+            </div>
+            <div class="row">
+              <button class="btn primary" type="submit">Guardar</button>
+              <button class="btn ghost" type="button" id="search-cancel">Cancelar</button>
+            </div>
+          </form>
+          <div class="callout source-helper">
+            <div>
+              <b>Importar avisos de Mercado Libre</b>
+              <p>Inicia sesión, recorre los resultados y Guitar Hub guardará los avisos que vayas viendo.</p>
+            </div>
+            <div class="actions">
+              <button id="btn-ml-stale" class="btn sm" title="Abre tus avisos más antiguos de Mercado Libre uno tras otro para actualizar sus precios">↻ Actualizar ML</button>
+              <button id="btn-ml" class="btn ghost sm" title="Abre Mercado Libre para importar avisos">Abrir ML ↗</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ======================= AJUSTES ======================= -->
+    <section id="view-settings" class="view hidden">
+      <div class="page-heading">
+        <div>
+          <span class="eyebrow">✦ PREFERENCIAS</span>
+          <h1>Ajustes</h1>
+          <p>Tu perfil de comprador, enrutamiento inteligente de Google IA y cuota en vivo.</p>
+        </div>
+      </div>
+      <div class="two-col">
+        <form id="settings-form" class="panel form">
+          <h3>Tu perfil de comprador</h3>
+          <p class="muted">Esto define qué es una buena oferta <em>para ti</em>. Sé específico con tus estilos, marcas y preferencias.</p>
+          <label>Perfil<textarea name="buyer_profile" rows="12"></textarea></label>
+          <div class="row">
+            <label>Efectivo máx. (CLP)<input name="budget_max_clp" type="number" step="50000"></label>
+            <label>Tope con permuta (CLP, 0 = no permuto)<input name="trade_max_clp" type="number" step="50000" min="0"></label>
+            <label>Ciudad Facebook<input name="fb_city" placeholder="santiago, vinadelmar, concepcion…"></label>
+          </div>
+
+          <h3>Google IA · Enrutamiento eficiente</h3>
+          <p class="muted" style="margin:0;font-size:12px">Usa tu suscripción de Google vía Antigravity CLI (<code>agy</code>), sin API keys aparte. Cada agente usa el modelo más eficiente para su tarea.</p>
+          <div class="row">
+            <label>Modo de proveedores
+              <select name="llm_provider">
+                <option value="google_hybrid">Auto: Google + Claude vía Google (recomendado)</option>
+                <option value="google">Solo Google Gemini</option>
+              </select>
+            </label>
+          </div>
+          <label class="chk"><input type="checkbox" name="prefer_claude_via_google"> Usar Claude Opus/Sonnet vía mi suscripción Google en decisiones clave cuando haya cuota (&gt;10 %); si se agota, pasa solo a Google Gemini</label>
+
+          <div class="row">
+            <label>Filtro rápido y portadas (volumen)
+              <select name="quick_model">
+                <option value="gemini-4-hydrogen-low">Gemini Hydrogen Low (más rápido y eficiente)</option>
+                <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium</option>
+                <option value="gemini-helium-low">Gemini Helium Low</option>
+              </select>
+            </label>
+            <label>Observador de fotos
+              <select name="observer_model">
+                <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium (recomendado)</option>
+                <option value="gemini-helium-low">Gemini Helium Low</option>
+                <option value="gemini-helium-medium">Gemini Helium Medium</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label>Investigador y tasador web
+              <select name="research_model">
+                <option value="gemini-helium-medium">Gemini Helium Medium (recomendado)</option>
+                <option value="gemini-helium-high">Gemini Helium High</option>
+                <option value="gemini-4-hydrogen-high">Gemini Hydrogen High</option>
+              </select>
+            </label>
+            <label>Evaluador y análisis a fondo
+              <select name="claude_model">
+                <option value="gemini-helium-high">Gemini Helium High (recomendado)</option>
+                <option value="gemini-4-neon-medium">Gemini Neon Medium (más profundo)</option>
+                <option value="gemini-helium-medium">Gemini Helium Medium (más liviano)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label>Orquestador final / Permutas (fallback Google)
+              <select name="final_model">
+                <option value="gemini-4-neon-high">Gemini Neon High (recomendado)</option>
+                <option value="gemini-4-neon-medium">Gemini Neon Medium</option>
+                <option value="gemini-4-carbon-high">Gemini Carbon High</option>
+                <option value="gemini-helium-high">Gemini Helium High</option>
+                <option value="">Sin decisión final</option>
+              </select>
+            </label>
+            <label>Avisos por lote<input name="batch_size" type="number" min="1" max="25"></label>
+            <label>Lotes a la vez<input name="parallel" type="number" min="1" max="6"></label>
+          </div>
+          <label class="chk"><input type="checkbox" name="auto_rank"> Rankear automáticamente después de cada búsqueda</label>
+
+          <h3>Piloto automático</h3>
+          <p class="muted">Con el Hub abierto: busca, filtra, rankea, lee los mejores avisos, investiga modelos en internet y revisa sus fotos sin que hagas nada.</p>
+          <label class="chk"><input type="checkbox" name="autopilot"> Activar piloto automático</label>
+          <div class="row">
+            <label>Repetir cada (horas)<input name="auto_refresh_hours" type="number" min="0.5" step="0.5"></label>
+            <label>Avisos a investigar y verificar por pasada<input name="auto_verify" type="number" min="0" max="60"></label>
+          </div>
+          <div class="row">
+            <label>Análisis escritos por adelantado, cada 3 h (0 = solo cuando lo pidas)<input name="auto_explain" type="number" min="0" max="50"></label>
+          </div>
+          <div class="row"><button type="button" id="btn-notify" class="btn">🔔 Avisarme cuando aparezca una ganga</button></div>
+
+          <h3>Búsqueda</h3>
+          <div class="row">
+            <label>Detalles por ejecución<input name="details_per_run" type="number" min="0" max="100"></label>
+          </div>
+          <label class="chk"><input type="checkbox" name="headless"> Navegador invisible al buscar</label>
+
+          <div id="settings-cloud-fields">
+            <h3>Sincronización Nube (App móvil)</h3>
+            <p class="muted" style="margin:0 0 8px;font-size:12px">Conecta este PC con tu servidor en Render + Supabase para ver tus ofertas desde el celular y sincronizar tus notas y favoritos en ambos sentidos.</p>
+            <div class="row">
+              <label>URL de producción (Render)<input name="cloud_url" type="url" placeholder="https://guitar-hub.onrender.com"></label>
+              <label>Sync Token (<code>GUITAR_HUB_SYNC_TOKEN</code>)<input name="cloud_sync_token" type="password" autocomplete="off" placeholder="Pega el token secreto"></label>
+            </div>
+            <label class="chk"><input type="checkbox" name="cloud_auto_sync"> Sincronizar automáticamente con la nube al terminar cada búsqueda</label>
+          </div>
+
+          <details class="token-box">
+            <summary>Opciones avanzadas / respaldo heredado</summary>
+            <label class="chk" style="margin-top:10px"><input type="checkbox" name="legacy_cli_fallback"> Permitir respaldo con Claude CLI independiente si Google no responde (desactivado por defecto)</label>
+          </details>
+
+          <div class="row"><button class="btn primary" type="submit">Guardar ajustes</button><span id="settings-saved" class="muted"></span></div>
+        </form>
+
+        <div>
+          <section class="panel balance-panel" id="balance-panel">
+            <div class="balance-heading">
+              <div>
+                <h3>Cuota de tu plan Google</h3>
+                <p class="muted">Ventanas de 5 horas y semanal leídas desde <code>agy</code></p>
+              </div>
+              <button id="btn-refresh-balances" class="btn ghost sm" type="button">↻ Actualizar</button>
+            </div>
+            <div id="provider-balances">
+              <div class="balance-empty">Consultando cuotas…</div>
+            </div>
+            <p class="balance-note">Si la cuota de Claude vía Google baja del 10 %, Guitar Hub cambia automáticamente a Google Gemini sin interrumpir tus tareas.</p>
+          </section>
+
+          <div class="panel" id="ai-conn-panel">
+            <h3 id="ai-conn-title">Conexión con Google (Antigravity CLI)</h3>
+            <p class="muted" id="ai-conn-desc">Usa tu sesión de Google iniciada en <code>agy</code>. No necesitas pagar API keys ni mantener suscripciones separadas de Claude o OpenAI.</p>
+            <div id="ai-status" class="claude-status">Sin comprobar</div>
+            <div class="actions">
+              <button id="btn-ai-check" class="btn primary" type="button">Probar conexión</button>
+              <button class="btn" data-ai-login type="button">Iniciar sesión en Google</button>
+            </div>
+            <div class="re-rank">
+              <button id="btn-rerank-all" class="btn ghost" type="button">Re-analizar todos los avisos</button>
+            </div>
+          </div>
+
+          <div class="panel" id="cloud-sync-panel">
+            <h3>☁ App móvil y Nube (Render + Supabase)</h3>
+            <p class="muted" id="cloud-sync-status">Sin configurar todavía. Ingresa tu URL de Render y Sync Token en el formulario para activar la sincronización automática.</p>
+            <div class="actions" id="cloud-sync-actions">
+              <button id="btn-cloud-sync-now" class="btn primary" type="button">☁ Sincronizar ahora</button>
+              <button id="btn-pwa-install" class="btn hidden" type="button">📲 Instalar app en este dispositivo</button>
+            </div>
+          </div>
+
+          <div class="panel" id="models-panel">
+            <h3>Biblioteca de modelos (caché y preferencias)</h3>
+            <p class="muted">Cada modelo evaluado queda memorizado en la base de datos: los nuevos avisos del mismo modelo se puntúan al instante sin gastar cuota IA, y tus notas de diseño/modelo se heredan automáticamente.</p>
+            <div id="models-summary" class="muted" style="font-size:13px;margin:8px 0">Cargando biblioteca…</div>
+            <div id="models-prefs"></div>
+          </div>
+
+          <div class="panel" id="ext-panel">
+            <h3>Extensión «Guitar Hub» para Chrome</h3>
+            <p class="muted">Envía al Hub páginas de Mercado Libre, Facebook, Reverb, Thomann, eBay, Digimart, Ishibashi, Sweetwater, Guitar Center, Andertons y Music Store (con fotos, estado y moneda).</p>
+            <ol class="steps">
+              <li>Abre <code>chrome://extensions</code> y activa <b>Modo de desarrollador</b>.</li>
+              <li><b>Cargar descomprimida</b> → elige la carpeta <code>extension</code> de este proyecto (si ya estaba cargada, pulsa ↻ recargar).</li>
+              <li>Fija el ícono en la barra. En una búsqueda o aviso compatible, púlsalo y envía al Hub.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======================= DETALLE ======================= -->
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-card" id="modal-card"></div>
+  </div>
+
+  <!-- ======================= LOGIN NUBE ======================= -->
+  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m11.9 12.1 4.5-4.5M19 5l-2.6 2.6"/>
+            <path d="M9.5 14.5c-2.6-1-5.2.3-5.9 2.9-.7 2.5.8 5 3.3 5.2 2.7.2 4.3-2.2 3.8-4.7l2.5-2.5c.8-.8.8-2.1 0-2.9l-.3-.3c-.8-.8-2.1-.8-2.9 0l-.5 2.3z"/>
+            <path d="M17.5 3.5l3 3"/>
+          </svg>
+        </span>
+        <div>
+          <h2 id="auth-title">Guitar Hub</h2>
+          <p class="muted">Acceso privado a tu radar de guitarras</p>
+        </div>
+      </div>
+      <form id="auth-form" class="form">
+        <label>Usuario
+          <input id="auth-username" name="username" type="text" required autocomplete="username" autocapitalize="none" placeholder="matias">
+        </label>
+        <label>Contraseña
+          <input id="auth-password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••">
+        </label>
+        <label class="chk"><input id="auth-remember" name="remember" type="checkbox" checked> Mantener sesión iniciada (30 días)</label>
+        <div id="auth-error" class="auth-error hidden" role="alert"></div>
+        <button id="auth-submit" class="btn primary auth-btn" type="submit">Entrar</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ======================= BARRA MÓVIL ======================= -->
+  <nav class="mobile-nav" id="mobile-nav" aria-label="Navegación móvil">
+    <button type="button" class="mobile-nav-btn active" data-view="local"><span class="mnav-ico">🎸</span><span>Ofertas</span></button>
+    <button type="button" class="mobile-nav-btn" data-view="trades"><span class="mnav-ico">⇄</span><span>Permutas</span></button>
+    <button type="button" class="mobile-nav-btn" data-view="setup"><span class="mnav-ico">★</span><span>Setup</span></button>
+    <button type="button" class="mobile-nav-btn" data-view="searches"><span class="mnav-ico">⌕</span><span>Buscar</span></button>
+    <button type="button" class="mobile-nav-btn" data-view="settings"><span class="mnav-ico">⚙</span><span>Ajustes</span></button>
+  </nav>
+
+  <div id="update-banner" class="update-banner hidden" role="status">
+    <span>Nueva versión de Guitar Hub lista</span>
+    <button type="button" class="btn primary sm" id="btn-sw-reload">Actualizar</button>
+  </div>
+
+  <div id="compare-bar" class="compare-bar hidden">
+    <span id="compare-count"></span>
+    <button class="btn primary sm" id="btn-compare">✦ Comparar avisos</button>
+    <button class="btn ghost sm" id="btn-compare-clear">Limpiar</button>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

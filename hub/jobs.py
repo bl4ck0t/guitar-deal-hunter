@@ -1,0 +1,1057 @@
+"""Tareas en segundo plano: buscar → leer detalle → rankear con Claude.
+
+Una tarea a la vez (los navegadores y Claude son lentos y no conviene saturarlos).
+La UI consulta /api/job para mostrar el progreso.
+"""
+from __future__ import annotations
+
+import re
+import threading
+import time
+import traceback
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from typing import Callable
+
+from . import config, db, fichas, imports, model_cache, ranker, scoring, sync
+from .photos import fetch_cached
+from .scrapers import SCRAPERS, SourceBlocked
+from .scrapers.common import Cancelled
+
+_lock = threading.Lock()
+_job: dict | None = None
+_history: list[dict] = []
+_cancel = threading.Event()
+
+
+def current() -> dict | None:
+    return _job
+
+
+def history() -> list[dict]:
+    return _history[-10:]
+
+
+def busy() -> bool:
+    return bool(_job and _job["status"] == "running")
+
+
+def cancel() -> bool:
+    """Detiene la tarea en curso. Lo ya encontrado y analizado queda guardado."""
+    if not busy():
+        return False
+    _cancel.set()
+    ranker.kill_running()
+    return True
+
+
+def check_cancel() -> None:
+    if _cancel.is_set():
+        raise Cancelled()
+
+
+def progress(done: int, total: int, label: str = "") -> None:
+    if _job:
+        _job["progress"] = {"done": done, "total": total, **({"label": label} if label else {})}
+
+
+def start(kind: str, label: str, fn: Callable[[Callable[[str], None]], dict]) -> dict:
+    global _job
+    with _lock:
+        if busy():
+            raise RuntimeError("Ya hay una tarea en curso.")
+        _job = dict(kind=kind, label=label, status="running", log=[], result=None, progress=None,
+                    started=datetime.now(timezone.utc).isoformat(timespec="seconds"), finished=None)
+        job = _job
+        _cancel.clear()
+
+    def log(msg: str) -> None:
+        check_cancel()
+        job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": msg})
+        job["log"] = job["log"][-200:]
+
+    def runner():
+        try:
+            job["result"] = fn(log)
+            job["status"] = "done"
+        except BaseException as exc:  # se muestra en la UI
+            if _cancel.is_set():
+                job["status"], job["result"] = "cancelled", {}
+                job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": "Detenido. Lo avanzado quedó guardado."})
+            else:
+                traceback.print_exc()
+                job["log"].append({"t": datetime.now().strftime("%H:%M:%S"), "msg": f"Error: {exc}"})
+                job["status"], job["result"] = "error", {"error": str(exc)}
+        finally:
+            ranker.stopping.clear()
+            job["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            _history.append({k: job[k] for k in ("kind", "label", "status", "started", "finished", "result")})
+
+    threading.Thread(target=runner, daemon=True, name=f"job-{kind}").start()
+    return job
+
+
+# ---------------------------------------------------------------- pasos
+LABELS = {"facebook": "Facebook", "mercadolibre": "Mercado Libre"}
+
+
+def _outdate(ai: dict) -> None:
+    """Un texto ya escrito costó cuota: no se borra, se avisa que quedó atrás y la persona decide si lo actualiza."""
+    if ai.get("analysis"):
+        ai["analysis_old"] = True
+
+
+def _names_guitar(title: str | None) -> bool:
+    from .relevance import _BRAND, _NOUN, normalize
+    t = normalize(title)
+    return bool(_NOUN.search(t) or _BRAND.search(t))
+
+
+def _save_ai(listing: dict, res: dict) -> None:
+    if res.get("verdict") == "no_es_guitarra" and listing.get("kind") == "guitarra" and not listing.get("description") and _names_guitar(listing.get("title")):
+        # Solo con el título no se descarta si el título nombra una guitarra: queda a la espera de leer la descripción.
+        # Si el título no nombra ninguna («2025 Ford Ranger»), Claude tiene razón y se descarta al tiro.
+        res = {**res, "verdict": "sin_datos", "score": 25, "dijo_no_guitarra": True}
+    old = listing.get("ai") or {}
+    if old.get("analysis"):
+        res = {**res, "analysis": old["analysis"], "analysis_old": True}
+    if old.get("revisiones"):  # dudas que el orquestador ya mandó a resolver
+        res = {**res, "revisiones": old["revisiones"]}
+    if old.get("questions_for_seller") and not res.get("questions_for_seller"):
+        res = {**res, "questions_for_seller": old["questions_for_seller"]}
+    res = {**res}
+    ficha = ficha_of(res)
+    ranker.scrub(res, ranker.facts_of(listing, ficha, res.get("seen")))  # ningún texto contradice lo comprobado
+    std_name, display_title = scoring.standardize_name({**listing, "ai": res}, ficha)
+    if std_name:
+        res["std_name"] = std_name
+    else:
+        res.pop("std_name", None)
+    if display_title:
+        res["display_title"] = display_title
+    else:
+        res.pop("display_title", None)
+    db.update_listing(listing["id"], ai=res, ai_score=float(res.get("score") or 0), ai_stale=False, ranked_at=res["at"])
+
+
+def scrub_all() -> int:
+    """Limpia los textos ya guardados que contradicen lo comprobado. Sin Claude."""
+    n = 0
+    for l in db.list_listings(limit=5000):
+        ai = l.get("ai")
+        if not ai:
+            continue
+        fixed = {**ai, **{k: list(ai[k]) for k in ("pros", "cons", "red_flags", "questions_for_seller") if isinstance(ai.get(k), list)}}
+        ranker.scrub(fixed, ranker.facts_of(l, ficha_of(ai), ai.get("seen")))
+        if fixed != ai:
+            db.update_listing(l["id"], ai=fixed)
+            n += 1
+    return n
+
+
+def rank_pending(log, ids: list[str] | None = None, scope: str = "") -> dict:
+    settings = db.get_settings()
+    todo = db.listings_to_rank(ids=ids, scope=scope)
+    if not todo:
+        log("No hay avisos pendientes de análisis.")
+        return {"ranked": 0}
+    count = [0]
+    progress(0, len(todo))
+
+    def on_result(listing: dict, res: dict) -> None:
+        check_cancel()
+        _save_ai(listing, res)
+        count[0] += 1
+        progress(count[0], len(todo))
+
+    t0 = time.time()
+    # Lo ya verificado no vuelve al filtro barato: si cambió el aviso, se verifica de nuevo.
+    again = [l for l in todo if (l.get("ai") or {}).get("verified")]
+    quick = {**settings, "claude_model": settings.get("quick_model") or "gemini-4-hydrogen-low"}
+    rest = [l for l in todo if l not in again]
+
+    # Caché persistente de modelos: avisos nuevos de modelos ya conocidos se puntúan al instante (0 cuota IA).
+    cached_n = 0
+    to_llm: list[dict] = []
+    if rest:
+        catalog = db.get_models_map()
+        p_hash = model_cache.profile_hash(settings)
+        _, sheets_m, asks_m, rate_m, factor_m, _ = _market()
+        for l in rest:
+            if not l.get("ai") and (entry := model_cache.match_cached_model(l, catalog, p_hash)):
+                ai_cached = model_cache.build_cached_ai(l, entry, settings, rate=rate_m, market_factor=factor_m)
+                _save_ai(l, ai_cached)
+                db.bump_model_hit(entry["key"])
+                if abs(float(entry.get("user_nota") or 0)) > 0 or entry.get("user_discard"):
+                    reason = entry.get("user_reason") or "tu preferencia sobre este modelo"
+                    db.upsert_auto_note(
+                        l["id"],
+                        f"model:{entry['key']}",
+                        f"Aplicado automáticamente desde tu preferencia para «{entry.get('std_name') or entry['key']}»: «{reason}».",
+                        llm="Auto · biblioteca de modelos",
+                        delta_nota=int(round(float(entry.get("user_nota") or 0))),
+                    )
+                cached_n += 1
+                count[0] += 1
+                progress(count[0], len(todo))
+            else:
+                to_llm.append(l)
+        if cached_n:
+            log(f"Caché de modelos: {cached_n} avisos puntuados al instante (0 cuota IA)" + (f"; enviando {len(to_llm)} a la IA…" if to_llm else "."))
+
+    n = cached_n + (ranker.rank_all(to_llm, quick, on_result, log) if to_llm else 0)
+    n += verify_listings(log, again)
+    log(f"Listo: {n} avisos analizados en {round(time.time() - t0)} s" + (f" ({cached_n} desde caché)." if cached_n else "."))
+    recompute()
+    return {"ranked": n, "cached": cached_n}
+
+
+def ficha_of(ai: dict | None) -> dict | None:
+    return db.get_fichas([key]).get(key) if (key := scoring.model_key(ai)) else None
+
+
+def _market() -> tuple[dict[str, str], dict[str, dict], dict[str, list[int]], float, float, list[dict]]:
+    """(modelo de cada aviso local, fichas, precios pedidos en Chile por modelo, dólar, factor Chile/afuera, avisos locales)."""
+    raw = db.get_fichas()
+    key_of, asks, sheets = {}, {}, {}
+    rows = db.list_listings(limit=5000, show_hidden=True, source="local")  # los costos de importación no distorsionan el mercado local chileno
+    for l in rows:
+        if key := scoring.model_key(l.get("ai")):
+            sheet = raw.get(key)
+            key = key_of[l["id"]] = fichas.canon(key, sheet)
+            if sheet:
+                sheets.setdefault(key, sheet)
+            if (l.get("price") or 0) >= scoring.FAKE_PRICE:
+                asks.setdefault(key, []).append(l["price"])
+    rate = fichas.dollar()
+    factor = fichas.market_factor(sheets, asks, rate)
+    # Incorpora también fichas investigadas de modelos internacionales (después de calcular asks y factor locales).
+    for fk, fv in raw.items():
+        if fk.startswith("_"):
+            continue
+        ck = fichas.canon(fk, fv)
+        cur = sheets.get(ck)
+        if cur is None or (not cur.get("precios_at") and fv.get("precios_at")):
+            sheets[ck] = fv
+    return key_of, sheets, asks, rate, factor, rows
+
+
+def market_value(key: str) -> dict:
+    """Valor de un modelo cualquiera (también de una guitarra que no está publicada), con avisos de Chile y una foto si la hay."""
+    key_of, sheets, asks, rate, factor, rows = _market()
+    sheet = db.get_fichas([key]).get(key)
+    canon = fichas.canon(key, sheet)
+    mine = [l for l in rows if key_of.get(l["id"]) == canon]
+    photo = next((l["photos"][0] for l in sorted(mine, key=lambda l: -(l.get("ai_score") or 0)) if l.get("photos")), None)
+    return {"value": fichas.value(sheet or sheets.get(canon), asks.get(canon, []), rate, factor), "asks": len(asks.get(canon, [])), "photo": photo}
+
+
+def _model_values() -> tuple[dict[str, str], dict[str, dict], dict[str, dict]]:
+    """(modelo de cada aviso, fichas, valor de cada modelo con su respaldo)."""
+    key_of, sheets, asks, rate, factor, _ = _market()
+    keys = set(key_of.values()) | set(sheets.keys())
+    values = {k: v for k in keys if (k in sheets or len(asks.get(k, [])) >= 3) and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor))}
+    return key_of, sheets, values
+
+
+def _intl_model_values(
+    sheets: dict[str, dict],
+    key_of: dict[str, str],
+    rows: list[dict],
+    rate: float,
+    factor: float,
+) -> dict[str, dict]:
+    """Valores usados afuera (en USD sin recargo de Chile) para avisos internacionales, usando fichas y precios USD internacionales."""
+    asks_intl_usd: dict[str, list[float]] = {}
+    intl_keys: set[str] = set(sheets.keys())
+    for l in rows:
+        if db.is_local_source(l.get("source")):
+            continue
+        k = key_of.get(l["id"])
+        if not k:
+            continue
+        intl_keys.add(k)
+        attrs = l.get("attributes") or {}
+        imp = attrs.get("Importación") if isinstance(attrs.get("Importación"), dict) else {}
+        usd = imp.get("price_usd") or attrs.get("Precio USD") or attrs.get("Precio USA USD")
+        try:
+            u = float(usd)
+        except (TypeError, ValueError):
+            continue
+        if 50 <= u <= 100_000:
+            asks_intl_usd.setdefault(k, []).append(u)
+    return {
+        k: v
+        for k in intl_keys
+        if (k in sheets or len(asks_intl_usd.get(k, [])) >= 3)
+        and (v := fichas.value_international(sheets.get(k), asks_intl_usd.get(k, []), rate, factor))
+    }
+
+
+def verify_listings(log, rows: list[dict]) -> int:
+    """Contrasta avisos con la ficha investigada de su modelo, los precios reales y sus fotos."""
+    settings = db.get_settings()
+    if not rows:
+        return 0
+    # La búsqueda solo trae una miniatura: antes de opinar se abre el aviso (descripción y fotos grandes). No gasta cuota.
+    closed = [l for l in rows if l["source"] == "facebook" and not (l.get("has_detail") and l["photos"] and fetch_cached(l["photos"][0]))]
+    if closed:
+        log(f"Abriendo {len(closed)} avisos para ver sus fotos grandes…")
+        read_details(log, "facebook", closed)
+        rows = [db.get_listing(l["id"]) for l in rows]
+    progress(0, len(rows))
+    fichas.ensure(rows, settings, log)
+    key_of, _, values = _model_values()
+    raw_key = {l["id"]: scoring.model_key(l["ai"]) for l in rows}
+    known = db.get_fichas()
+    by_id = {l["id"]: known.get(raw_key[l["id"]]) for l in rows}
+    for l in rows:
+        if l["id"] not in key_of and raw_key[l["id"]]:
+            key_of[l["id"]] = fichas.canon(raw_key[l["id"]], by_id[l["id"]])
+
+    def price_hint(v: dict | None):
+        if v and fichas.mixed(v["usd"]):
+            return [int(round(x * v["dolar"] * v["factor"], -4)) for x in sorted(v["usd"])]
+        return v and v["valor"]
+
+    worth = {l["id"]: price_hint(values.get(key_of.get(l["id"]))) for l in rows}
+    log(f"Evaluador: {len(rows)} avisos con su ficha, precios y fotos…")
+    count = [0]
+
+    def on_result(listing: dict, res: dict) -> None:
+        check_cancel()
+        _save_ai(listing, {**res, "key": raw_key[listing["id"]]})
+        count[0] += 1
+        progress(count[0], len(rows))
+
+    equipo.observe(log, rows)  # informe aparte, a ciegas, para que el orquestador detecte contradicciones
+    # De a una: juntas cuesta lo mismo y Claude mezcla lo que ve en las fotos de una con otra.
+    ranker.parallel(equipo.guarded(lambda b: ranker.verify(b, by_id, worth, settings, on_result), log, "Evaluador"), [[l] for l in rows], 4)
+    if again := equipo.settle_strings(log, [db.get_listing(l["id"]) for l in rows], by_id):
+        log(f"Evaluador: de nuevo {len(again)} con las cuerdas ya contadas…")  # el calce depende de cuántas cuerdas tiene
+        ranker.parallel(equipo.guarded(lambda b: ranker.verify(b, by_id, worth, settings, on_result), log, "Evaluador"), [[db.get_listing(i)] for i in again], 4)
+    recompute()
+    log(f"Listo: {count[0]} avisos evaluados.")
+    return count[0]
+
+
+AUTO_FLOOR = 75  # en automático solo se investiga lo que de verdad puede interesar; el resto, al abrirlo
+
+
+def verify_top(log, limit: int, floor: int = AUTO_FLOOR, scope: str = "") -> int:
+    return verify_listings(log, db.top_unverified(limit, floor, scope=scope))
+
+
+def recompute() -> int:
+    """Recalcula las notas con la fórmula, sin gastar cuota: tras puntuar, o si cambia un precio o el presupuesto."""
+    settings = db.get_settings()
+    all_ai_rows = [l for l in db.list_listings(limit=5000, show_hidden=True) if l.get("ai")]
+    rows = [l for l in all_ai_rows if (l.get("ai") or {}).get("parts")]
+    raw_fichas = db.get_fichas()
+    key_of, sheets, asks, rate, factor, _ = _market()
+    local_keys = set(key_of.values()) | set(sheets.keys())
+    values = {
+        k: v
+        for k in local_keys
+        if (k in sheets or len(asks.get(k, [])) >= 3)
+        and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor))
+    }
+    groups: dict[str, list[dict]] = {}
+    for l in rows:
+        k = key_of.get(l["id"])
+        if not k and (raw_k := scoring.model_key(l.get("ai"))):
+            k = fichas.canon(raw_k, raw_fichas.get(raw_k) or sheets.get(raw_k))
+            key_of[l["id"]] = k
+        groups.setdefault(k or l["id"], []).append(l)
+    intl_values = _intl_model_values(sheets, key_of, rows, rate, factor)
+    catalog = db.get_models_map()
+    updates: list[tuple[str, dict, float | None]] = []
+    auto_model_notes: list[tuple[str, str, str, int, int | None, int | None]] = []
+
+    # Estandariza también los nombres de avisos puntuados antiguos sin `parts` (0 cuota IA).
+    for l in all_ai_rows:
+        ai = l.get("ai") or {}
+        if ai.get("parts"):
+            continue
+        raw_k = scoring.model_key(ai)
+        ficha = (raw_fichas.get(raw_k) or sheets.get(fichas.canon(raw_k, raw_fichas.get(raw_k)))) if raw_k else None
+        std_name, display_title = scoring.standardize_name(l, ficha)
+        new_ai = dict(ai)
+        if std_name:
+            new_ai["std_name"] = std_name
+        else:
+            new_ai.pop("std_name", None)
+        if display_title:
+            new_ai["display_title"] = display_title
+        else:
+            new_ai.pop("display_title", None)
+        if new_ai != ai:
+            updates.append((l["id"], new_ai, None))
+            l["ai"] = new_ai
+
+    for key, group in groups.items():
+        shared = scoring.level([l["ai"]["parts"] for l in group]) if len(group) > 1 else [{}]
+        m_pref = catalog.get(key)
+        has_m_pref = bool(m_pref and (abs(float(m_pref.get("user_nota") or 0)) > 0 or m_pref.get("user_discard")))
+        for l, level in zip(group, shared):
+            old = l["ai"]
+            was, price = old.get("decided_price"), l.get("price")
+            if was and price and abs(price / was - 1) > .05 and not (price < was and old.get("decision") == "ver"):  # otro precio puede cambiar la decisión
+                old = {k: v for k, v in old.items() if k not in ("decision", "decision_why", "decided_price", "decided_rank")}
+
+            # Hereda automáticamente preferencias guardadas del modelo a avisos nuevos sin nota propia.
+            if has_m_pref and not old.get("skip_model_pref"):
+                thread = db.get_note_thread(l)
+                has_own_note = any(e.get("role") == "user" or e.get("auto_from") for e in thread)
+                if not has_own_note:
+                    p0 = dict(old["parts"])
+                    before_n = old.get("before_note") or {**p0, "nota": 0.0}
+                    p_new = {**before_n, "nota": float(m_pref.get("user_nota") or 0.0)}
+                    if m_pref.get("user_discard"):
+                        p_new["descartada"] = True
+                        p_new["tope"] = min(30.0, 30.0 if p_new.get("tope") is None else p_new["tope"])
+                    old = {**old, "parts": p_new, "before_note": before_n}
+                    auto_model_notes.append((
+                        l["id"],
+                        key,
+                        f"Aplicado automáticamente desde tu preferencia para «{m_pref.get('std_name') or key}»: «{m_pref.get('user_reason') or 'preferencia guardada'}».",
+                        int(round(float(m_pref.get("user_nota") or 0))),
+                        round(l["ai_score"]) if l.get("ai_score") is not None else None,
+                        None,
+                    ))
+
+            is_local = db.is_local_source(l.get("source"))
+            basis = values.get(key) if is_local else intl_values.get(key)
+            if basis:
+                own = old["parts"]["base"]
+                # El valor respaldado manda; solo una versión verificada como distinta conserva el suyo.
+                wide = fichas.mixed(basis.get("usd"))  # la ficha mezcla versiones: manda la que se ve en la foto
+                other = old.get("verified") and own and abs(own / basis["valor"] - 1) > (.1 if wide else .25)
+                level = {**level, "base": own if other else basis["valor"]}
+                # Si el precio se comprobó después de evaluar, la estimación anterior quedó obsoleta: manda lo comprobado.
+                if basis.get("at") and basis["certeza"] != "baja" and (old.get("at") or "") < basis["at"]:
+                    other = False
+                    level["base"] = basis["valor"]
+                basis = {**basis, "otra_version": True, "certeza": "baja"} if other else basis
+            candidate = {**old, "level": level, "price_basis": basis}
+            if is_local:
+                new = scoring.apply(candidate, l.get("price"), settings)
+            else:
+                new = imports.apply_scoring(candidate, l, settings, rate=rate, market_factor=factor, basis=basis)
+            ficha = sheets.get(key) or (raw_fichas.get(scoring.model_key(new)) if scoring.model_key(new) else None)
+            std_name, display_title = scoring.standardize_name({**l, "ai": new}, ficha)
+            if std_name:
+                new["std_name"] = std_name
+            else:
+                new.pop("std_name", None)
+            if display_title:
+                new["display_title"] = display_title
+            else:
+                new.pop("display_title", None)
+            if new == l["ai"]:
+                continue
+            fair0, fair1 = old.get("fair_price_clp"), new["fair_price_clp"]
+            if abs(new["score"] - (old.get("score") or 0)) > 10 or (fair0 and fair1 and abs(fair1 / fair0 - 1) > .07):
+                _outdate(new)  # el texto cita la nota y el precio anteriores
+            updates.append((l["id"], new, float(new["score"])))
+            l["ai"] = new
+            l["ai_score"] = float(new["score"])
+
+    changed = db.bulk_update_ai(updates)
+    for lid_a, m_key, txt, d_nota, sb, _ in auto_model_notes:
+        fresh_a = db.get_listing(lid_a)
+        sa = round(fresh_a["ai_score"]) if fresh_a and fresh_a.get("ai_score") is not None else None
+        db.upsert_auto_note(lid_a, f"model:{m_key}", txt, llm="Auto · biblioteca de modelos", score_before=sb, score_after=sa, delta_nota=d_nota)
+
+    # Mantiene sincronizada la biblioteca persistente `models` (1 sola transacción, ~20 ms, 0 cuota IA).
+    model_cache.sync_catalog(rows, raw_fichas, settings)
+    return changed
+
+
+_CAND_STOP = {
+    "guitarra", "guitar", "electrica", "electric", "usada", "usado", "used", "cuerdas", "strings", "string",
+    "made", "japan", "japon", "korea", "corea", "indonesia", "china", "mexico", "usa", "standard", "custom",
+    "deluxe", "series", "prestige", "premium", "venta", "permuta", "vendo", "permuto", "negra", "negro",
+    "black", "white", "blanco", "blanca", "blue", "azul", "red", "rojo", "roja", "green", "verde", "purple",
+    "original", "edition", "limited", "case", "estuche", "funda", "neck", "thru", "through", "floyd", "rose",
+    "emg", "seymour", "duncan", "dimarzio", "fishman", "pack", "amplificador", "con", "sin", "para", "por",
+}
+
+
+def _norm_ascii(s: str | None) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", str(s or "").lower()) if not unicodedata.combining(c))
+
+
+def _brand_family(ai: dict | None) -> str:
+    words = re.findall(r"[a-z0-9]+", _norm_ascii((ai or {}).get("brand")))
+    if not words:
+        return ""
+    return "esp_ltd" if words[0] in ("esp", "ltd") else words[0]
+
+
+def _model_nums(row: dict) -> set[str]:
+    ai = row.get("ai") or {}
+    txt = _norm_ascii(f"{ai.get('std_name') or ''} {ai.get('model') or ''} {row.get('title') or ''}")
+    return {n for n in re.findall(r"\d{3,4}", txt) if not re.fullmatch(r"(?:19|20)\d\d", n)}
+
+
+def _model_stems(row: dict) -> set[str]:
+    ai = row.get("ai") or {}
+    txt = _norm_ascii(f"{ai.get('std_name') or ''} {ai.get('model') or ''}")
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", txt) if w not in _CAND_STOP}
+
+
+def _similar_candidates(src: dict, limit: int = 20) -> list[dict]:
+    """Preselección instantánea (0 cuota IA) de otros avisos activos que podrían ser copias del mismo modelo."""
+    src_ai = src.get("ai") or {}
+    raw_fichas = db.get_fichas()
+    src_k = scoring.model_key(src_ai)
+    src_ck = fichas.canon(src_k, raw_fichas.get(src_k)) if src_k else None
+    src_sk = scoring.std_key(src_ai.get("std_name"))
+    sb = _brand_family(src_ai)
+    snums = _model_nums(src)
+    sstems = _model_stems(src)
+    scored: list[tuple[int, float, dict]] = []
+    for r in db.list_listings(limit=5000):
+        if r["id"] == src["id"]:
+            continue
+        ai = r.get("ai") or {}
+        if not ai.get("parts") or ai.get("verdict") not in scoring.PRICED:
+            continue
+        # No pisar avisos donde el usuario ya escribió su propia nota manual.
+        if any(e.get("role") == "user" for e in db.get_note_thread(r)):
+            continue
+        k = scoring.model_key(ai)
+        ck = fichas.canon(k, raw_fichas.get(k)) if k else None
+        sk = scoring.std_key(ai.get("std_name"))
+        rank = 0
+        if src_sk and sk == src_sk:
+            rank = 4
+        elif src_ck and ck == src_ck:
+            rank = 3
+        elif sb and _brand_family(ai) == sb:
+            if snums and (snums & _model_nums(r)):
+                rank = 2
+            elif sstems and (sstems & _model_stems(r)):
+                rank = 1
+        if rank > 0:
+            scored.append((rank, float(r.get("ai_score") or 0), r))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [r for _, _, r in scored[:limit]]
+
+
+def _restore_without_notes(row: dict, settings: dict, *, run_recompute: bool = True) -> dict:
+    """Restaura la evaluación previa cuando el usuario borra todas sus notas (0 cuota IA)."""
+    ai = row.get("ai") or {}
+    before = ai.get("before_note")
+    if before and ai.get("parts"):
+        keep = {**before, "nota": 0.0}
+        updated = {**ai, "parts": keep}
+        updated.pop("before_note", None)
+        scored = imports.apply_scoring(updated, row, settings)
+        db.update_listing(row["id"], ai=scored, ai_score=float(scored["score"]))
+        if run_recompute:
+            recompute()
+    return db.get_listing(row["id"])
+
+
+def rescore(lid: str, reply_to: str | None = None) -> dict:
+    """Aplica el hilo de notas del usuario con respuesta breve del LLM y propaga a copias del mismo modelo sin llamadas extra."""
+    settings = db.get_settings()
+    row = db.get_listing(lid)
+    if not row:
+        raise LookupError("Aviso no encontrado")
+    thread = db.get_note_thread(row)
+    user_notes = [e for e in thread if e.get("role") == "user"]
+    if not user_notes:
+        cleaned = db.remove_auto_notes_from(lid)
+        for peer_id in cleaned:
+            if peer := db.get_listing(peer_id):
+                if not db.get_note_thread(peer):
+                    _restore_without_notes(peer, settings, run_recompute=False)
+        return _restore_without_notes(row, settings)
+
+    # Si el aviso aún no tiene partes evaluadas, primero lo puntuamos rápido para tener base.
+    if not (row.get("ai") or {}).get("parts"):
+        quick = {**settings, "claude_model": settings.get("quick_model") or "gemini-4-hydrogen-low"}
+        ranker.rank_all([row], quick, lambda l, r: _save_ai(l, r), lambda _msg: None)
+        recompute()
+        row = db.get_listing(lid)
+
+    ai = row.get("ai") or {}
+    parts = ai.get("parts") or {}
+    if not parts:
+        return row
+
+    old_score = row.get("ai_score")
+    before = ai.get("before_note") or {**parts, "nota": 0.0}
+    candidates = _similar_candidates(row)
+    got = ranker.rescore_note(row, thread, settings, candidates=candidates)
+
+    keep = {
+        **before,
+        "nota": got["g"],
+        "est": min(float(before.get("est", 8.0)), float(got["est"])),
+        "sin_permuta": bool(got["sp"]),
+    }
+    if got["x"]:
+        keep["descartada"] = True
+        keep["tope"] = min(30, 30 if keep.get("tope") is None else keep["tope"])
+    else:
+        keep.pop("descartada", None)
+
+    updated_ai = {**ai, "parts": keep, "before_note": before}
+    updated_ai.pop("skip_model_pref", None)
+    scored = imports.apply_scoring(updated_ai, row, settings)
+    if old_score is not None and abs(scored["score"] - float(old_score)) > 5:
+        _outdate(scored)
+    db.update_listing(lid, ai=scored, ai_score=float(scored["score"]), ai_stale=False)
+
+    # Guarda la preferencia en la biblioteca `models` si aplica al modelo/diseño (se hereda en futuros avisos).
+    raw_k = scoring.model_key(scored)
+    canon_k = fichas.canon(raw_k, db.get_fichas([raw_k]).get(raw_k)) if raw_k else None
+    last_user_snippet = str(user_notes[-1].get("text") or "").strip()[:110]
+    g_sim = float(got.get("g_similares") or 0.0)
+    saved_model_pref = False
+    if canon_k and got.get("para_modelo") and (abs(g_sim) > 0 or got.get("x")):
+        db.set_model_preference(
+            canon_k,
+            user_nota=g_sim,
+            user_reason=last_user_snippet,
+            user_discard=bool(got.get("x")),
+            std_name=scored.get("std_name") or row["title"][:50],
+            brand=scored.get("brand"),
+            model=scored.get("model"),
+        )
+        saved_model_pref = True
+    elif canon_k and not got.get("para_modelo") and abs(float(got.get("g") or 0)) == 0 and not got.get("x"):
+        db.clear_model_preference(canon_k)
+
+    # Propaga la preferencia de modelo/diseño a las copias elegidas (0 llamadas LLM adicionales)
+    selected_peers = [candidates[i] for i in got.get("aplicar_a") or [] if 0 <= i < len(candidates)]
+    selected_ids = {p["id"] for p in selected_peers}
+    # Limpia propagaciones viejas desde este aviso que ya no aplican
+    removed_ids = db.remove_auto_notes_from(lid, exclude_ids=selected_ids)
+    for rid in removed_ids:
+        if r_row := db.get_listing(rid):
+            if not db.get_note_thread(r_row):
+                _restore_without_notes(r_row, settings, run_recompute=False)
+
+    peer_before_scores: dict[str, float | None] = {}
+    for peer in selected_peers:
+        p_ai = peer.get("ai") or {}
+        p_parts = p_ai.get("parts")
+        if not p_parts:
+            continue
+        peer_before_scores[peer["id"]] = peer.get("ai_score")
+        p_before = p_ai.get("before_note") or {**p_parts, "nota": 0.0}
+        p_keep = {**p_before, "nota": g_sim}
+        if got["x"]:
+            p_keep["descartada"] = True
+            p_keep["tope"] = min(30, 30 if p_keep.get("tope") is None else p_keep["tope"])
+        else:
+            p_keep.pop("descartada", None)
+        p_scored = imports.apply_scoring({**p_ai, "parts": p_keep, "before_note": p_before}, peer, settings)
+        db.update_listing(peer["id"], ai=p_scored, ai_score=float(p_scored["score"]), ai_stale=False)
+
+    recompute()
+
+    src_label = (db.get_listing(lid).get("ai") or {}).get("std_name") or row["title"][:48]
+    propagated: list[dict] = []
+    for peer in selected_peers:
+        p_fresh = db.get_listing(peer["id"])
+        if not p_fresh:
+            continue
+        sb_p = peer_before_scores.get(peer["id"])
+        sa_p = p_fresh.get("ai_score")
+        db.upsert_auto_note(
+            peer["id"],
+            lid,
+            f"Aplicado desde tu nota en «{src_label}»: «{last_user_snippet}».",
+            llm="Auto · mismo modelo",
+            score_before=round(sb_p) if sb_p is not None else None,
+            score_after=round(sa_p) if sa_p is not None else None,
+            delta_nota=int(round(g_sim)),
+        )
+        propagated.append({
+            "id": peer["id"],
+            "title": (p_fresh.get("ai") or {}).get("display_title") or p_fresh["title"],
+            "score_before": round(sb_p) if sb_p is not None else None,
+            "score_after": round(sa_p) if sa_p is not None else None,
+        })
+
+    fresh = db.get_listing(lid)
+    new_score = fresh.get("ai_score")
+    reply_text = got["respuesta"]
+    if propagated and not re.search(r"mismo modelo|copia|aviso[s]?\s+m[aá]s", reply_text, re.I):
+        n_p = len(propagated)
+        suffix = f" También lo apliqué a {n_p} {'aviso más' if n_p == 1 else 'avisos más'} del mismo modelo."
+        reply_text = (reply_text.rstrip(".") + "." + suffix)[:280]
+    elif saved_model_pref and not propagated and not re.search(r"futuro|guardad|biblioteca|modelo", reply_text, re.I):
+        reply_text = (reply_text.rstrip(".") + ". Guardado para futuros avisos de este modelo.")[:280]
+    target_reply_to = reply_to or (user_notes[-1].get("id") if user_notes else None)
+    db.add_note_entry(
+        lid,
+        "assistant",
+        reply_text,
+        reply_to=target_reply_to,
+        llm=got.get("llm"),
+        score_before=round(old_score) if old_score is not None else None,
+        score_after=round(new_score) if new_score is not None else None,
+        delta_nota=int(round(got["g"])),
+        propagated_count=len(propagated) if propagated else None,
+    )
+    out = db.get_listing(lid)
+    return {**out, "propagated": propagated, "saved_model_pref": saved_model_pref}
+
+
+def delete_note(lid: str, note_id: str) -> dict | None:
+    """Elimina un mensaje del foro de notas; si no quedan notas, restaura el puntaje (y limpia copias propagadas) sin cuota IA."""
+    settings = db.get_settings()
+    prev = db.get_listing(lid)
+    if not prev:
+        return None
+    removed_entry = next((e for e in db.get_note_thread(prev) if e.get("id") == note_id), None)
+    updated = db.delete_note_entry(lid, note_id)
+    if not updated:
+        return None
+    remaining = db.get_note_thread(updated)
+    has_user = any(e.get("role") == "user" for e in remaining)
+    has_auto = any(e.get("auto_from") for e in remaining)
+    if removed_entry and removed_entry.get("auto_from"):
+        # El usuario quitó explícitamente un ajuste automático en este aviso: no volver a aplicárselo.
+        ai_now = updated.get("ai") or {}
+        if ai_now:
+            db.update_listing(lid, ai={**ai_now, "skip_model_pref": True})
+            updated = db.get_listing(lid)
+    if not has_user:
+        cleaned = db.remove_auto_notes_from(lid)
+        if removed_entry and removed_entry.get("role") == "user":
+            raw_k = scoring.model_key(updated.get("ai"))
+            if raw_k:
+                ck = fichas.canon(raw_k, db.get_fichas([raw_k]).get(raw_k))
+                db.clear_model_preference(ck)
+                cleaned += db.remove_auto_notes_from(f"model:{ck}")
+        for peer_id in set(cleaned):
+            if peer := db.get_listing(peer_id):
+                if not db.get_note_thread(peer):
+                    _restore_without_notes(peer, settings, run_recompute=False)
+        if not has_auto:
+            updated = _restore_without_notes(updated, settings)
+        elif cleaned:
+            recompute()
+    return updated
+
+
+def clear_model_preference(key: str) -> dict:
+    """Borra la preferencia guardada para un modelo y restaura todos los avisos afectados (0 cuota IA)."""
+    settings = db.get_settings()
+    db.clear_model_preference(key)
+    cleaned = db.remove_auto_notes_from(f"model:{key}")
+    for lid in cleaned:
+        if row := db.get_listing(lid):
+            if not db.get_note_thread(row):
+                _restore_without_notes(row, settings, run_recompute=False)
+    recompute()
+    return {"ok": True, "restored": len(cleaned)}
+
+
+def verify_one(lid: str, log=lambda _msg: None) -> dict:
+    verify_listings(log, [db.get_listing(lid)])
+    return db.get_listing(lid)
+
+
+_explain_dict_lock = threading.Lock()
+_explain_locks: dict[str, threading.Lock] = {}
+explain_live: dict[str, str] = {}  # texto que la IA va escribiendo, para mostrarlo en vivo
+
+
+def explain_one(lid: str, force: bool = False) -> str:
+    """Análisis desarrollado. Se escribe una vez y se reutiliza hasta que el aviso se vuelva a puntuar."""
+    with _explain_dict_lock:
+        lock = _explain_locks.setdefault(lid, threading.Lock())
+    with lock:  # si se pide dos veces, la segunda espera y usa el guardado
+        row = db.get_listing(lid)
+        ai = (row or {}).get("ai")
+        if not ai:
+            raise ranker.ClaudeError("Este aviso aún no tiene puntaje.")
+        if ai.get("analysis") and not (force and ai.get("analysis_old")):
+            return ai["analysis"]
+        explain_live[lid] = ""
+        try:  # primero los datos: sin eso el texto repetiría suposiciones
+            if ai.get("verified"):
+                fichas.ensure([row], db.get_settings(), lambda _msg: None)  # por si su precio aún no está comprobado
+                recompute()
+                row = db.get_listing(lid)
+            else:
+                row = verify_one(lid)
+        except BaseException:
+            explain_live.pop(lid, None)
+            raise
+        ai = row["ai"]
+
+        def on_text(t: str) -> None:
+            explain_live[lid] += t
+
+        try:
+            text = ranker.explain(row, db.get_settings(), ficha_of(ai), on_text)
+        finally:
+            explain_live.pop(lid, None)
+        now = (db.get_listing(lid) or {}).get("ai")
+        if now and now.get("at") == ai.get("at"):  # si entremedio se volvió a puntuar, este texto ya no corresponde
+            db.update_listing(lid, ai={**{k: v for k, v in now.items() if k != "analysis_old"}, "analysis": text})
+        return text
+
+
+def explain_top(log, limit: int) -> dict:
+    """Deja escritos por adelantado los análisis de las mejores."""
+    todo = db.top_without_analysis(limit)
+    if not todo:
+        return {"explained": 0}
+    log(f"Escribiendo el análisis de {len(todo)} de las mejores…")
+    progress(0, len(todo))
+    done = 0
+
+    def one(l: dict) -> None:
+        check_cancel()
+        explain_one(l["id"])
+
+    with ThreadPoolExecutor(3) as pool:
+        futures = [pool.submit(one, l) for l in todo]
+        for f in as_completed(futures):
+            try:
+                f.result()
+            except BaseException:  # cuota agotada o detenido: no insistir con el resto
+                for other in futures:
+                    other.cancel()
+                raise
+            done += 1
+            progress(done, len(todo))
+    log(f"Listo: {done} análisis escritos.")
+    return {"explained": done}
+
+
+def read_details(log, src: str, rows: list[dict]) -> int:
+    """Abre avisos para leer descripción, fotos, precio actual y si se vendió."""
+    count = [0]
+    progress(0, len(rows))
+
+    def on_item(item: dict) -> None:
+        check_cancel()
+        db.upsert_listing(item)
+        count[0] += 1
+        progress(count[0], len(rows))
+
+    try:
+        return len(SCRAPERS[src].fetch_details([r["url"] for r in rows], settings=db.get_settings(), on_item=on_item))
+    except SourceBlocked as exc:
+        log(f"  Detalle no disponible: {exc}")
+    except Exception as exc:
+        log(f"  Detalle falló: {exc}")
+    return count[0]
+
+
+def sync_freshness(
+    log,
+    *,
+    fb_limit: int = 35,
+    suspect_ids: list[str] | None = None,
+    include_fb: bool = True,
+    include_reverb: bool = True,
+    reverb_hours: int = 6,
+) -> dict:
+    """Mantenimiento automático sin gastar cuota IA: actualiza precios y retira vendidos/eliminados en rotación."""
+    from . import imports
+
+    out = {"fb_checked": 0, "fb_sold": 0, "fb_price_changed": 0, "reverb_checked": 0, "reverb_sold": 0, "reverb_price_changed": 0}
+    if include_fb:
+        fb_rows = db.listings_to_recheck("facebook", limit=fb_limit, prioritize_ids=suspect_ids)
+        if fb_rows:
+            before_price = {r["id"]: r.get("price") for r in fb_rows}
+            log(f"Verificando vigencia y precios de {len(fb_rows)} avisos de Facebook (0 cuota IA)…")
+            out["fb_checked"] = read_details(log, "facebook", fb_rows)
+            for r in fb_rows:
+                now = db.get_listing(r["id"])
+                if not now:
+                    continue
+                if (now.get("attributes") or {}).get("Vendido"):
+                    out["fb_sold"] += 1
+                elif before_price.get(r["id"]) and now.get("price") and now["price"] != before_price[r["id"]]:
+                    out["fb_price_changed"] += 1
+            log(f"  Facebook: {out['fb_checked']} revisados · {out['fb_sold']} vendidos/eliminados · {out['fb_price_changed']} cambiaron de precio.")
+
+    if include_reverb and config.INTERNATIONAL_ENABLED:
+        rv = imports.recheck_all_reverb(log, only_stale_hours=reverb_hours)
+        out["reverb_checked"] = rv.get("checked", 0)
+        out["reverb_sold"] = rv.get("sold", 0)
+        out["reverb_price_changed"] = rv.get("changed", 0)
+
+    recompute()
+    parts = []
+    if out["fb_checked"]:
+        parts.append(f"FB: {out['fb_checked']} revisados ({out['fb_sold']} vendidos, {out['fb_price_changed']} cambios de precio)")
+    if out["reverb_checked"]:
+        parts.append(f"Reverb: {out['reverb_checked']} revisados ({out['reverb_sold']} vendidos, {out['reverb_price_changed']} cambios)")
+    out["message"] = " · ".join(parts) if parts else "Todos los avisos ya están revisados recientemente."
+    return out
+
+
+def _needs_deep(last_run: str | None) -> bool:
+    """Primera vez, o más de un día sin buscar: los 48 más nuevos no alcanzan para ponerse al día."""
+    return not last_run or (datetime.now(timezone.utc) - datetime.fromisoformat(last_run)).total_seconds() > 86400
+
+
+def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) -> dict:
+    """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
+    settings = db.get_settings()
+    searches = [s for s in db.list_searches() if s["enabled"] and (not search_ids or s["id"] in search_ids)]
+    totals = {"found": 0, "new": 0, "details": 0, "ranked": 0, "verified": 0, "priced": 0, "decided": 0, "blocked": {}}
+    do_rank = settings.get("auto_rank", True) if rank is None else rank
+
+    suspect_fb: list[str] = []
+    total_steps = sum(1 for s in searches for src in s["sources"] if src != "mercadolibre" and src in SCRAPERS)
+    step_i = 0
+    if total_steps:
+        progress(0, total_steps, "Buscando avisos")
+    for s in searches:
+        res = {"at": db.now(), "by_source": {}}
+        for src in s["sources"]:
+            mod = SCRAPERS.get(src)
+            if not mod:
+                continue
+            if src == "mercadolibre":  # no admite búsquedas automáticas: ver ml_window.py
+                continue
+            step_i += 1
+            progress(step_i - 1, total_steps, f"{LABELS[src]} · {s['query'][:24]}")
+            label = LABELS[src]
+            if src in totals["blocked"]:  # ya bloqueó en esta ejecución: no insistir
+                res["by_source"][src] = {"error": totals["blocked"][src]}
+                progress(step_i, total_steps, f"{label} bloqueado")
+                continue
+            log(f"Buscando «{s['query']}» en {label}…")
+            try:
+                items = mod.search(s["query"], settings=settings, deep=_needs_deep(s["last_run"]))
+                new = sum(1 for it in items if db.upsert_listing(it, s["query"])[1])
+                totals["found"] += len(items)
+                totals["new"] += new
+                res["by_source"][src] = {"found": len(items), "new": new}
+                log(f"  {label}: {len(items)} avisos ({new} nuevos).")
+                # Si una búsqueda no se truncó (< PAGE_CAP) y avisos antiguos de esa búsqueda ya no salen,
+                # los priorizamos para confirmar de inmediato si se vendieron o eliminaron.
+                if src == "facebook" and len(items) < getattr(mod, "PAGE_CAP", 45):
+                    seen_ext = {it["external_id"] for it in items}
+                    suspect_fb.extend(db.vanished_from_query("facebook", s["query"], seen_ext, limit=12))
+            except SourceBlocked as exc:
+                totals["blocked"][src] = str(exc)
+                res["by_source"][src] = {"error": str(exc)}
+                log(f"  {label}: {exc}")
+            except Exception as exc:
+                res["by_source"][src] = {"error": str(exc)}
+                log(f"  {label}: falló ({exc})")
+            progress(step_i, total_steps, f"{label} · {s['query'][:24]}")
+            time.sleep(1)  # ritmo amable entre consultas
+        db.mark_search_run(s["id"], res)
+
+    def try_claude(step: Callable[[], int], key: str) -> None:
+        if not do_rank or "claude_error" in totals:
+            return
+        try:
+            totals[key] += step()
+        except ranker.ClaudeError as exc:
+            log(f"IA: {exc}")
+            totals["claude_error"] = str(exc)
+
+    # 1) Puntaje rápido con la tarjeta: en un minuto ya hay ranking y se sabe cuáles vale la pena abrir.
+    try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
+
+    # 2) Detalle de los mejores sin leer + verificación rotativa de precios y vendidos (FB + Reverb, 0 cuota IA).
+    if "facebook" not in totals["blocked"]:
+        missing = db.listings_missing_detail("facebook", int(settings.get("details_per_run") or 0))
+        if missing:
+            log(f"Leyendo descripción y fotos de {len(missing)} avisos nuevos, primero los mejores…")
+            totals["details"] += read_details(log, "facebook", missing)
+        fresh = sync_freshness(log, fb_limit=35, suspect_ids=suspect_fb, include_fb=True, include_reverb=config.INTERNATIONAL_ENABLED)
+        totals["details"] += fresh["fb_checked"]
+        totals["sold"] = fresh["fb_sold"] + fresh["reverb_sold"]
+        totals["price_changed"] = fresh["fb_price_changed"] + fresh["reverb_price_changed"]
+    else:
+        fresh = sync_freshness(log, include_fb=False, include_reverb=config.INTERNATIONAL_ENABLED)
+        totals["sold"] = fresh["reverb_sold"]
+        totals["price_changed"] = fresh["reverb_price_changed"]
+
+    # 3) Puntaje final de los que ahora tienen descripción, y fotos del top (solo locales para no mezclar).
+    if totals["details"]:
+        try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
+    try_claude(lambda: verify_top(log, int(settings.get("auto_verify") or 0), scope="local"), "verified")
+    try_claude(lambda: equipo.price_top(log, scope="local"), "priced")
+    try_claude(lambda: equipo.covers_top(log), "covers")
+    try_claude(lambda: equipo.confirm_rejections(log), "rejected")
+    try_claude(lambda: equipo.decide_top(log, auto=True, scope="local"), "decided")
+    recompute()  # precios que cambiaron
+    if not config.IS_CLOUD and settings.get("cloud_auto_sync", True):
+        c_url, c_tok = sync.cloud_configured(settings)
+        if c_url and c_tok:
+            try:
+                sync.sync_with_cloud(log)
+            except Exception as exc:
+                log(f"Sincronización nube falló: {exc}")
+    log("Actualización terminada.")
+    return totals
+
+
+# ---------------------------------------------------------------- auto-refresh
+def autopilot_due() -> bool:
+    s = db.get_settings()
+    hours = float(s.get("auto_refresh_hours") or 0)
+    if not s.get("autopilot") or hours <= 0 or not any(x["enabled"] for x in db.list_searches()):
+        return False
+    if any(x["enabled"] and not x["last_run"] for x in db.list_searches()):  # búsqueda nueva o modificada
+        return True
+    last = db.stats()["last_run"]
+    return not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= hours * 3600
+
+
+def scheduler_loop() -> None:
+    """Piloto automático: al abrir el Hub se pone al día solo, mantiene precios/vendidos al día sin gastar cuota IA y repite cada N horas."""
+    if config.IS_CLOUD:
+        return  # En la nube (Render) no se ejecuta scraping local con Playwright; el PC sincroniza hacia la nube.
+    time.sleep(3)
+    last_try = last_rank = last_explain = last_verify = last_freshness = 0.0
+    scope_default = "" if config.INTERNATIONAL_ENABLED else "local"
+    while True:
+        try:
+            if not busy():
+                if autopilot_due() and time.time() - last_try > 900:
+                    last_try = time.time()
+                    last_freshness = time.time()
+                    start("refresh", "Piloto automático", lambda log: refresh(log))
+                elif time.time() - last_freshness > 5400 and db.get_settings().get("autopilot") and (
+                        db.listings_to_recheck("facebook", limit=1)
+                        or (config.INTERNATIONAL_ENABLED and db.stale_reverb_listings(max_age_hours=6, limit=1))):
+                    last_freshness = time.time()
+                    start("recheck", "Piloto automático: revisando precios y vendidos",
+                          lambda log: sync_freshness(log, fb_limit=35, include_fb=True, include_reverb=config.INTERNATIONAL_ENABLED, reverb_hours=6))
+                elif time.time() - last_rank > 1800 and db.get_settings().get("autopilot") and db.stats(scope_default)["pending"]:
+                    last_rank = time.time()  # si se acabó la cuota de Claude, se reintenta cada media hora
+                    start("rank", "Piloto automático: ranking pendiente", lambda log: rank_pending(log, scope=scope_default))
+                elif time.time() - last_verify > 6 * 3600 and (cfg := db.get_settings()).get("autopilot") and (
+                        (v := int(cfg.get("auto_verify") or 0)) and db.top_unverified(1, AUTO_FLOOR, scope=scope_default)
+                        or equipo.undecided(auto=True, scope=scope_default)):
+                    last_verify = time.time()
+                    start("verify", "Piloto automático: revisando las mejores",
+                          lambda log: {"verified": verify_top(log, v, scope=scope_default), "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
+                elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \
+                        and db.get_settings().get("autopilot") and db.top_without_analysis(1, scope=scope_default):
+                    last_explain = time.time()
+                    start("explain", "Piloto automático: análisis de las mejores", lambda log: explain_top(log, n))
+        except Exception:
+            traceback.print_exc()
+        time.sleep(30)
+
+
+def start_scheduler() -> None:
+    threading.Thread(target=scheduler_loop, daemon=True, name="scheduler").start()
+
+
+from . import equipo  # noqa: E402  (al final: equipo también usa este módulo)

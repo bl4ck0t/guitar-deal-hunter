@@ -1,0 +1,11 @@
+fastapi>=0.111
+uvicorn[standard]
+sqlalchemy>=2.0
+aiosqlite
+alembic
+httpx
+python-dotenv
+pydantic>=2.0
+duckduckgo-search
+playwright>=1.45,<2
+pillow>=11

@@ -1,0 +1,300 @@
+"""Pruebas de autenticación nube, sincronización PC ↔ Nube, Gemini API, PWA y flag Internacional."""
+from __future__ import annotations
+
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from hub import auth, cloud_store, config, db, photos, ranker, server, sync
+
+
+class _TempDbMixin:
+    def _setup_temp_db(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._root = Path(self._tmp.name)
+        self._old_conn = db._conn
+        self._old_db_path = db.DB_PATH
+        self._old_data_dir = db.DATA_DIR
+        self._old_photo_cache = photos.PHOTO_CACHE
+        db._conn = None
+        db.DATA_DIR = self._root
+        db.DB_PATH = self._root / "test.db"
+        photos.PHOTO_CACHE = self._root / "photos"
+        db.conn()
+
+    def _teardown_temp_db(self) -> None:
+        if db._conn is not None:
+            db._conn.close()
+        db._conn = self._old_conn
+        db.DB_PATH = self._old_db_path
+        db.DATA_DIR = self._old_data_dir
+        photos.PHOTO_CACHE = self._old_photo_cache
+        self._tmp.cleanup()
+
+
+class AuthTests(unittest.TestCase):
+    def setUp(self) -> None:
+        auth._login_attempts.clear()
+
+    def test_scrypt_hash_and_verify_credentials(self) -> None:
+        pw_hash = auth.hash_password("SuperSecreta!2026")
+        self.assertTrue(pw_hash.startswith("scrypt$"))
+        env = {
+            "GUITAR_HUB_USERNAME": "matias",
+            "GUITAR_HUB_PASSWORD_HASH": pw_hash,
+            "GUITAR_HUB_PASSWORD": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertTrue(auth.verify_credentials("matias", "SuperSecreta!2026"))
+            self.assertTrue(auth.verify_credentials("MATIAS", "SuperSecreta!2026"))
+            self.assertFalse(auth.verify_credentials("matias", "otra"))
+            self.assertFalse(auth.verify_credentials("otro", "SuperSecreta!2026"))
+
+    def test_fail_closed_without_password(self) -> None:
+        env = {
+            "GUITAR_HUB_USERNAME": "matias",
+            "GUITAR_HUB_PASSWORD": "",
+            "GUITAR_HUB_PASSWORD_HASH": "",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertFalse(auth.verify_credentials("matias", ""))
+            self.assertFalse(auth.verify_credentials("matias", "cualquiera"))
+
+    def test_session_cookie_sign_verify_and_tamper(self) -> None:
+        with mock.patch.dict(os.environ, {"GUITAR_HUB_SESSION_SECRET": "test-secret-key-123"}, clear=False):
+            tok, ttl = auth.create_session_token("matias", remember=True)
+            self.assertEqual(ttl, 30 * 86400)
+            self.assertEqual(auth.verify_session_token(tok), "matias")
+            self.assertIsNone(auth.verify_session_token(tok + "x"))
+            self.assertIsNone(auth.verify_session_token("invalid"))
+
+    def test_rate_limit_blocks_after_max_attempts(self) -> None:
+        ip = "203.0.113.5"
+        for _ in range(auth._RATE_MAX):
+            self.assertTrue(auth.check_rate_limit(ip))
+        self.assertFalse(auth.check_rate_limit(ip))
+        auth.clear_rate_limit(ip)
+        self.assertTrue(auth.check_rate_limit(ip))
+
+    def test_sync_token_validation(self) -> None:
+        with mock.patch.dict(os.environ, {"GUITAR_HUB_SYNC_TOKEN": "tok-abc-999"}, clear=False):
+            self.assertTrue(auth.verify_sync_token("tok-abc-999"))
+            self.assertFalse(auth.verify_sync_token("tok-abc-998"))
+            self.assertFalse(auth.verify_sync_token(None))
+
+
+class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
+    def setUp(self) -> None:
+        self._setup_temp_db()
+        auth._login_attempts.clear()
+
+    def tearDown(self) -> None:
+        self._teardown_temp_db()
+
+    def test_cloud_auth_middleware_and_pwa_endpoints(self) -> None:
+        env = {
+            "GUITAR_HUB_AUTH_REQUIRED": "1",
+            "GUITAR_HUB_USERNAME": "matias",
+            "GUITAR_HUB_PASSWORD": "mi-password-seguro",
+            "GUITAR_HUB_SESSION_SECRET": "session-secret-xyz",
+            "GUITAR_HUB_SYNC_TOKEN": "sync-secret-xyz",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(config, "IS_CLOUD", True), mock.patch.object(config, "INTERNATIONAL_ENABLED", False):
+            client = TestClient(server.app)
+
+            # Endpoints públicos de salud y PWA
+            hz = client.get("/healthz")
+            self.assertEqual(hz.status_code, 200)
+            self.assertTrue(hz.json()["ok"])
+
+            mf = client.get("/manifest.webmanifest")
+            self.assertEqual(mf.status_code, 200)
+            self.assertIn("Guitar Hub", mf.text)
+
+            sw = client.get("/sw.js")
+            self.assertEqual(sw.status_code, 200)
+            self.assertNotIn("__APP_VERSION__", sw.text)
+            self.assertIn(config.APP_VERSION, sw.text)
+
+            me0 = client.get("/api/auth/me").json()
+            self.assertTrue(me0["auth_required"])
+            self.assertFalse(me0["authenticated"])
+
+            # API y fotos protegidas: 401 sin cookie
+            self.assertEqual(client.get("/api/listings").status_code, 401)
+            self.assertEqual(client.get("/api/stats").status_code, 401)
+            self.assertEqual(client.get("/img?u=https://example.com/a.jpg").status_code, 401)
+
+            # Sync protegido por X-Hub-Sync-Token
+            self.assertEqual(client.get("/api/sync/pull").status_code, 401)
+            self.assertEqual(client.get("/api/sync/pull", headers={"X-Hub-Sync-Token": "bad"}).status_code, 401)
+            pull_ok = client.get("/api/sync/pull", headers={"X-Hub-Sync-Token": "sync-secret-xyz"})
+            self.assertEqual(pull_ok.status_code, 200)
+
+            # Login incorrecto → 401; login correcto → 200 + cookie HttpOnly
+            bad = client.post("/api/auth/login", json={"username": "matias", "password": "wrong"})
+            self.assertEqual(bad.status_code, 401)
+
+            ok = client.post("/api/auth/login", json={"username": "matias", "password": "mi-password-seguro", "remember": True})
+            self.assertEqual(ok.status_code, 200)
+            self.assertIn(auth.COOKIE_NAME, ok.cookies)
+
+            me1 = client.get("/api/auth/me").json()
+            self.assertTrue(me1["authenticated"])
+            self.assertEqual(me1["username"], "matias")
+
+            app_info = client.get("/api/app").json()
+            self.assertTrue(app_info["cloud"])
+            self.assertFalse(app_info["international_enabled"])
+            self.assertTrue(app_info["auth_required"])
+
+            # En modo cloud no permite correr Playwright ni exponer sync token en settings
+            self.assertEqual(client.post("/api/refresh", json={}).status_code, 400)
+            self.assertEqual(client.get("/api/settings").json()["cloud_sync_token"], "")
+
+            # Logout revoca la cookie
+            client.post("/api/auth/logout")
+            self.assertEqual(client.get("/api/listings").status_code, 401)
+
+    def test_two_way_sync_merges_notes_favorites_and_photo_blobs(self) -> None:
+        # 1. Estado inicial en la nube (simula edición previa hecha desde el celular)
+        db.upsert_listing({
+            "source": "facebook",
+            "external_id": "101",
+            "url": "https://www.facebook.com/marketplace/item/101/",
+            "title": "Ibanez RG570 Prestige",
+            "price": 900000,
+            "photos": ["https://scontent.fbcdn.net/v/rg570.jpg"],
+        })
+        db.update_listing("facebook:101", favorite=True, stage="interesa")
+        db.add_note_entry("facebook:101", "user", "Le escribí desde el celular")
+
+        # 2. Push gzipped desde PC con actualización del aviso + nueva miniatura WebP
+        fake_webp = b"RIFF\x18\x00\x00\x00WEBPVP8 " + (b"x" * 400)
+        pkey = photos.photo_key("https://scontent.fbcdn.net/v/rg570.jpg")
+        pc_payload = {
+            "listings": [{
+                "id": "facebook:101",
+                "source": "facebook",
+                "external_id": "101",
+                "url": "https://www.facebook.com/marketplace/item/101/",
+                "title": "Ibanez RG570 Prestige Japan",
+                "price": 850000,
+                "currency": "CLP",
+                "location": "Santiago",
+                "description": "Impecable",
+                "photos": ["https://scontent.fbcdn.net/v/rg570.jpg"],
+                "attributes": {},
+                "queries": ["ibanez prestige"],
+                "first_seen": "2026-12-18T10:00:00+00:00",
+                "last_seen": "2026-12-19T12:00:00+00:00",
+                "price_history": [{"at": "2026-12-19T12:00:00+00:00", "price": 850000}],
+                "has_detail": True,
+                "favorite": False,  # PC no sabía del favorito marcado en el celular
+                "hidden": False,
+                "notes": "Nota del PC",
+                "note_thread": [{"id": "n_pc1", "role": "user", "text": "Nota del PC", "at": "2026-12-18T11:00:00+00:00"}],
+                "ai": {"score": 82, "verdict": "muy_buena", "std_name": "Ibanez RG570 Prestige"},
+                "ai_score": 82.0,
+                "ai_stale": False,
+                "kind": "guitarra",
+            }],
+            "photos": [{"key": pkey, "ctype": "image/webp", "b64": base64.b64encode(fake_webp).decode("ascii")}],
+            "models": [],
+            "fichas": {},
+            "searches": [],
+            "trades": [],
+            "settings": {"budget_max_clp": 1500000, "cloud_sync_token": "NO-DEBE-SINCRONIZARSE"},
+        }
+        gz = gzip.compress(json.dumps(pc_payload).encode("utf-8"))
+        with mock.patch.dict(os.environ, {"GUITAR_HUB_AUTH_REQUIRED": "1", "GUITAR_HUB_SYNC_TOKEN": "tok-sync"}, clear=False):
+            client = TestClient(server.app)
+            res = client.post(
+                "/api/sync/push",
+                content=gz,
+                headers={"X-Hub-Sync-Token": "tok-sync", "Content-Encoding": "gzip"},
+            )
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertEqual(body["listings"], 1)
+            self.assertEqual(body["photos"], 1)
+
+        # Verifica que el favorito, etapa y la nota del celular NO se perdieron
+        row = db.get_listing("facebook:101")
+        self.assertTrue(row["favorite"])
+        self.assertEqual(row["stage"], "interesa")
+        texts = [e["text"] for e in row["note_thread"]]
+        self.assertIn("Le escribí desde el celular", texts)
+        self.assertIn("Nota del PC", texts)
+
+        # Verifica que el token local nunca se guardó en la nube
+        self.assertEqual(db.get_settings().get("cloud_sync_token"), "")
+
+        # Verifica que la miniatura WebP quedó en photo_blobs y photos.fetch_cached la sirve al disco sin internet
+        cached = photos.fetch_cached("https://scontent.fbcdn.net/v/rg570.jpg")
+        self.assertIsNotNone(cached)
+        path, ctype = cached
+        self.assertEqual(ctype, "image/webp")
+        self.assertEqual(path.read_bytes(), fake_webp)
+
+        # Verifica pull hacia PC
+        pull = sync.export_pull_payload()
+        self.assertEqual(len(pull["edits"]), 1)
+        self.assertIn(pkey, pull["existing_photo_keys"])
+
+    def test_cloud_store_snapshot_produces_valid_sqlite_gzip(self) -> None:
+        blob, sha, raw_size = cloud_store._snapshot_bytes(db.conn())
+        raw = gzip.decompress(blob)
+        self.assertEqual(len(raw), raw_size)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), sha)
+        self.assertTrue(raw.startswith(b"SQLite format 3\x00"))
+
+
+class GeminiCloudApiTests(unittest.TestCase):
+    def test_gemini_schema_handles_nullable_types_and_arrays(self) -> None:
+        g = ranker._gemini_schema(ranker.NOTE_RESCORE_SCHEMA)
+        self.assertEqual(g["type"], "OBJECT")
+        self.assertEqual(g["properties"]["x"]["type"], "STRING")
+        self.assertTrue(g["properties"]["x"]["nullable"])
+        self.assertEqual(g["properties"]["aplicar_a"]["type"], "ARRAY")
+        self.assertEqual(g["properties"]["aplicar_a"]["items"]["type"], "INTEGER")
+
+    def test_call_gemini_api_parses_structured_output(self) -> None:
+        fake_resp = mock.Mock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "candidates": [{
+                "content": {
+                    "parts": [{"text": json.dumps({"respuesta": "Bajé 10 pts por el diseño.", "g": -10})}]
+                }
+            }]
+        }
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key-123"}, clear=False), \
+             mock.patch("httpx.post", return_value=fake_resp) as m_post:
+            res = ranker._call_gemini_api(
+                "hola",
+                model="gemini-4-hydrogen-low",
+                system="sistema",
+                schema={"type": "object", "properties": {"respuesta": {"type": "string"}, "g": {"type": "number"}}},
+                task="quick",
+            )
+        self.assertTrue(m_post.called)
+        self.assertEqual(res["structured_output"]["g"], -10)
+        self.assertIn("Bajé 10 pts", res["structured_output"]["respuesta"])
+
+    def test_international_disabled_by_default(self) -> None:
+        self.assertFalse(config.INTERNATIONAL_ENABLED)
+
+
+if __name__ == "__main__":
+    unittest.main()

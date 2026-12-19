@@ -1,0 +1,39 @@
+# Secretos, sesiones y variables locales
+.env
+.env.*
+!.env.example
+*cookies*.json
+*.pem
+*.key
+
+# Datos locales, cachés y compilados pesados
+hub-data/
+app/
+dist/
+build/
+*.spec
+*.db
+*.db-shm
+*.db-wal
+*.db.restore
+*.sqlite*
+
+# Logs, artefactos locales y carpetas de trabajo
+*.log
+artifacts/
+reports/
+.claude/
+playwright-report/
+test-results/
+.pytest_cache/
+
+# Entornos y artefactos Python / Node
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+frontend/node_modules/
+frontend/dist/
+.DS_Store
+Thumbs.db

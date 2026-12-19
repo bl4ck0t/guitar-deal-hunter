@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <style>
+    body {
+      margin: 0; width: 330px;
+      font: 13.5px/1.45 "Segoe UI", system-ui, sans-serif;
+      background: radial-gradient(320px 180px at 80% -20%, rgba(138,180,248,.16), transparent 65%), #05060a;
+      color: #f3f6fc;
+    }
+    header { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid rgba(255,255,255,.09); }
+    header b { font-size: 14.5px; letter-spacing: -.02em; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #768098; margin-left: auto; }
+    .dot.ok { background: #3ce4b8; box-shadow: 0 0 8px #3ce4b8; }
+    .dot.bad { background: #ff6b7b; box-shadow: 0 0 8px #ff6b7b; }
+    main { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .kind { background: rgba(16,20,31,.82); border: 1px solid rgba(255,255,255,.09); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; color: #b4bdd0; }
+    .kind b { color: #f3f6fc; }
+    label { display: flex; align-items: center; gap: 8px; color: #b4bdd0; font-size: 12.5px; }
+    input[type=number] { width: 52px; background: #0a0d14; border: 1px solid rgba(255,255,255,.12); color: #f3f6fc; border-radius: 7px; padding: 3px 6px; }
+    input[type=checkbox] { accent-color: #8ab4f8; }
+    button {
+      border: 0; border-radius: 999px; padding: 10px 14px; font: inherit; font-weight: 660; cursor: pointer;
+      background: #f4f7ff; color: #070a12; box-shadow: 0 4px 18px rgba(170,200,255,.25);
+    }
+    button:hover { background: #fff; }
+    button:disabled { opacity: .45; cursor: default; }
+    #status { font-size: 12.5px; color: #b4bdd0; min-height: 18px; }
+    #status.ok { color: #3ce4b8; } #status.err { color: #ff99a5; }
+    a { color: #cfe2ff; font-size: 12px; text-align: center; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header><span style="color:#cfe2ff;font-size:17px">✦</span><b>Guitar Hub</b><span id="hub" class="dot" title="Estado del Hub"></span></header>
+  <main>
+    <div id="kind" class="kind">…</div>
+    <div id="opts">
+      <label><input type="checkbox" id="details" checked> Leer detalle de hasta <input type="number" id="max" value="20" min="1" max="60"> avisos</label>
+      <label style="margin-top:6px"><input type="checkbox" id="scroll"> Desplazar para cargar más resultados</label>
+    </div>
+    <button id="go">Enviar al Hub</button>
+    <div id="status"></div>
+    <a href="http://127.0.0.1:8765" target="_blank">Abrir Guitar Hub ↗</a>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

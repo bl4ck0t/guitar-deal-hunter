@@ -1,0 +1,24 @@
+# Compila "app\Guitar Hub\Guitar Hub.exe". Cierra la app antes de ejecutarlo.
+param([string]$Dist)  # otra carpeta de salida, p. ej. para probar con la app abierta
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
+if (-not $Dist) { $Dist = Join-Path $root 'app' }
+$py = Join-Path $root '.venv\Scripts\python.exe'
+& $py -m pip install -q --disable-pip-version-check -r (Join-Path $root 'hub\requirements.txt') pyinstaller
+if ($LASTEXITCODE -ne 0) { throw 'No se pudieron instalar las dependencias.' }
+# Algunos Python (p. ej. el de Codex) traen un ssl.py que lee este archivo: sin el, la app no puede usar HTTPS.
+$extra = @()
+$pem = & $py -c "import os, ssl; print(os.path.join(os.path.dirname(ssl.__file__), 'codex-rejected-cas.pem'))"
+if (Test-Path -LiteralPath $pem) { $extra = @('--add-data', "$pem;.") }
+& $py -m PyInstaller @extra --noconfirm --clean --windowed --name 'Guitar Hub' `
+    --icon (Join-Path $PSScriptRoot 'icon.ico') `
+    --paths $root `
+    --add-data "$(Join-Path $root 'hub\static');hub\static" `
+    --collect-submodules uvicorn `
+    --exclude-module tkinter `
+    --distpath $Dist `
+    --workpath (Join-Path $env:TEMP 'guitar-hub-build') `
+    --specpath (Join-Path $env:TEMP 'guitar-hub-build') `
+    (Join-Path $PSScriptRoot 'main.py')
+if ($LASTEXITCODE -ne 0) { throw 'La compilacion fallo.' }
+Write-Host "Listo: $(Join-Path $Dist 'Guitar Hub\Guitar Hub.exe')" -ForegroundColor Green

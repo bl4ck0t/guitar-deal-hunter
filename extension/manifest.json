@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Guitar Hub — Capturador",
+  "version": "1.2.0",
+  "description": "Envía al Guitar Hub los avisos que ves en Facebook, Mercado Libre, Reverb, Thomann, eBay, Digimart, Ishibashi, Sweetwater, Guitar Center, Andertons y Music Store.",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Enviar al Guitar Hub"
+  },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://*.mercadolibre.cl/*",
+    "https://www.facebook.com/*",
+    "https://www.sweetwater.com/*",
+    "https://www.guitarcenter.com/*",
+    "https://www.reverb.com/*",
+    "https://reverb.com/*",
+    "https://www.thomann.de/*",
+    "https://www.thomannmusic.com/*",
+    "https://www.thomann.es/*",
+    "https://www.ebay.com/*",
+    "https://www.ebay.co.uk/*",
+    "https://www.ebay.de/*",
+    "https://www.digimart.net/*",
+    "https://store.ishibashi.co.jp/*",
+    "https://www.ishibashi-music.jp/*",
+    "https://www.andertons.co.uk/*",
+    "https://www.musicstore.com/*",
+    "https://www.musicstore.de/*"
+  ]
+}

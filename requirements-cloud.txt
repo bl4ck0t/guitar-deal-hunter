@@ -1,0 +1,9 @@
+# Dependencias ligeras para despliegue nube (Render / Docker) — sin Playwright ni PyWebView
+fastapi>=0.111,<1
+uvicorn[standard]>=0.30,<1
+httpx>=0.27,<1
+pydantic>=2.7,<3
+beautifulsoup4>=4.12,<5
+pillow>=11,<13
+certifi>=2024.7
+psycopg[binary]>=3.2,<4

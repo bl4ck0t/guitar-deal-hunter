@@ -341,6 +341,31 @@ class MarketStudyTest(unittest.TestCase):
         self.assertLessEqual(res["fair_price_clp"], 2_050_000)
         self.assertLess(res["fair_price_clp"], 2_500_000)
 
+    def test_spaceless_boutique_key_classifies_and_avoids_mass_market_premium(self):
+        # Regresión del caso real Aristides 080S (`key="aristides080s"` sin espacio):
+        # 1) Nunca cae en Cort/Yamaha/Harley Benton (`mid_generic`)
+        # 2) En segmento boutique ilíquido en Chile no se infla con +15% sobre Reverb USA
+        ficha = {
+            "nombre": "Aristides 080S",
+            "precios_at": db.now(),
+            "usd": [2750, 4700],
+            "usd_mid": 3500,
+            "usd_n": 9,
+        }
+        rows = [
+            {"id": f"fb:b{i}", "source": "facebook", "title": f"Mayones Duvell 7 #{i}", "price": p, "ai": {"brand": "Mayones", "model": "Duvell 7", "verdict": "buena"}}
+            for i, p in enumerate([1_900_000, 2_100_000, 2_300_000, 2_500_000, 2_700_000, 2_900_000, 3_000_000])
+        ]
+        study = market_study.get_study(rows=rows)
+        val = fichas.value(ficha, [], 1013, 1.15, study=study, model_key="aristides080s")
+        self.assertIsNotNone(val)
+        self.assertIn("Boutique", val["segmento"])
+        self.assertEqual(val["liquidez_segmento"], "baja")
+        self.assertLessEqual(val["factor"], 1.0)
+        self.assertTrue(val.get("ajustado_segmento"))
+        # Antes se disparaba a $4.09M-$4.21M; ahora aterriza en ~$3.1M acorde al mercado boutique real en Chile
+        self.assertLess(val["valor"], 3_400_000)
+
 
 if __name__ == "__main__":
     unittest.main()

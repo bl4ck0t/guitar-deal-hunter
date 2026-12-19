@@ -293,9 +293,36 @@ def classify_segment(
 ) -> str:
     """Clasifica cualquier guitarra en su segmento de mercado (Marca × Gama) para cruzar con el Estudio Global."""
     f = ficha or {}
-    b = scoring.canonical_brand(brand, title) or str(brand or "").strip()
+    name_hint = f"{title or ''} {f.get('nombre') or ''}".strip()
+    b = scoring.canonical_brand(brand, name_hint) or str(brand or "").strip()
     b_low = b.lower()
     txt = f"{b} {model or ''} {f.get('nombre') or ''} {title or ''} {origin or ''} {f.get('origen') or ''}".lower()
+
+    # Si `model_key` vino sin espacio (ej. "aristides080s") o la marca venía vacía, detectamos marca desde `txt`.
+    if b_low not in (
+        "ibanez", "esp", "esp ltd", "jackson", "fender", "squier", "gibson", "epiphone", "prs",
+        "schecter", "charvel", "strandberg", "mayones", "aristides", "suhr", "caparison", "abasi",
+        "ormsby", "framus", "skervesen", "carvin / kiesel", "music man", "sterling by music man",
+        "solar", "fgn / fujigen", "tokai", "greco", "edwards", "burny", "orville",
+    ):
+        for pat, canon_b in (
+            (r"\b(?:aristides|mayones|suhr|caparison|skervesen|abasi|ormsby|framus|vigier|knaggs|tom\s+anderson|blackmachine|valravn|hapas|etherial|padalka|parker\s+fly)\b", "aristides"),
+            (r"\bstrandberg\b", "strandberg"),
+            (r"\b(?:kiesel|carvin)\b", "carvin / kiesel"),
+            (r"\bibanez\b", "ibanez"),
+            (r"\bjackson\b", "jackson"),
+            (r"\bfender\b", "fender"),
+            (r"\bgibson\b", "gibson"),
+            (r"\b(?:esp\s+ltd|ltd)\b", "esp ltd"),
+            (r"\besp\b", "esp"),
+            (r"\bprs\b", "prs"),
+            (r"\bschecter\b", "schecter"),
+            (r"\bcharvel\b", "charvel"),
+            (r"\bsolar\b", "solar"),
+        ):
+            if re.search(pat, txt):
+                b_low = canon_b
+                break
 
     if b_low == "ibanez":
         if re.search(r"\bj\.?\s*custom\b|\brg8[0-9]{3}|\brg8420|\brg8570|\brg8527", txt):
@@ -364,7 +391,7 @@ def classify_segment(
     if b_low == "strandberg":
         return "strandberg"
 
-    if b_low in ("mayones", "aristides", "suhr", "caparison", "abasi", "ormsby", "framus"):
+    if b_low in ("mayones", "aristides", "suhr", "caparison", "skervesen", "abasi", "ormsby", "framus"):
         return "mayones_boutique"
 
     if b_low == "carvin / kiesel":
@@ -381,6 +408,11 @@ def classify_segment(
 
     if b_low in ("fgn / fujigen", "tokai", "greco", "edwards", "burny", "orville"):
         return "fgn_jp"
+
+    # Respaldo inteligente por gama: una guitarra boutique/custom desconocida de US$2.000+ nunca es gama media Cort/Harley Benton.
+    usd_mid = f.get("usd_mid") or (sum(f.get("usd") or []) / len(f.get("usd") or [1]) if f.get("usd") else 0)
+    if (isinstance(usd_mid, (int, float)) and usd_mid >= 2000) or (isinstance(f.get("nuevo_clp"), (int, float)) and f["nuevo_clp"] >= 2_500_000):
+        return "mayones_boutique"
 
     return "mid_generic"
 
@@ -908,9 +940,13 @@ def buying_strategy(
     if abrir_en > tope_max:
         abrir_en = r10(tope_max * 0.94)
 
-    # Reventa rápida si mañana necesitas liquidarla en efectivo
-    fast_mult = 0.90 if liq == "alta" else 0.87 if liq == "media" else 0.84
+    # Reventa rápida si mañana necesitas liquidarla en efectivo (en segmentos ilíquidos en Chile se castiga más)
+    fast_mult = 0.89 if liq == "alta" else 0.85 if liq == "media" else 0.80
     reventa_rapida = r10(tope_ref * fast_mult)
+    peer_n = int(pb.get("muestras_segmento") or seg_ctx.get("peer_n") or 0)
+    peer_hi = (pb.get("banda_segmento") or [None, seg_ctx.get("peer_high")])[1]
+    if liq == "baja" and peer_n >= 6 and peer_hi and not vintage and not pb.get("avisos"):
+        reventa_rapida = min(reventa_rapida, r10(float(peer_hi) * 1.02))
 
     ratio = ask / tope_ref if tope_ref else 1.0
     if n_clp and not vintage and ask >= n_clp * 0.92:

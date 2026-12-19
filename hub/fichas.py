@@ -124,9 +124,28 @@ def value(
     # Los rangos antiguos se anotaron sin comprobar cada precio ni su fecha (los había de hace 10 años): ya no cuentan.
     usd = [x for x in ((ficha or {}).get("usd") or [] if (ficha or {}).get("precios_at") else []) if isinstance(x, (int, float)) and 50 < x < 20000][:2]
     mid = ficha.get("usd_mid") if usd else None  # centro de los precios hallados uno por uno
-    abroad = (mid or sum(usd) / len(usd)) * rate * factor if usd else None
     asks = sorted(p for p in asks if p >= 50_000)
     local = median(asks) * .95 if len(asks) >= 2 else None  # lo publicado suele cerrarse algo más abajo
+
+    nuevo_ref, nuevo_src, nuevo_url = _retail_reference(ficha, rate, factor)
+    vintage = market_study.is_vintage_model(ficha, f"{model_key} {title}")
+    seg_ctx = market_study.segment_context(ficha, model_key, study, title=title) if (study is not None or nuevo_ref is not None) else None
+    used_ratio = float(seg_ctx["used_ratio"]) if seg_ctx else 0.70
+    max_ratio = float(seg_ctx["max_ratio"]) if seg_ctx else 0.78
+
+    # En segmentos boutique / ilíquidos en Chile (liquidez baja), el recargo masivo (+15% sobre Reverb USA) NO aplica:
+    # hay pocos compradores en efectivo para tickets altos, así que el precio real en Chile tiende a <= 1.0× Reverb USA.
+    eff_factor = float(factor)
+    if usd and seg_ctx and seg_ctx.get("liquidity") == "baja" and not vintage:
+        raw_abroad = (mid or sum(usd) / len(usd)) * rate
+        peer_n0 = int(seg_ctx.get("peer_n") or 0)
+        peer_hi0 = seg_ctx.get("peer_high") or 0
+        if peer_n0 >= 6 and peer_hi0 and raw_abroad > peer_hi0:
+            eff_factor = min(eff_factor, 0.94)
+        else:
+            eff_factor = min(eff_factor, 1.0)
+
+    abroad = (mid or sum(usd) / len(usd)) * rate * eff_factor if usd else None
 
     used_val: float | None = None
     if local and abroad:
@@ -139,12 +158,6 @@ def value(
         used_val = local * w + abroad * (1 - w)
     elif local or abroad:
         used_val = local or abroad
-
-    nuevo_ref, nuevo_src, nuevo_url = _retail_reference(ficha, rate, factor)
-    vintage = market_study.is_vintage_model(ficha, f"{model_key} {title}")
-    seg_ctx = market_study.segment_context(ficha, model_key, study, title=title) if (study is not None or nuevo_ref is not None) else None
-    used_ratio = float(seg_ctx["used_ratio"]) if seg_ctx else 0.70
-    max_ratio = float(seg_ctx["max_ratio"]) if seg_ctx else 0.78
 
     retail_fair = round(nuevo_ref * used_ratio, -4) if nuevo_ref else None
     retail_cap = round(nuevo_ref * max_ratio, -4) if nuevo_ref else None
@@ -172,17 +185,21 @@ def value(
         certeza = "media"
 
     ajustado_segmento = False
-    if seg_ctx and not vintage and not nuevo_ref and certeza == "baja":
+    if seg_ctx and not vintage and not nuevo_ref:
         peer_n = int(seg_ctx.get("peer_n") or 0)
         p_low = seg_ctx.get("peer_low")
         p_high = seg_ctx.get("peer_high")
-        if peer_n >= 4 and p_low and p_high:
+        if certeza == "baja" and peer_n >= 4 and p_low and p_high:
             if total > p_high * 1.45:
                 total = total * 0.60 + (p_high * 1.25) * 0.40
                 ajustado_segmento = True
             elif total < p_low * 0.60:
                 total = total * 0.60 + (p_low * 0.80) * 0.40
                 ajustado_segmento = True
+        elif local is None and seg_ctx.get("liquidity") == "baja" and peer_n >= 6 and p_high and total > p_high * 1.15:
+            # Sin comparables locales del modelo exacto en un segmento ilíquido, anclamos parcialmente al P75 real de Chile.
+            total = total * 0.55 + (p_high * 1.05) * 0.45
+            ajustado_segmento = True
 
     out = {
         "certeza": certeza,
@@ -192,7 +209,7 @@ def value(
         "mediana": int(median(asks)) if local else None,
         "usd": usd,
         "dolar": round(rate) if usd else None,
-        "factor": round(factor, 2) if usd else None,
+        "factor": round(eff_factor, 2) if usd else None,
     }
     if nuevo_ref is not None:
         out["nueva_clp"] = nuevo_ref

@@ -534,12 +534,16 @@ def recompute() -> int:
                 own = old["parts"]["base"]
                 # El valor respaldado manda; solo una versión verificada como distinta conserva el suyo.
                 wide = fichas.mixed(basis.get("usd"))  # la ficha mezcla versiones: manda la que se ve en la foto
-                other = old.get("verified") and own and abs(own / basis["valor"] - 1) > (.1 if wide else .25)
+                market_calibrated = bool(basis.get("tope_nueva") or basis.get("ajustado_segmento"))
+                newer_price = bool(basis.get("at") and (old.get("at") or "") < basis["at"])
+                other = (
+                    not market_calibrated
+                    and not newer_price
+                    and bool(old.get("verified"))
+                    and bool(own)
+                    and abs(own / basis["valor"] - 1) > (.1 if wide else .25)
+                )
                 level = {**level, "base": own if other else basis["valor"]}
-                # Si el precio se comprobó después de evaluar, la estimación anterior quedó obsoleta: manda lo comprobado.
-                if basis.get("at") and basis["certeza"] != "baja" and (old.get("at") or "") < basis["at"]:
-                    other = False
-                    level["base"] = basis["valor"]
                 basis = {**basis, "otra_version": True, "certeza": "baja"} if other else basis
             candidate = {**old, "level": level, "price_basis": basis}
             if is_local:

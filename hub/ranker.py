@@ -1569,33 +1569,48 @@ def pick_covers(batch: list[dict], settings: dict, model: str = "", side: int = 
     return out
 
 
-SETUP_PHOTO_SYSTEM = """Buscas la foto para la ficha de una guitarra que el comprador YA TIENE (marca y modelo en "guitarra").
-Recibes avisos candidatos con su título, precio y fotos numeradas. Elige UNA foto que muestre ESE modelo: la guitarra completa, de frente, nítida.
-- Primero confirma el modelo: el título y lo que se ve (forma, pala, puente, número de cuerdas, acabado) tienen que calzar. Otro modelo de la misma
-  marca NO sirve (una Ibanez GRX no es una GRG220; una Les Paul Custom no es una Studio). Si ninguno es ese modelo, responde aviso null.
-- Si un aviso viene marcado "es_suyo", es la guitarra del propio comprador: prefiérelo si alguna foto la muestra entera.
-- Nunca: funda o estuche cerrado, solo la pala o un detalle, papeles, capturas.
-Responde SOLO JSON: {"aviso":0,"foto":2,"por_que":"frase corta"}  o  {"aviso":null,"foto":null,"por_que":"ninguno es ese modelo"}"""
+SETUP_PHOTO_SYSTEM = """Eres el agente de fotos de Guitar Hub. Buscas LA MEJOR foto para la ficha de una guitarra que el comprador YA TIENE.
+Recibes los datos de la guitarra y candidatos numerados con su título y fotos reales. Elige UNA foto que muestre ESE modelo exacto: la guitarra COMPLETA (de pala a cuerpo), nítida y de frente.
+- Primero confirma el modelo: el título y lo que se ve en la foto (forma del cuerpo, pala, puente, número de cuerdas, acabado, cápsulas) tienen que calzar con el modelo exacto. Otro modelo de la misma marca NO sirve (una Ibanez GRX no es una GRG220DEX; una Les Paul Custom no es una Studio; una guitarra de caja hueca no es una RG). Si ninguno calza de verdad, responde aviso null.
+- Si un candidato viene marcado "es_suyo", es el aviso del propio comprador: prefiérelo si la foto muestra la guitarra completa y nítida.
+- RECHAZA SIEMPRE: fotos grupales con varias guitarras juntas, recortes donde solo se ve el mástil o las pastillas sin cuerpo completo, fundas o estuches cerrados, fotos borrosas, papeles o capturas.
+Responde SOLO JSON: {"aviso":0,"foto":1,"por_que":"frase corta"}  o  {"aviso":null,"foto":null,"por_que":"ninguno es ese modelo"}"""
 
 
 def pick_setup_photo(guitar: dict, cands: list[dict], settings: dict) -> dict | None:
-    """Elige entre las fotos de avisos candidatos la que muestra el modelo de tu guitarra. None si ninguno calza."""
-    from .photos import thumb
-    content = [{"type": "text", "text": json.dumps({"guitarra": f"{guitar['marca']} {guitar['modelo']}"}, ensure_ascii=False)}]
+    """Agente con visión: inspecciona las fotos candidatas y elige la foto completa que calza con el modelo exacto."""
+    from .photos import web_thumb
+    meta = {
+        "guitarra": f"{guitar['marca']} {guitar['modelo']}",
+        **({k: guitar[k] for k in ("anio", "acabado", "origen", "cuerdas", "puente", "pastillas") if guitar.get(k)}),
+    }
+    content = [{"type": "text", "text": json.dumps(meta, ensure_ascii=False)}]
     shown: dict[tuple[int, int], str] = {}
     for k, c in enumerate(cands):
-        content.append({"type": "text", "text": json.dumps({"aviso": k, "titulo": c["title"], "precio": c.get("price"), **({"es_suyo": True} if c.get("mine") else {})}, ensure_ascii=False)})
-        for n, url in enumerate((c.get("photos") or [])[:5], 1):
-            data = thumb(url, 512)
+        added = 0
+        for n, url in enumerate((c.get("photos") or [])[:3], 1):
+            data = web_thumb(url, 512)
             if data:
+                if added == 0:
+                    content.append({"type": "text", "text": json.dumps({
+                        "aviso": k,
+                        "fuente": c.get("source") or "",
+                        "titulo": c["title"],
+                        **({"es_suyo": True} if c.get("mine") else {}),
+                    }, ensure_ascii=False)})
                 shown[(k, n)] = url
+                added += 1
                 content += [{"type": "text", "text": f"Aviso {k}, foto {n}:"},
                             {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(data).decode()}}]
+                if len(shown) >= 14:
+                    break
+        if len(shown) >= 14:
+            break
     if not shown:
         return None
     res = _call(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n",
-                model=settings.get("claude_model") or "gemini-helium-medium",
-                system=SETUP_PHOTO_SYSTEM, images=True, timeout=300, task="verify")
+                model=settings.get("observer_model") or settings.get("claude_model") or "gemini-4-hydrogen-medium",
+                system=SETUP_PHOTO_SYSTEM, images=True, timeout=240, task="observer")
     text = str(res.get("result") or "")
     try:
         got = json.loads(text[text.index("{"):text.rindex("}") + 1])
@@ -1605,7 +1620,7 @@ def pick_setup_photo(guitar: dict, cands: list[dict], settings: dict) -> dict | 
     if not url:
         return None
     c = cands[got["aviso"]]
-    return {"url": url, "de": c["title"], "tuya": bool(c.get("mine")), "por_que": str(got.get("por_que") or "")[:140]}
+    return {"url": url, "de": c["title"], "fuente": c.get("source") or "", "tuya": bool(c.get("mine")), "por_que": str(got.get("por_que") or "")[:160]}
 
 
 OBSERVE_SYSTEM = """Eres el observador: miras fotos de guitarras usadas y anotas solo lo que se ve. No sabes el modelo ni el precio, y no debes adivinarlos.

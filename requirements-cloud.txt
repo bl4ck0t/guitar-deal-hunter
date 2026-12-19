@@ -6,4 +6,5 @@ pydantic>=2.7,<3
 beautifulsoup4>=4.12,<5
 pillow>=11,<13
 certifi>=2024.7
+duckduckgo-search>=7,<9
 psycopg[binary]>=3.2,<4

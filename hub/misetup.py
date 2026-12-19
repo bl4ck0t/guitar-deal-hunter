@@ -52,13 +52,75 @@ VALUED = (
 )
 _OWN_PHOTO_RE = re.compile(r"^[0-9a-f]{8}(?:_[0-9a-f]{6})?\.(?:jpg|png|webp)$")
 _PARTS_EXCLUDE = re.compile(
-    r"\b(?:neck only|body only|pickups? only|humbucker|case only|gig ?bag|bridge only|tremolo arm|pickguard|knob|strap|bass guitar|acoustic|manual|catalog|brochure|poster|t-shirt|shirt)\b",
+    r"\b(?:neck only|body only|pickups? only|humbucker|case only|gig ?bag|bridge only|tremolo arm|pickguard|knob|strap|"
+    r"bass guitar|acoustic|manual|catalog|brochure|poster|t-shirt|shirt|collection|wall of|lot of|bundle|headstock only|"
+    r"fretboard only|truss rod|tuner|tuning keys|wiring|potentiometer)\b",
     re.I,
 )
 _QUERY_FILLER = re.compile(
     r"\b(?:bar[ií]tona?s?|el[eé]ctricas?|guitarras?|negras?|blancas?|rojas?|azules?|usadas?|nuevas?)\b",
     re.I,
 )
+_PREFERRED_DOMAINS = (
+    "wikia.nocookie.net", "fandom.com", "ibanez.com", "gibson.com", "fender.com",
+    "images.reverb.com", "rvb-img.reverb.com", "sweetwater.com", "thomann.de",
+    "guitarcenter.com", "andertons.co.uk", "musicstore.de", "wikimedia.org",
+)
+_PREVIEW_LOCK = __import__("threading").Lock()
+_PREVIEW_URLS: dict[str, str] = {}
+
+
+def _register_preview(url: str) -> str:
+    tok = __import__("hashlib").sha1(url.encode("utf-8")).hexdigest()[:16]
+    with _PREVIEW_LOCK:
+        if len(_PREVIEW_URLS) > 300:
+            for k in list(_PREVIEW_URLS)[:100]:
+                _PREVIEW_URLS.pop(k, None)
+        _PREVIEW_URLS[tok] = url
+    return tok
+
+
+def preview_bytes(token: str) -> bytes | None:
+    if not re.fullmatch(r"[0-9a-f]{16}", token or ""):
+        return None
+    with _PREVIEW_LOCK:
+        url = _PREVIEW_URLS.get(token)
+    if not url:
+        return None
+    return photos.web_thumb(url, 480)
+
+
+def _title_matches_guitar(title: str, marca: str, modelo: str, query: str = "") -> bool:
+    """Filtro estricto de relevancia: descarta modelos ajenos, cajas huecas al azar o partes sueltas."""
+    from .relevance import normalize
+
+    t = normalize(title or "")
+    if not t or _PARTS_EXCLUDE.search(title or ""):
+        return False
+    flat = t.replace(" ", "").replace("-", "")
+
+    target = normalize(query or f"{marca} {modelo}")
+    target = re.sub(r"\s+", " ", _QUERY_FILLER.sub("", target)).strip()
+    brand = normalize(marca or "").split(" ")[0] if marca else ""
+
+    raw_tokens = [w for w in re.findall(r"[a-z0-9]+", target) if len(w) >= 2]
+    model_tokens = [w for w in raw_tokens if w != brand and w not in ("electric", "guitar", "series", "std")]
+    codes = [w for w in model_tokens if re.search(r"\d", w) and len(w) >= 3]
+
+    if brand and len(brand) >= 3 and brand not in t:
+        return False
+
+    if codes:
+        for code in codes:
+            stem = re.sub(r"^([a-z]{1,5}\d{2,4})[a-z0-9]*$", r"\1", code)
+            if code in flat or (len(stem) >= 4 and stem in flat):
+                return True
+        return False
+
+    sig = [w for w in model_tokens if len(w) >= 3]
+    if not sig:
+        return True
+    return all(w in t for w in sig[:3])
 
 
 def _seed(settings: dict) -> list[dict]:
@@ -223,15 +285,19 @@ def set_cover_photo(
     *,
     own_name: str | None = None,
     url: str | None = None,
+    preview_token: str | None = None,
     source: str = "",
     title: str = "",
     mine: bool = False,
 ) -> dict:
-    """Fija como portada una de tus fotos subidas o una foto elegida de Reverb / del Hub."""
+    """Fija como portada una de tus fotos subidas o una foto elegida de Reverb / Web / Hub."""
     gs = guitars()
     g = next((x for x in gs if x["id"] == gid), None)
     if not g:
         raise LookupError("Guitarra no encontrada.")
+    if preview_token and not url:
+        with _PREVIEW_LOCK:
+            url = _PREVIEW_URLS.get(preview_token)
     if own_name:
         clean = str(own_name).split("?", 1)[0]
         names = _own_photo_names(g)
@@ -242,16 +308,30 @@ def set_cover_photo(
         g["cover_mode"] = "own"
     elif url:
         clean_url = str(url).strip()
-        if not photos.allowed(clean_url):
-            raise ValueError("Esa URL de imagen no pertenece a una tienda o fuente permitida.")
-        g["foto_auto"] = {
-            "url": clean_url,
-            "de": (title or source or "Referencia web")[:120],
-            "tuya": bool(mine),
-            "por_que": f"Elegida por ti ({source or 'referencia'})",
-            "at": db.now(),
-        }
-        g["cover_mode"] = "auto"
+        if photos.allowed(clean_url):
+            g["foto_auto"] = {
+                "url": clean_url,
+                "de": (title or source or "Referencia web")[:120],
+                "tuya": bool(mine),
+                "por_que": f"Elegida por ti ({source or 'referencia'})",
+                "at": db.now(),
+            }
+            g["cover_mode"] = "auto"
+        else:
+            fetched = photos.fetch_web_image(clean_url)
+            if not fetched:
+                raise ValueError("No se pudo descargar esa foto web. Prueba con otra o súbela desde tu equipo.")
+            raw, ctype = fetched
+            ext = photos.EXT.get(ctype, ".jpg")
+            folder = _photo_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            fname = f"{gid}_{secrets.token_hex(3)}{ext}"
+            (folder / fname).write_bytes(raw)
+            names = [fname] + _own_photo_names(g)
+            for extra in names[10:]:
+                (folder / extra).unlink(missing_ok=True)
+            _sync_own_fields(g, names[:10])
+            g["cover_mode"] = "own"
     else:
         raise ValueError("Debes indicar una foto propia o una URL de referencia.")
     db.update_settings({"my_guitars": gs})
@@ -281,8 +361,8 @@ def _is_tiny_fb_thumb(url: str) -> bool:
     return "fbcdn.net" in url and bool(re.search(r"p(?:200|240|261|320)x", url))
 
 
-def _reverb_photo_candidates(query: str, *, limit: int = 12) -> list[dict]:
-    """Busca fotos limpias de alta resolución en la API pública de Reverb (activas + vendidas, 0 cuota IA)."""
+def _reverb_photo_candidates(query: str, *, marca: str = "", modelo: str = "", limit: int = 10) -> list[dict]:
+    """Busca fotos limpias en Reverb filtradas ESTRICTAMENTE por marca y modelo (sin resultados basura)."""
     q = re.sub(r"\s+", " ", query or "").strip()
     if len(q) < 2:
         return []
@@ -293,7 +373,7 @@ def _reverb_photo_candidates(query: str, *, limit: int = 12) -> list[dict]:
     def fetch(term: str, state: str | None = None) -> None:
         if len(out) >= limit:
             return
-        params: dict[str, Any] = {"query": term, "per_page": 16}
+        params: dict[str, Any] = {"query": term, "per_page": 24}
         if state:
             params["state"] = state
         try:
@@ -313,37 +393,86 @@ def _reverb_photo_candidates(query: str, *, limit: int = 12) -> list[dict]:
             if not isinstance(it, dict):
                 continue
             title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()[:140]
-            if not title or _PARTS_EXCLUDE.search(title):
+            if not title or not _title_matches_guitar(title, marca, modelo, query):
                 continue
             cats = " ".join(
                 str(c.get("full_name") or c.get("name") or "") for c in (it.get("categories") or []) if isinstance(c, dict)
             ).lower()
             if cats and not any(k in cats for k in ("electric guitar", "solid body", "semi-hollow", "hollow body")):
                 continue
-            for ph in (it.get("photos") or [])[:2]:
+            for ph in (it.get("photos") or [])[:1]:
                 links = (ph.get("_links") or {}) if isinstance(ph, dict) else {}
                 u = (links.get("large_crop") or links.get("full") or {}).get("href")
                 if not u or not photos.allowed(u) or u in seen:
                     continue
                 seen.add(u)
                 out.append({"url": u, "source": "Reverb", "title": title, "mine": False})
-                break
             if len(out) >= limit:
                 return
 
     fetch(q)
     if len(out) < 5:
         fetch(q, state="sold")
-    # Si el nombre tenía palabras descriptivas en español (ej. «RGIB6 barítona») o variante rara, prueba término limpio.
     relaxed = re.sub(r"\s+", " ", _QUERY_FILLER.sub("", q)).strip()
     if len(out) < 5 and relaxed and relaxed.lower() != q.lower():
         fetch(relaxed)
         if len(out) < 5:
             fetch(relaxed, state="sold")
-    # Si el código termina en letras extras (ej. GRG220DX / RG8420ZD-BX), prueba el código base (GRG220 / RG8420).
     base_code = re.sub(r"\b([a-z]{2,5}\d{3,4})[a-z0-9-]{1,4}\b", r"\1", relaxed or q, flags=re.I)
     if len(out) < 4 and base_code and base_code.lower() not in (q.lower(), relaxed.lower()):
         fetch(base_code, state="sold")
+    return out[:limit]
+
+
+def _ddg_photo_candidates(query: str, *, marca: str = "", modelo: str = "", limit: int = 10) -> list[dict]:
+    """Busca fotos web reales (Ibanez Wiki, tiendas, fabricantes) vía DuckDuckGo Images filtradas estrictamente."""
+    q = re.sub(r"\s+", " ", query or "").strip()
+    if len(q) < 2:
+        return []
+    try:
+        from duckduckgo_search import DDGS
+    except ImportError:
+        return []
+
+    raw_rows: list[dict] = []
+    try:
+        with DDGS(timeout=10) as ddgs:
+            raw_rows = list(ddgs.images(f"{q} electric guitar", max_results=24) or [])
+    except Exception:
+        return []
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in raw_rows:
+        if not isinstance(it, dict):
+            continue
+        u = str(it.get("image") or "").strip()
+        title = re.sub(r"\s+", " ", str(it.get("title") or "")).strip()[:140]
+        w = int(it.get("width") or 0)
+        h = int(it.get("height") or 0)
+        if not u.startswith("https://") or u in seen:
+            continue
+        if (w and w < 300) or (h and h < 300):
+            continue
+        if not _title_matches_guitar(title or u, marca, modelo, query):
+            continue
+        seen.add(u)
+        host = (__import__("urllib.parse").urlparse(u).hostname or "").lower()
+        pref = 0 if any(d in host for d in _PREFERRED_DOMAINS) else 1
+        src_name = "Ibanez Wiki" if "wikia.nocookie.net" in host or "fandom.com" in host else ("Reverb" if "reverb.com" in host else "Web")
+        item: dict[str, Any] = {
+            "url": u,
+            "source": src_name,
+            "title": title or q,
+            "mine": False,
+            "_pref": pref,
+        }
+        if not photos.allowed(u):
+            item["preview_token"] = _register_preview(u)
+        out.append(item)
+    out.sort(key=lambda x: x["_pref"])
+    for x in out:
+        x.pop("_pref", None)
     return out[:limit]
 
 
@@ -393,7 +522,7 @@ def _hub_photo_candidates(g: dict, query: str = "", *, limit: int = 8) -> list[d
 
 
 def photo_candidates(gid: str, query: str = "") -> dict:
-    """Devuelve galería instantánea de fotos candidatas (tus avisos + Reverb global) con 0 cuota IA."""
+    """Devuelve galería filtrada estrictamente por modelo (tus avisos + Reverb + Web/Wiki) con 0 cuota IA."""
     g = next((x for x in guitars() if x["id"] == gid), None)
     if not g:
         raise LookupError("Guitarra no encontrada.")
@@ -402,46 +531,56 @@ def photo_candidates(gid: str, query: str = "") -> dict:
         default_q = f"{default_q} {g['acabado']}"
     search_q = (query or "").strip() or default_q
     hub_cands = _hub_photo_candidates(g, query=query.strip(), limit=6)
-    reverb_cands = _reverb_photo_candidates(search_q, limit=12)
+    reverb_cands = _reverb_photo_candidates(search_q, marca=g["marca"], modelo=g["modelo"], limit=8)
+    ddg_cands = _ddg_photo_candidates(search_q, marca=g["marca"], modelo=g["modelo"], limit=10)
 
     merged: list[dict] = []
     seen: set[str] = set()
-    # Primero tu propio aviso (si existe), luego Reverb (alta resolución), luego otros avisos locales.
-    for item in [*(x for x in hub_cands if x["mine"]), *reverb_cands, *(x for x in hub_cands if not x["mine"])]:
+    # Prioridad: tu propio aviso → Web/Wiki oficial & Reverb estricto → otros avisos locales.
+    for item in [*(x for x in hub_cands if x["mine"]), *ddg_cands[:6], *reverb_cands, *ddg_cands[6:], *(x for x in hub_cands if not x["mine"])]:
         if item["url"] not in seen:
             seen.add(item["url"])
             merged.append(item)
     if g.get("foto") and g["foto"] not in seen and photos.allowed(g["foto"]):
         merged.append({"url": g["foto"], "source": "Tasación", "title": g.get("nombre") or default_q, "mine": False})
-    return {"query": search_q, "candidates": merged[:16]}
+    return {"query": search_q, "candidates": merged[:15]}
 
 
 def _candidates(g: dict, log) -> list[dict]:
-    """Avisos/candidatos para el agente de fotos: combina Hub local + Reverb mundial (+ Facebook como último recurso)."""
+    """Candidatos estrictos para el agente de fotos con visión (Hub + Reverb + DuckDuckGo/Wiki)."""
     hub_list = _hub_photo_candidates(g, limit=6)
     out: list[dict] = []
     by_title: dict[str, dict] = {}
     for c in hub_list:
-        row = by_title.setdefault(c["title"], {"title": c["title"], "photos": [], "mine": c["mine"]})
+        row = by_title.setdefault(c["title"], {"title": c["title"], "source": c["source"], "photos": [], "mine": c["mine"]})
         row["photos"].append(c["url"])
     out.extend(by_title.values())
 
     q = f"{g['marca']} {g['modelo']}"
-    log(f"Fotos: buscando «{q}» en Reverb…")
-    rv = _reverb_photo_candidates(q, limit=8)
-    for c in rv[:4]:
-        out.append({"title": c["title"], "photos": [c["url"]], "mine": False})
+    if g.get("acabado"):
+        q = f"{q} {g['acabado']}"
+    log(f"Agente de fotos: buscando «{q}» en la web y Reverb…")
+    ddg = _ddg_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=6)
+    for c in ddg:
+        out.append({"title": c["title"], "source": c["source"], "photos": [c["url"]], "mine": False})
+    rv = _reverb_photo_candidates(q, marca=g["marca"], modelo=g["modelo"], limit=6)
+    for c in rv:
+        out.append({"title": c["title"], "source": c["source"], "photos": [c["url"]], "mine": False})
 
     if len(out) < 2:
-        log(f"Fotos: buscando «{q}» en Facebook…")
+        log(f"Agente de fotos: buscando «{g['marca']} {g['modelo']}» en Facebook…")
         try:
             from .scrapers import SCRAPERS
 
-            found = SCRAPERS["facebook"].search(q, settings=db.get_settings())
-            out += [{"title": x.get("title") or q, "photos": x.get("photos") or [], "mine": False} for x in found if x.get("photos")][:2]
+            found = SCRAPERS["facebook"].search(f"{g['marca']} {g['modelo']}", settings=db.get_settings())
+            out += [
+                {"title": x.get("title") or q, "source": "Facebook", "photos": x.get("photos") or [], "mine": False}
+                for x in found
+                if x.get("photos") and _title_matches_guitar(x.get("title") or "", g["marca"], g["modelo"])
+            ][:2]
         except Exception as exc:
-            log(f"Fotos: Facebook no respondió ({str(exc)[:80]}).")
-    return out[:6]
+            log(f"Agente de fotos: Facebook no respondió ({str(exc)[:80]}).")
+    return out[:10]
 
 
 def has_auto_photo(guitar: dict) -> bool:
@@ -451,7 +590,7 @@ def has_auto_photo(guitar: dict) -> bool:
 
 
 def find_photos(ids: list[str] | None, log) -> dict:
-    """Busca fotos para tus guitarras: usa Reverb + tus avisos y rota a una foto distinta si pides «Otra foto»."""
+    """Agente de fotos con visión: busca candidatos estrictos (Web/Wiki + Reverb + Hub), los mira y guarda la mejor foto completa."""
     from . import ranker
 
     if ids:
@@ -464,7 +603,6 @@ def find_photos(ids: list[str] | None, log) -> dict:
         jobs.progress(n - 1, len(todo))
         current_url = (g.get("foto_auto") or {}).get("url")
         cands = _candidates(g, log)
-        # Si el usuario pidió «Otra foto» para una guitarra que ya tiene una, excluye la actual para rotar de verdad.
         if ids and current_url:
             filtered = []
             for c in cands:
@@ -475,30 +613,44 @@ def find_photos(ids: list[str] | None, log) -> dict:
                 cands = filtered
         got = None
         if cands:
+            log(f"Agente de fotos: revisando {len(cands)} candidatas de «{g['marca']} {g['modelo']}» con visión…")
             try:
                 got = ranker.pick_setup_photo(g, cands, db.get_settings())
             except Exception as exc:
-                log(f"Fotos: selector IA no disponible ({str(exc)[:70]}), usando la mejor coincidencia directa.")
-            if not got:
-                first = cands[0]
-                if first.get("photos"):
-                    got = {
-                        "url": first["photos"][0],
-                        "de": first.get("title") or f"{g['marca']} {g['modelo']}",
-                        "tuya": bool(first.get("mine")),
-                        "por_que": "Coincidencia directa de Reverb / Hub",
-                    }
+                log(f"Agente de fotos: error de visión ({str(exc)[:80]}).")
+        saved_local_name = None
+        if got and got.get("url") and not photos.allowed(got["url"]):
+            fetched = photos.fetch_web_image(got["url"])
+            if fetched:
+                raw, ctype = fetched
+                ext = photos.EXT.get(ctype, ".jpg")
+                folder = _photo_dir()
+                folder.mkdir(parents=True, exist_ok=True)
+                saved_local_name = f"{g['id']}_{secrets.token_hex(3)}{ext}"
+                (folder / saved_local_name).write_bytes(raw)
         cur = guitars()
         for x in cur:
             if x["id"] == g["id"]:
-                x["foto_auto"] = {**got, "at": db.now()} if got else {"url": None, "at": db.now()}
-                if got and ids:
-                    x["cover_mode"] = "auto"
+                if saved_local_name:
+                    names = [saved_local_name] + _own_photo_names(x)
+                    for extra in names[10:]:
+                        (_photo_dir() / extra).unlink(missing_ok=True)
+                    _sync_own_fields(x, names[:10])
+                    x["cover_mode"] = "own"
+                    x["foto_auto"] = {**got, "local": saved_local_name, "at": db.now()}
+                else:
+                    x["foto_auto"] = {**got, "at": db.now()} if got else {"url": None, "at": db.now()}
+                    if got and ids:
+                        x["cover_mode"] = "auto"
         db.update_settings({"my_guitars": cur})
         done += bool(got)
         log(
             f"{g['marca']} {g['modelo']}: "
-            + (("foto de tu aviso" if got["tuya"] else f"foto de «{got['de'][:45]}»") if got else "no encontré una foto de ese modelo")
+            + (
+                f"elegida por IA ({got.get('fuente') or 'web'}): {got.get('por_que') or got.get('de', '')[:60]}"
+                if got
+                else "ninguna foto candidata calzó con el modelo exacto"
+            )
         )
     return {"fotos": done, "de": len(todo)}
 
@@ -655,7 +807,7 @@ def value(ids: list[str] | None, log) -> dict:
                 x.update(got)
                 # Si aún no tenía foto propia ni auto, aprovecha una foto limpia de Reverb con 0 cuota extra.
                 if not _own_photo_names(x) and not has_auto_photo(x) and not got.get("foto"):
-                    rv = _reverb_photo_candidates(f"{x['marca']} {x['modelo']}", limit=3)
+                    rv = _reverb_photo_candidates(f"{x['marca']} {x['modelo']}", marca=x["marca"], modelo=x["modelo"], limit=3)
                     if rv:
                         x["foto_auto"] = {
                             "url": rv[0]["url"],

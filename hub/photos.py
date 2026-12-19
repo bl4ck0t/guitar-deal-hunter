@@ -7,9 +7,11 @@ imágenes de los CDN permitidos en IMAGE_HOSTS.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import mimetypes
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -273,6 +275,113 @@ def thumb(url: str, side: int = 384) -> bytes | None:
     mini.parent.mkdir(parents=True, exist_ok=True)
     mini.write_bytes(buf.getvalue())
     return buf.getvalue()
+
+
+def _is_public_https_url(url: str) -> bool:
+    """Valida que una URL externa sea HTTPS y apunte solo a IPs públicas (protección SSRF)."""
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    if p.scheme != "https" or not p.hostname:
+        return False
+    host = p.hostname.lower().strip(".")
+    if host in ("localhost", "ip6-localhost") or host.endswith((".local", ".internal")):
+        return False
+    try:
+        infos = socket.getaddrinfo(host, p.port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if not ip.is_global:
+            return False
+    return True
+
+
+def fetch_web_image(url: str, *, max_bytes: int = 6 * 1024 * 1024, min_side: int = 220, timeout: float = 7.0) -> tuple[bytes, str] | None:
+    """Descarga una imagen pública externa (HTTPS + IP pública) para el buscador de fotos de Mi setup."""
+    if not isinstance(url, str) or not url.startswith("https://"):
+        return None
+    current = url
+    try:
+        with httpx.Client(headers=HEADERS, timeout=httpx.Timeout(timeout, connect=3.5), follow_redirects=False, verify=_ssl_context()) as client:
+            for _ in range(4):
+                if not _is_public_https_url(current):
+                    return None
+                with client.stream("GET", current) as r:
+                    if r.status_code in (301, 302, 303, 307, 308):
+                        loc = r.headers.get("location")
+                        if not loc:
+                            return None
+                        current = urljoin(current, loc)
+                        continue
+                    ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                    if r.status_code != 200 or ctype not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
+                        return None
+                    length = r.headers.get("content-length")
+                    if length and int(length) > max_bytes:
+                        return None
+                    chunks = bytearray()
+                    for chunk in r.iter_bytes(64 * 1024):
+                        chunks.extend(chunk)
+                        if len(chunks) > max_bytes:
+                            return None
+                    data = bytes(chunks)
+                    w, h = size(data)
+                    if min(w, h) < min_side:
+                        return None
+                    norm_ctype = "image/jpeg" if ctype == "image/jpg" else ctype
+                    return data, norm_ctype
+    except (httpx.HTTPError, ValueError, OSError):
+        return None
+    return None
+
+
+def web_thumb(url: str, side: int = 512) -> bytes | None:
+    """Miniatura JPEG para el agente de fotos: funciona tanto con CDNs del Hub como con sitios web públicos."""
+    if allowed(url):
+        got = thumb(url, side)
+        if got:
+            return got
+    key = _key(url)
+    mini = PHOTO_CACHE / "web" / f"{key}-{side}.jpg"
+    if mini.exists() and mini.stat().st_size:
+        return mini.read_bytes()
+    if _is_recently_failed("web:" + key):
+        return None
+    fetched = fetch_web_image(url)
+    if not fetched:
+        _mark_failed("web:" + key)
+        return None
+    raw, _ = fetched
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(raw)) as im:
+            if im.mode in ("RGBA", "LA", "P"):
+                bg = Image.new("RGB", im.size, (18, 22, 34))
+                rgba = im.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            else:
+                im = im.convert("RGB")
+            im.thumbnail((side, side))
+            buf = BytesIO()
+            im.save(buf, "JPEG", quality=84)
+            data = buf.getvalue()
+        mini.parent.mkdir(parents=True, exist_ok=True)
+        mini.write_bytes(data)
+        return data
+    except Exception:
+        return None
 
 
 def export_webp_thumb(url: str, side: int = 480) -> tuple[str, str, bytes] | None:

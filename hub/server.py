@@ -750,6 +750,7 @@ class PhotoBody(BaseModel):
 class SetupCoverBody(BaseModel):
     own_name: str | None = Field(None, max_length=60)
     url: str | None = Field(None, max_length=2000)
+    preview_token: str | None = Field(None, max_length=40)
     source: str = Field("", max_length=80)
     title: str = Field("", max_length=160)
     mine: bool = False
@@ -816,6 +817,7 @@ def setup_photo_cover(gid: str, body: SetupCoverBody) -> dict:
             gid,
             own_name=body.own_name,
             url=body.url,
+            preview_token=body.preview_token,
             source=body.source,
             title=body.title,
             mine=body.mine,
@@ -824,6 +826,14 @@ def setup_photo_cover(gid: str, body: SetupCoverBody) -> dict:
         raise HTTPException(404, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@app.get("/api/setup/photo-preview/{token}")
+def setup_photo_preview(token: str):
+    data = misetup.preview_bytes(token)
+    if not data:
+        raise HTTPException(404, "Vista previa no disponible")
+    return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
 @app.get("/api/setup/{gid}/photo-candidates")

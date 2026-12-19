@@ -143,6 +143,16 @@ class MiSetupTests(unittest.TestCase):
         self.assertEqual(rm.status_code, 200)
         self.assertEqual(len(rm.json()["guitars"][0]["fotos_propias"]), 1)
 
+    def test_strict_title_matching_rejects_unrelated_models_and_parts(self) -> None:
+        self.assertTrue(misetup._title_matches_guitar("Ibanez GRG220DEX Black Night", "Ibanez", "grg220dex"))
+        self.assertTrue(misetup._title_matches_guitar("Ibanez GIO GRG220DX Electric Guitar", "Ibanez", "grg220dex"))
+        self.assertFalse(misetup._title_matches_guitar("Ibanez Artcore Hollowbody Jazz Collection", "Ibanez", "grg220dex"))
+        self.assertFalse(misetup._title_matches_guitar("Ibanez GRX70QA Transparent Black", "Ibanez", "grg220dex"))
+        self.assertFalse(misetup._title_matches_guitar("Ibanez GRG220 neck only maple", "Ibanez", "grg220dex"))
+        self.assertTrue(misetup._title_matches_guitar("Gibson Les Paul Studio 1994 Ebony", "Gibson", "Les Paul Studio"))
+        self.assertFalse(misetup._title_matches_guitar("Gibson Les Paul Custom Black Beauty", "Gibson", "Les Paul Studio"))
+        self.assertFalse(misetup._title_matches_guitar("Epiphone Les Paul Studio Ebony", "Gibson", "Les Paul Studio"))
+
 
 if __name__ == "__main__":
     unittest.main()

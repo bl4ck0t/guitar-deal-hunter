@@ -15,6 +15,7 @@ if (Test-Path -LiteralPath $pem) { $extra = @('--add-data', "$pem;.") }
     --paths $root `
     --add-data "$(Join-Path $root 'hub\static');hub\static" `
     --collect-submodules uvicorn `
+    --hidden-import duckduckgo_search `
     --exclude-module tkinter `
     --distpath $Dist `
     --workpath (Join-Path $env:TEMP 'guitar-hub-build') `

@@ -2563,14 +2563,16 @@ function renderSetupModal() {
         <button class="btn sm ghost" type="button" data-smact="picker-close">Cerrar</button>
       </form>
       ${state.setupPickerLoading
-        ? `<p class="muted" style="margin:10px 0;font-size:12.5px"><span class="spinner"></span> Buscando fotos limpias en Reverb y tus avisos…</p>`
+        ? `<p class="muted" style="margin:10px 0;font-size:12.5px"><span class="spinner"></span> Buscando fotos exactas en Web/Wiki, Reverb y tus avisos…</p>`
         : state.setupPickerRows.length
-          ? `<div class="setup-picker-grid">${state.setupPickerRows.map((c, idx) => `
-              <button type="button" class="spick-item" data-spick="${idx}" title="${esc(c.title)}">
-                <img src="${esc(img(c.url))}" alt="" loading="lazy" onerror="this.closest('.spick-item').remove()">
-                <span class="spick-src">${esc(c.source)}</span>
-              </button>`).join("")}</div>`
-          : `<p class="muted" style="margin:8px 0 0;font-size:12.5px">Sin resultados para «${esc(state.setupPickerQuery)}». Prueba acortando el modelo (ej. solo «Ibanez GRG220»), sube tu foto o copia una imagen de Google y pégala con <b>Ctrl+V</b>.</p>`}
+          ? `<div class="setup-picker-grid">${state.setupPickerRows.map((c, idx) => {
+              const thumbSrc = c.preview_token ? `/api/setup/photo-preview/${encodeURIComponent(c.preview_token)}` : img(c.url);
+              return `<button type="button" class="spick-item" data-spick="${idx}" title="${esc(c.title)}">
+                <div class="spick-img-wrap"><img src="${esc(thumbSrc)}" alt="" loading="lazy" onerror="this.closest('.spick-item').remove()"></div>
+                <div class="spick-meta"><span class="spick-src">${esc(c.source)}</span><span class="spick-title">${esc(c.title)}</span></div>
+              </button>`;
+            }).join("")}</div>`
+          : `<p class="muted" style="margin:8px 0 0;font-size:12.5px">Sin coincidencias exactas para «${esc(state.setupPickerQuery)}». Pulsa <b>✦ Buscar foto con IA</b>, prueba acortando el modelo, o copia una imagen de Google y pégala con <b>Ctrl+V</b>.</p>`}
     </div>` : "";
 
   const viewBodyHTML = `
@@ -2679,8 +2681,9 @@ function renderSetupModal() {
       </div>
       ${gal.length > 1 ? `<div class="thumbs">${gal.map((p, i) => `<img src="${esc(p.src)}" data-sidx="${i}" class="${i === state.setupPhotoIdx ? "on" : ""}" loading="lazy">`).join("")}</div>` : ""}
       <div class="setup-photo-tools">
-        <label class="btn sm primary" title="También puedes pegar cualquier imagen con Ctrl+V">📷 Subir fotos<input id="setup-modal-upload" type="file" accept="image/*" multiple hidden></label>
-        <button type="button" class="btn sm ${state.setupPickerOpen ? "primary" : ""}" data-smact="picker-toggle">🔍 Buscar foto web</button>
+        <button type="button" class="btn sm primary" data-smact="ai-photo" ${state.jobRunning ? "disabled" : ""} title="El agente con visión busca en Web/Wiki, Reverb y tus avisos y elige la foto completa exacta de este modelo">✦ Buscar foto con IA</button>
+        <label class="btn sm" title="También puedes pegar cualquier imagen con Ctrl+V">📷 Subir fotos<input id="setup-modal-upload" type="file" accept="image/*" multiple hidden></label>
+        <button type="button" class="btn sm ${state.setupPickerOpen ? "primary" : "ghost"}" data-smact="picker-toggle">🔍 Elegir manual</button>
         ${active && state.setupPhotoIdx > 0 ? `<button type="button" class="btn sm ghost" data-smact="make-cover">★ Usar de portada</button>` : ""}
         ${active ? `<button type="button" class="btn sm ghost danger" data-smact="del-photo" title="Quitar esta foto">Quitar foto</button>` : ""}
       </div>
@@ -2700,7 +2703,8 @@ function renderSetupModal() {
       </div>
       <div class="actions">
         <button type="button" class="btn ${state.setupModalEdit ? "ghost" : "primary"}" data-smact="toggle-edit">${state.setupModalEdit ? "← Ver ficha" : "✎ Editar ficha"}</button>
-        <button type="button" class="btn" data-smact="picker-toggle">🔍 Elegir foto</button>
+        <button type="button" class="btn" data-smact="ai-photo" ${state.jobRunning ? "disabled" : ""}>✦ Foto con IA</button>
+        <button type="button" class="btn ghost" data-smact="picker-toggle">🔍 Elegir manual</button>
         ${!state.setupModalEdit ? `<button type="button" class="btn ghost danger" data-smact="delete">Eliminar</button>` : ""}
       </div>
       ${state.setupModalEdit ? editBodyHTML : viewBodyHTML}
@@ -2768,13 +2772,19 @@ function bindSetup() {
       try {
         const res = await api(`/api/setup/${encodeURIComponent(state.setupModalId)}/foto-cover`, {
           method: "PUT",
-          body: { url: cand.url, source: cand.source, title: cand.title, mine: !!cand.mine },
+          body: {
+            url: cand.preview_token ? null : cand.url,
+            preview_token: cand.preview_token || null,
+            source: cand.source,
+            title: cand.title,
+            mine: !!cand.mine,
+          },
         });
         state.setupPhotoIdx = 0;
         state.setupPickerOpen = false;
         await loadSetup(res);
         renderSetupModal();
-        toast("Foto actualizada ✓");
+        toast("Foto guardada ✓");
       } catch (err) { toast(err.message, true); }
       return;
     }
@@ -2812,6 +2822,11 @@ function bindSetup() {
     }
     if (act === "value") {
       startJob("/api/setup/tasar", { ids: [gid] });
+      return;
+    }
+    if (act === "ai-photo") {
+      startJob("/api/setup/fotos", { ids: [gid] });
+      toast("El agente de fotos está buscando y revisando opciones con visión…");
       return;
     }
     if (act === "make-cover") {
@@ -2983,6 +2998,6 @@ function bindSetup() {
     }]);
     f.reset();
     const added = (res?.guitars || []).find((x) => !prevIds.has(x.id));
-    if (added) openSetupModal(added.id, { picker: true });
+    if (added) openSetupModal(added.id);
   });
 }

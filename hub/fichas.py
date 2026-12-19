@@ -11,7 +11,7 @@ from statistics import median
 
 import httpx
 
-from . import db, photos, ranker, scoring
+from . import db, market_study, photos, ranker, scoring
 
 MAX_AGE = timedelta(days=90)  # las especificaciones no cambian; los precios sí
 PER_CALL = 3
@@ -88,14 +88,47 @@ def _certainty(asks: list[int], local: float | None, abroad: float | None, usd: 
     return "media" if (n >= 2 and max(usd) <= min(usd) * 2.2) or len(asks) >= 3 else "baja"
 
 
-def value(ficha: dict | None, asks: list[int], rate: float, factor: float = 1.0) -> dict | None:
-    """Valor del modelo en buen estado y de dónde sale. None si no hay con qué respaldarlo."""
+def _retail_reference(ficha: dict | None, rate: float, factor: float) -> tuple[int | None, str | None, str | None]:
+    """Precio referencia NUEVA en tienda (prioriza tienda chilena CLP; si no, retail USD convertido)."""
+    if not isinstance(ficha, dict):
+        return None, None, None
+    n_clp = ficha.get("nuevo_clp")
+    n_url = ficha.get("nuevo_url") if isinstance(ficha.get("nuevo_url"), str) else None
+    if isinstance(n_clp, (int, float)) and not isinstance(n_clp, bool) and 80_000 <= n_clp <= 25_000_000:
+        return int(round(n_clp, -4)), "chile", n_url
+    n_usd = ficha.get("nuevo_usd")
+    if isinstance(n_usd, (int, float)) and not isinstance(n_usd, bool) and 100 <= n_usd <= 25_000:
+        # En retail nuevo, el factor Chile no suele exceder ~1.12x sobre el precio retail USD estándar.
+        eff_factor = min(max(float(factor or 1.0), 0.90), 1.12)
+        return int(round(float(n_usd) * float(rate) * eff_factor, -4)), "global", n_url
+    return None, None, None
+
+
+def value(
+    ficha: dict | None,
+    asks: list[int],
+    rate: float,
+    factor: float = 1.0,
+    *,
+    study: dict | None = None,
+    model_key: str = "",
+    title: str = "",
+) -> dict | None:
+    """Valor justo usado en buen estado y de dónde sale. None si no hay con qué respaldarlo.
+
+    Combina:
+    1) Precios usados históricos/vigentes (Chile + afuera),
+    2) Referencia NUEVA en tienda (techo máximo real y guía ~70% usado según segmento),
+    3) Banda del segmento en el estudio de mercado global (ej. todas las Ibanez Prestige en Chile).
+    """
     # Los rangos antiguos se anotaron sin comprobar cada precio ni su fecha (los había de hace 10 años): ya no cuentan.
     usd = [x for x in ((ficha or {}).get("usd") or [] if (ficha or {}).get("precios_at") else []) if isinstance(x, (int, float)) and 50 < x < 20000][:2]
     mid = ficha.get("usd_mid") if usd else None  # centro de los precios hallados uno por uno
     abroad = (mid or sum(usd) / len(usd)) * rate * factor if usd else None
     asks = sorted(p for p in asks if p >= 50_000)
     local = median(asks) * .95 if len(asks) >= 2 else None  # lo publicado suele cerrarse algo más abajo
+
+    used_val: float | None = None
     if local and abroad:
         w = .65 if len(asks) >= 3 else .4
         if mixed(usd):
@@ -103,13 +136,82 @@ def value(ficha: dict | None, asks: list[int], rate: float, factor: float = 1.0)
         # Si discrepan mucho, en internet se encontró otra versión: con varios avisos locales mandan ellos.
         if len(asks) >= 3 and not .6 < local / abroad < 1.7:
             w, usd = 1.0, []
-        total = local * w + abroad * (1 - w)
+        used_val = local * w + abroad * (1 - w)
     elif local or abroad:
-        total = local or abroad
+        used_val = local or abroad
+
+    nuevo_ref, nuevo_src, nuevo_url = _retail_reference(ficha, rate, factor)
+    vintage = market_study.is_vintage_model(ficha, f"{model_key} {title}")
+    seg_ctx = market_study.segment_context(ficha, model_key, study, title=title) if (study is not None or nuevo_ref is not None) else None
+    used_ratio = float(seg_ctx["used_ratio"]) if seg_ctx else 0.70
+    max_ratio = float(seg_ctx["max_ratio"]) if seg_ctx else 0.78
+
+    retail_fair = round(nuevo_ref * used_ratio, -4) if nuevo_ref else None
+    retail_cap = round(nuevo_ref * max_ratio, -4) if nuevo_ref else None
+
+    if used_val is not None and retail_fair is not None and not vintage:
+        # El histórico usado informa, pero no domina ciegamente: se pondera con el ~70% del precio nueva.
+        w_used = 0.72 if len(asks) >= 3 else 0.65
+        total = used_val * w_used + retail_fair * (1.0 - w_used)
+    elif used_val is not None:
+        total = used_val
+    elif retail_fair is not None and not vintage:
+        total = float(retail_fair)
     else:
         return None
-    return {"certeza": _certainty(asks if local else [], local, abroad if usd else None, usd, ficha), "valor": int(round(total, -4)), "at": (ficha or {}).get("precios_at"), "avisos": len(asks) if local else 0, "mediana": int(median(asks)) if local else None,
-            "usd": usd, "dolar": round(rate) if usd else None, "factor": round(factor, 2) if usd else None}
+
+    tope_nueva = False
+    if retail_cap is not None and not vintage and total > retail_cap:
+        total = float(retail_cap)
+        tope_nueva = True
+
+    certeza = _certainty(asks if local else [], local, abroad if usd else None, usd, ficha)
+    if used_val is None and retail_fair is not None:
+        certeza = "media" if nuevo_src == "chile" else "baja"
+    elif tope_nueva and certeza == "baja" and nuevo_ref is not None:
+        certeza = "media"
+
+    ajustado_segmento = False
+    if seg_ctx and not vintage and not nuevo_ref and certeza == "baja":
+        peer_n = int(seg_ctx.get("peer_n") or 0)
+        p_low = seg_ctx.get("peer_low")
+        p_high = seg_ctx.get("peer_high")
+        if peer_n >= 4 and p_low and p_high:
+            if total > p_high * 1.45:
+                total = total * 0.60 + (p_high * 1.25) * 0.40
+                ajustado_segmento = True
+            elif total < p_low * 0.60:
+                total = total * 0.60 + (p_low * 0.80) * 0.40
+                ajustado_segmento = True
+
+    out = {
+        "certeza": certeza,
+        "valor": int(round(total, -4)),
+        "at": (ficha or {}).get("precios_at"),
+        "avisos": len(asks) if local else 0,
+        "mediana": int(median(asks)) if local else None,
+        "usd": usd,
+        "dolar": round(rate) if usd else None,
+        "factor": round(factor, 2) if usd else None,
+    }
+    if nuevo_ref is not None:
+        out["nueva_clp"] = nuevo_ref
+        out["nueva_src"] = nuevo_src
+        if nuevo_url:
+            out["nueva_url"] = nuevo_url
+        out["ratio_usado"] = round(used_ratio, 2)
+    if tope_nueva:
+        out["tope_nueva"] = True
+    if seg_ctx:
+        out["segmento"] = seg_ctx["label"]
+        out["ratio_usado"] = round(used_ratio, 2)
+        if seg_ctx.get("peer_low") and seg_ctx.get("peer_high"):
+            out["banda_segmento"] = [int(seg_ctx["peer_low"]), int(seg_ctx["peer_high"])]
+        if seg_ctx.get("peer_n"):
+            out["muestras_segmento"] = int(seg_ctx["peer_n"])
+    if ajustado_segmento:
+        out["ajustado_segmento"] = True
+    return out
 
 
 def value_international(ficha: dict | None, intl_asks_usd: list[float], rate: float, factor: float = 1.0) -> dict | None:
@@ -206,7 +308,12 @@ def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False)
 def reprice(key: str, ficha: dict, titles: list[str], settings: dict, log=lambda _msg: None, question: str = "") -> dict:
     got = ranker.price(ficha, titles, settings, question)
     db.merge_ficha(key, {**got, "precios_at": db.now()})
-    log(f"  Tasador · {ficha.get('nombre')}: " + (f"{got['usd_n']} precios recientes comprobados, US${got['usd'][0]}–{got['usd'][1]}." if got["usd"] else "ningún precio reciente comprobado de esa versión."))
+    parts = [f"{got['usd_n']} precios usados comprobados, US${got['usd'][0]}–{got['usd'][1]}" if got.get("usd") else "sin precios usados comprobados"]
+    if got.get("nuevo_clp"):
+        parts.append(f"nueva Chile ${got['nuevo_clp']:,}".replace(",", "."))
+    elif got.get("nuevo_usd"):
+        parts.append(f"nueva US${got['nuevo_usd']}")
+    log(f"  Tasador · {ficha.get('nombre')}: " + " · ".join(parts) + ".")
     return got
 
 

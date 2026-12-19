@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, cloud_store, config, db, imports, jobs, misetup, photos, provider_balances, ranker, sync, trade
+from . import auth, cloud_store, config, db, imports, jobs, market_study, misetup, photos, provider_balances, ranker, sync, trade
 from .config import PORT, STATIC_DIR
 from .scrapers import parse_capture
 
@@ -631,6 +631,20 @@ def rank(body: RankBody) -> dict:
             db.update_listing(l["id"], ai_stale=True, **fields)
     tag = " (Local)" if sc == "local" else " (Internacional)" if sc == "international" else ""
     return _start("rank", f"Rankear con Google IA{tag}", lambda log: jobs.rank_pending(log, body.ids, scope=sc))
+
+
+@app.get("/api/market-study")
+def get_market_study() -> dict:
+    """Devuelve el estudio de mercado global combinado con telemetría local en vivo por segmento."""
+    return market_study.get_study()
+
+
+@app.post("/api/market-study/run")
+def run_market_study() -> dict:
+    """Lanza el agente de estudio de mercado global (WebSearch) y recalcula precios justos."""
+    if config.IS_CLOUD:
+        raise HTTPException(403, "El estudio de mercado IA corre desde tu PC local y luego se sincroniza a la nube.")
+    return _start("market_study", "Estudio de mercado global", jobs.run_market_study_job)
 
 
 @app.get("/api/job")

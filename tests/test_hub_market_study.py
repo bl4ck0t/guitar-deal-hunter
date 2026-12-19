@@ -1,0 +1,183 @@
+"""Pruebas del estudio de mercado global, tope de precio nueva y bandas por segmento."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from hub import db, fichas, market_study, ranker, server
+
+
+class MarketStudyTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_conn = db._conn
+        self._old_db = db.DB_PATH
+        self._old_data_dir = db.DATA_DIR
+        db._conn = None
+        db.DATA_DIR = Path(self._tmp.name)
+        db.DB_PATH = Path(self._tmp.name) / "hub.db"
+        db.conn()
+
+    def tearDown(self):
+        if db._conn is not None:
+            try:
+                db._conn.close()
+            except Exception:
+                pass
+        db._conn = self._old_conn
+        db.DB_PATH = self._old_db
+        db.DATA_DIR = self._old_data_dir
+        self._tmp.cleanup()
+
+    def test_classify_segment_covers_major_brands_and_tiers(self):
+        self.assertEqual(market_study.classify_segment("Ibanez", "PIA3761 Stallion White", origin="Japón"), "ibanez_signature_jp")
+        self.assertEqual(market_study.classify_segment("Ibanez", "RG5121 Prestige", origin="Japón"), "ibanez_prestige")
+        self.assertEqual(market_study.classify_segment("Ibanez", "J.Custom RG8420ZD", origin="Japón"), "ibanez_jcustom")
+        self.assertEqual(market_study.classify_segment("Ibanez", "GRG220DEX", origin="China"), "ibanez_gio")
+        self.assertEqual(market_study.classify_segment("ESP", "E-II Horizon NT-II", origin="Japón"), "esp_eii")
+        self.assertEqual(market_study.classify_segment("ESP LTD", "EC-1000 Deluxe", origin="Corea"), "esp_ltd_1000")
+        self.assertEqual(market_study.classify_segment("Jackson", "RR2 USA", origin="USA"), "jackson_usa")
+        self.assertEqual(market_study.classify_segment("Gibson", "Les Paul Studio", origin="USA"), "gibson_studio_tribute")
+        self.assertEqual(market_study.classify_segment("PRS", "SE Mark Holcomb SVN", origin="Indonesia"), "prs_se")
+        self.assertEqual(market_study.classify_segment("Strandberg", "Boden Original NX 8"), "strandberg")
+
+    def test_retail_cap_prevents_fair_price_exceeding_new_store_price(self):
+        # Caso real: Ibanez PIA3761 nueva en tienda Chile a $2.500.000, pero Reverb usado inflado a US$3.000–3.260.
+        ficha = {
+            "nombre": "Ibanez PIA3761 Steve Vai Signature",
+            "origen": "Japón",
+            "precios_at": db.now(),
+            "usd": [3000, 3260],
+            "usd_mid": 3130,
+            "usd_n": 3,
+            "nuevo_clp": 2_500_000,
+            "nuevo_url": "https://www.audiomusica.com/ibanez-pia3761",
+        }
+        study = market_study.get_study(rows=[])
+        val = fichas.value(ficha, [], 1000, 1.0, study=study, model_key="ibanez pia3761")
+        self.assertIsNotNone(val)
+        self.assertTrue(val.get("tope_nueva"))
+        self.assertEqual(val["nueva_clp"], 2_500_000)
+        self.assertEqual(val["nueva_src"], "chile")
+        self.assertEqual(val["segmento"], "Ibanez Signature Japón (PIA / JEM / UV)")
+        # El precio justo usado NUNCA puede quedar sobre el techo (~78% de $2.5M = $1.95M)
+        self.assertLessEqual(val["valor"], 2_000_000)
+        self.assertLess(val["valor"], 2_500_000)
+
+    def test_blends_used_history_with_retail_fair_ratio(self):
+        # Ibanez Prestige nueva $2.000.000 (~70% = $1.400.000); usados en Chile a $1.500.000.
+        ficha = {
+            "nombre": "Ibanez RG5121 Prestige",
+            "origen": "Japón",
+            "precios_at": db.now(),
+            "usd": [1350, 1550],
+            "usd_mid": 1450,
+            "usd_n": 3,
+            "nuevo_clp": 2_000_000,
+        }
+        study = market_study.get_study(rows=[])
+        val = fichas.value(ficha, [1_500_000, 1_550_000, 1_450_000], 1000, 1.0, study=study, model_key="ibanez rg5121 prestige")
+        self.assertIsNotNone(val)
+        self.assertFalse(val.get("tope_nueva", False))
+        self.assertEqual(val["ratio_usado"], 0.7)
+        # Mezcla prolija entre histórico usado y 70% de nueva: queda en torno a $1.42M
+        self.assertGreaterEqual(val["valor"], 1_350_000)
+        self.assertLessEqual(val["valor"], 1_500_000)
+
+    def test_retail_only_fallback_gives_clean_fair_estimate(self):
+        ficha = {
+            "nombre": "Ibanez RG550 Genesis",
+            "origen": "Japón",
+            "nuevo_clp": 1_200_000,
+        }
+        study = market_study.get_study(rows=[])
+        val = fichas.value(ficha, [], 1000, 1.0, study=study, model_key="ibanez rg550 prestige")
+        self.assertIsNotNone(val)
+        self.assertEqual(val["valor"], 840_000)  # 70% de $1.200.000
+        self.assertEqual(val["certeza"], "media")
+
+    def test_vintage_guitar_is_exempt_from_new_retail_cap(self):
+        ficha = {
+            "nombre": "Gibson Les Paul Custom",
+            "origen": "USA",
+            "anios": "1978-1981",
+            "precios_at": db.now(),
+            "usd": [4500, 5200],
+            "usd_mid": 4800,
+            "usd_n": 3,
+            "nuevo_clp": 4_000_000,
+        }
+        study = market_study.get_study(rows=[])
+        val = fichas.value(ficha, [], 1000, 1.0, study=study, model_key="gibson les paul custom 1978")
+        self.assertIsNotNone(val)
+        self.assertFalse(val.get("tope_nueva", False))
+        self.assertGreaterEqual(val["valor"], 4_500_000)
+
+    def test_segment_peer_guardrail_pulls_low_certainty_outlier(self):
+        # Simulamos 6 avisos reales de Ibanez Prestige en Chile entre $1.0M y $1.4M
+        rows = [
+            {"id": f"fb:{i}", "source": "facebook", "title": f"Ibanez RG1570 Prestige #{i}", "price": p, "ai": {"brand": "Ibanez", "model": f"RG157{i} Prestige", "verdict": "buena"}}
+            for i, p in enumerate([1_000_000, 1_100_000, 1_150_000, 1_200_000, 1_300_000, 1_400_000])
+        ]
+        study = market_study.get_study(rows=rows)
+        self.assertEqual(study["segments"]["ibanez_prestige"]["local_n"], 6)
+        # Una Prestige con 1 sola muestra inflada (certeza baja, sin precio nueva) a US$3.200 ($3.2M)
+        ficha = {"nombre": "Ibanez RG652 Prestige", "origen": "Japón", "precios_at": db.now(), "usd": [3200], "usd_mid": 3200, "usd_n": 1}
+        val = fichas.value(ficha, [], 1000, 1.0, study=study, model_key="ibanez rg652 prestige")
+        self.assertIsNotNone(val)
+        self.assertTrue(val.get("ajustado_segmento"))
+        self.assertLess(val["valor"], 3_200_000)
+        self.assertEqual(val["muestras_segmento"], 6)
+
+    def test_extract_retail_meta_validation(self):
+        meta = ranker._extract_retail_meta(
+            {"nuevo_clp": 2_500_000, "nuevo_usd": 2499, "nuevo_url": "https://www.sweetwater.com/store/detail/PIA3761", "descontinuada": False},
+            grounded=True,
+            used_search=True,
+        )
+        self.assertEqual(meta["nuevo_clp"], 2_500_000)
+        self.assertEqual(meta["nuevo_usd"], 2499)
+        self.assertEqual(meta["nuevo_url"], "https://www.sweetwater.com/store/detail/PIA3761")
+        self.assertIs(meta["descontinuada"], False)
+        # Sin WebSearch en modo grounded, se rechaza todo
+        self.assertEqual(ranker._extract_retail_meta({"nuevo_clp": 2_500_000}, grounded=True, used_search=False), {})
+
+    def test_run_study_persists_ai_calibration_and_api_returns_it(self):
+        fake_res = {
+            "_provider": "google",
+            "_used_search": True,
+            "result": json.dumps({
+                "summary": "Mercado chileno estable: Ibanez Prestige retiene ~70% usada.",
+                "segments": {
+                    "ibanez_prestige": {
+                        "used_ratio": 0.69,
+                        "max_ratio": 0.77,
+                        "new_clp_band": [1_550_000, 2_550_000],
+                        "used_clp_band": [950_000, 1_650_000],
+                        "note": "Audiomusica y Reverb coinciden en 69% usado.",
+                    }
+                },
+                "sources": ["https://www.audiomusica.com/guitarras"],
+            }),
+        }
+        with patch.object(ranker, "_call", return_value=fake_res):
+            res = market_study.run_study(db.get_settings(), lambda _m: None)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["updated_segments"], 1)
+
+        client = TestClient(server.app)
+        resp = client.get("/api/market-study")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertIn("Ibanez Prestige", body["summary"])
+        self.assertEqual(body["segments"]["ibanez_prestige"]["used_ratio"], 0.69)
+        self.assertEqual(body["segments"]["ibanez_prestige"]["max_ratio"], 0.77)
+
+
+if __name__ == "__main__":
+    unittest.main()

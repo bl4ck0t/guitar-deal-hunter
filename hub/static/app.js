@@ -1319,9 +1319,26 @@ function fichaHTML(l) {
     b.avisos_intl ? `${b.avisos_intl} avisos internacionales (mediana US$${Math.round(b.mediana_usd).toLocaleString("en-US")})` : "",
     b.usd?.length ? `usada afuera a US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")} (dólar a ${clp(b.dolar)}${intlBasis ? " + costos de importación" : b.factor && b.factor !== 1 ? `, ajustado ×${String(b.factor).replace(".", ",")} porque en Chile se pide ${b.factor > 1 ? "más" : "menos"}` : ""})` : "",
   ].filter(Boolean).join(" y ") : "";
+  const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
+  const retailLine = b?.nueva_clp ? (() => {
+    const srcTag = b.nueva_src === "chile" ? "tienda Chile" : "retail global";
+    const pct = b.ratio_usado ? Math.round(b.ratio_usado * 100) : 70;
+    const link = b.nueva_url && host(b.nueva_url) ? ` (<a href="${esc(b.nueva_url)}" target="_blank" rel="noopener">${esc(host(b.nueva_url))}</a>)` : "";
+    const cap = b.tope_nueva ? ` <span class="basis-cap">techo aplicado bajo nueva</span>` : "";
+    return `<p class="basis basis-retail"><b>Referencia nueva (${srcTag}):</b> ${clp(b.nueva_clp)}${link} · objetivo usado ~${pct}%${cap}.</p>`;
+  })() : "";
+  const segLine = b?.segmento ? (() => {
+    const band = Array.isArray(b.banda_segmento) && b.banda_segmento.length === 2
+      ? ` · rango usado Chile ${clp(b.banda_segmento[0])}–${clp(b.banda_segmento[1])}`
+      : "";
+    const nTag = b.muestras_segmento ? ` (${b.muestras_segmento} avisos)` : "";
+    const adj = b.ajustado_segmento ? " · ajustado hacia banda del segmento" : "";
+    return `<p class="basis basis-seg"><b>Segmento de mercado:</b> ${esc(b.segmento)}${band}${nTag}${adj}.</p>`;
+  })() : "";
   const fairLabel = intlBasis ? "Precio justo importada" : "Precio justo";
   const basis = `<p class="basis">${price ? `<b>${fairLabel} según</b> ${esc(price)}${intlBasis && !b.usd?.length ? " + costos de importación" : ""}${b.otra_version ? ". Este aviso parece otra versión del modelo, así que se tasó aparte" : ""}.`
-    : `<b>${fairLabel} estimado</b>: no hay todavía avisos ni precios investigados que lo respalden.`}</p><p class="basis">${{ alta: "<b>Certeza alta:</b> varios precios recientes de esta versión coinciden.", media: "<b>Certeza media:</b> hay precios recientes, pero pocos o dispersos." }[b?.certeza]
+    : b?.nueva_clp ? `<b>${fairLabel} estimado</b> desde precio nueva en tienda (${clp(b.nueva_clp)} × ${Math.round((b.ratio_usado || 0.7) * 100)}%).`
+    : `<b>${fairLabel} estimado</b>: no hay todavía avisos ni precios investigados que lo respalden.`}</p>${retailLine}${segLine}<p class="basis">${{ alta: "<b>Certeza alta:</b> varios precios recientes de esta versión coinciden.", media: "<b>Certeza media:</b> hay precios recientes, pero pocos o dispersos." }[b?.certeza]
     || "<b>Certeza baja:</b> faltan precios recientes y comprobados de esta versión. No lo uses solo para negociar."}</p>`;
   const look = seenText(l.ai?.verified ? l.ai.seen : l.seen);
   const seen = look ? `<p class="seen"><b>En las fotos de este aviso:</b> ${esc(look)}</p>` : "";
@@ -1329,7 +1346,6 @@ function fichaHTML(l) {
   if (!f.ok) return `<div class="ficha"><h4>Datos del modelo</h4>${seen}<p class="warn">No encontré fuentes confiables de este modelo: confirma las especificaciones con el vendedor.</p>${basis}</div>`;
   const rows = [["Cuerdas", f.cuerdas], ["Escala", f.escala], ["Multiescala", f.multiescala == null ? null : f.multiescala ? "Sí" : "No"], ["Puente", f.puente],
     ["Mástil", f.mastil], ["Pastillas de fábrica", f.pastillas], ["Origen", f.origen], ["Años", f.anios]].filter(([, v]) => v != null && v !== "");
-  const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
   const links = (f.src || []).filter((u) => u.startsWith("https://") && host(u)).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`);
   return `<div class="ficha"><h4>Datos del modelo${f.nombre ? ` · ${esc(f.nombre)}` : ""}</h4>${seen}
     <dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(Array.isArray(v) ? v.join(", ") : v)}</dd>`).join("")}</dl>
@@ -1675,12 +1691,14 @@ async function pollJob() {
       if (state.view === "imports") loadImports();
       if (job?.kind === "setup") api("/api/settings").then((s) => { state.money = s; });
       if (job?.kind === "sync") api("/api/app").then(applyRuntimeMode).catch(() => {});
+      if (job?.kind === "market_study" && state.view === "settings") loadMarketStudy().catch(() => {});
       if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea"))) openListing(state.current.id);
       if (job?.kind === "refresh") notifyDeals(job.started);
       const r = job?.result || {};
       if (job?.status === "error") toast(r.error || "La tarea falló", true);
       else if (r.claude_error) toast(`${r.found ?? 0} avisos encontrados (${r.new ?? 0} nuevos), pero la IA no pudo analizarlos.`, true);
       else if (job?.kind === "sync") toast(`☁ Sincronizado con la nube (${r.pushed_listings ?? 0} avisos, ${r.pushed_photos ?? 0} fotos).`);
+      else if (job?.kind === "market_study") toast(`📊 Estudio de mercado actualizado (${r.updated_segments ?? 0} segmentos calibrados) y precios recalculados ✓`);
       else if (job?.kind === "refresh") toast(`Listo: ${r.found ?? 0} avisos (${r.new ?? 0} nuevos), ${r.ranked ?? 0} analizados.`);
       else if (job?.kind === "recheck") toast(`Revisión lista: ${(r.fb_checked ?? 0) + (r.reverb_checked ?? 0)} revisados · ${(r.fb_sold ?? 0) + (r.reverb_sold ?? 0)} vendidos · ${(r.fb_price_changed ?? 0) + (r.reverb_price_changed ?? 0)} cambiaron de precio.`);
       else if (job?.kind === "setup" && r.fotos != null) toast(`Fotos listas: ${r.fotos} de ${r.de ?? r.fotos} encontradas ✓`);
@@ -1779,8 +1797,52 @@ async function loadSettings() {
   updateAiBadges(s, state.balances);
   refreshAiStatus().catch(() => {});
   if (!state.cloud) loadProviderBalances().catch(() => {});
+  loadMarketStudy().catch(() => {});
   loadModelLibrary().catch(() => {});
   api("/api/app").then(applyRuntimeMode).catch(() => {});
+}
+
+async function loadMarketStudy() {
+  const sum = $("#market-study-summary");
+  const box = $("#market-study-table");
+  const meta = $("#market-study-meta");
+  const btn = $("#btn-market-study");
+  if (!sum || !box) return;
+  if (btn) btn.classList.toggle("hidden", !!state.cloud);
+  try {
+    const data = await api("/api/market-study");
+    const segs = Object.values(data.segments || {})
+      .filter((s) => (s.local_n || 0) > 0 || s.ai_updated)
+      .sort((a, b) => (b.local_n || 0) - (a.local_n || 0) || a.label.localeCompare(b.label));
+    const aiTag = data.ai_at
+      ? `Última investigación IA: ${ago(data.ai_at)} · `
+      : "Usando calibración base + telemetría local en vivo · ";
+    if (meta) meta.textContent = `${aiTag}${segs.length} segmentos activos en Chile.`;
+    sum.textContent = data.summary || "Cada guitarra usa su segmento, el techo de precio nueva en tienda (~70 % objetivo usado) y los precios históricos para evitar valoraciones infladas.";
+    if (!segs.length) {
+      box.innerHTML = `<p class="muted" style="font-size:12.5px;margin:4px 0 0">Aún no hay suficientes avisos locales clasificados por segmento.</p>`;
+      return;
+    }
+    const top = segs.slice(0, 12);
+    box.innerHTML = `<table class="study-table">
+      <thead><tr><th>Segmento</th><th>Usado</th><th>Rango Chile</th><th>Avisos</th></tr></thead>
+      <tbody>${top.map((s) => {
+        const pct = Math.round((s.used_ratio || 0.7) * 100);
+        const cap = Math.round((s.max_ratio || 0.78) * 100);
+        const lo = s.local_n >= 3 && s.local_p25 ? s.local_p25 : s.used_clp_band?.[0];
+        const hi = s.local_n >= 3 && s.local_p75 ? s.local_p75 : s.used_clp_band?.[1];
+        const band = lo && hi ? `${clp(lo)}–${clp(hi)}` : "—";
+        return `<tr>
+          <td><b>${esc(s.label)}</b>${s.ai_updated ? ' <span class="study-ai-dot" title="Calibrado por IA">✦</span>' : ""}</td>
+          <td>${pct}% <span class="muted">(máx ${cap}%)</span></td>
+          <td>${esc(band)}</td>
+          <td>${s.local_n || 0}</td>
+        </tr>`;
+      }).join("")}</tbody>
+    </table>`;
+  } catch {
+    sum.textContent = "No se pudo cargar el estudio de mercado.";
+  }
 }
 
 async function loadModelLibrary() {
@@ -2453,6 +2515,7 @@ function bind() {
     }
   });
   $("#btn-refresh-balances").addEventListener("click", () => loadProviderBalances(true).catch((e) => toast(e.message, true)));
+  $("#btn-market-study")?.addEventListener("click", () => startJob("/api/market-study/run"));
   $("#btn-rerank-all").addEventListener("click", () => {
     if (confirm("Esto vuelve a analizar todos los avisos visibles con tu plan Google. ¿Seguir?"))
       startJob("/api/rank", { all: true });

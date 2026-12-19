@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Callable
 
-from . import config, db, fichas, imports, model_cache, ranker, scoring, sync
+from . import config, db, fichas, imports, market_study, model_cache, ranker, scoring, sync
 from .photos import fetch_cached
 from .scrapers import SCRAPERS, SourceBlocked
 from .scrapers.common import Cancelled
@@ -240,19 +240,40 @@ def _market() -> tuple[dict[str, str], dict[str, dict], dict[str, list[int]], fl
 def market_value(key: str) -> dict:
     """Valor de un modelo cualquiera (también de una guitarra que no está publicada), con avisos de Chile y una foto si la hay."""
     key_of, sheets, asks, rate, factor, rows = _market()
+    study = market_study.get_study(rows)
     sheet = db.get_fichas([key]).get(key)
     canon = fichas.canon(key, sheet)
     mine = [l for l in rows if key_of.get(l["id"]) == canon]
     photo = next((l["photos"][0] for l in sorted(mine, key=lambda l: -(l.get("ai_score") or 0)) if l.get("photos")), None)
-    return {"value": fichas.value(sheet or sheets.get(canon), asks.get(canon, []), rate, factor), "asks": len(asks.get(canon, [])), "photo": photo}
+    return {
+        "value": fichas.value(sheet or sheets.get(canon), asks.get(canon, []), rate, factor, study=study, model_key=canon),
+        "asks": len(asks.get(canon, [])),
+        "photo": photo,
+    }
 
 
 def _model_values() -> tuple[dict[str, str], dict[str, dict], dict[str, dict]]:
     """(modelo de cada aviso, fichas, valor de cada modelo con su respaldo)."""
-    key_of, sheets, asks, rate, factor, _ = _market()
+    key_of, sheets, asks, rate, factor, rows = _market()
+    study = market_study.get_study(rows)
     keys = set(key_of.values()) | set(sheets.keys())
-    values = {k: v for k in keys if (k in sheets or len(asks.get(k, [])) >= 3) and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor))}
+    values = {
+        k: v
+        for k in keys
+        if (k in sheets or len(asks.get(k, [])) >= 3)
+        and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor, study=study, model_key=k))
+    }
     return key_of, sheets, values
+
+
+def run_market_study_job(log) -> dict:
+    """Ejecuta el agente de estudio de mercado global y recalcula los precios justos con las nuevas bandas."""
+    settings = db.get_settings()
+    res = market_study.run_study(settings, log)
+    if res.get("ok"):
+        log("Recalculando precios justos con el estudio actualizado…")
+        recompute()
+    return res
 
 
 def _intl_model_values(
@@ -349,13 +370,14 @@ def recompute() -> int:
     all_ai_rows = [l for l in db.list_listings(limit=5000, show_hidden=True) if l.get("ai")]
     rows = [l for l in all_ai_rows if (l.get("ai") or {}).get("parts")]
     raw_fichas = db.get_fichas()
-    key_of, sheets, asks, rate, factor, _ = _market()
+    key_of, sheets, asks, rate, factor, local_rows = _market()
+    study = market_study.get_study(local_rows)
     local_keys = set(key_of.values()) | set(sheets.keys())
     values = {
         k: v
         for k in local_keys
         if (k in sheets or len(asks.get(k, [])) >= 3)
-        and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor))
+        and (v := fichas.value(sheets.get(k), asks.get(k, []), rate, factor, study=study, model_key=k))
     }
     groups: dict[str, list[dict]] = {}
     for l in rows:

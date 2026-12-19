@@ -49,6 +49,7 @@ const state = {
   listings: [],
   visibleRows: [],
   gridShown: 0,
+  dedupe: localStorage.dedupe !== "0",
   importRows: [],
   importSearches: [],
   importConfig: null,
@@ -326,11 +327,13 @@ function syncMarketChrome() {
   regEl.classList.toggle("hidden", m !== "international");
   regEl.value = f.region || "";
   $("#f-q").value = f.q || "";
+  $("#f-q-clear")?.classList.toggle("hidden", !f.q);
   $("#f-verdict").value = f.verdict || "";
   if ($("#f-reach")) $("#f-reach").value = f.reach || "";
   $("#f-min").value = f.min_price || "";
   $("#f-max").value = f.max_price || "";
   $("#f-sort").value = f.sort || "score";
+  if ($("#f-dedupe")) $("#f-dedupe").checked = !!state.dedupe;
   $("#f-fav").checked = !!f.favorites;
   $("#f-hidden").checked = !!f.hidden;
   $("#f-discarded").checked = !!f.discarded;
@@ -488,8 +491,64 @@ function renderBrandSelect() {
   updateCsvHref();
 }
 
+function pickBestTwin(group) {
+  const rankRep = (l) => [
+    l.favorite || l.stage || (l.note_thread?.length > 0) ? 0 : 1,
+    l.source === "permuta" ? 0 : 1,
+    l.ai?.verified ? 0 : 1,
+    l.has_detail ? 0 : 1,
+    realPrice(l) ? l.price : 1e12,
+    -(l.ai_score ?? 0),
+    -(l.photos?.length || 0),
+  ];
+  // Si hay una copia significativamente más barata (≥3%) y sin interacción del usuario, gana la más barata.
+  const sorted = [...group].sort((a, b) => {
+    const ua = a.favorite || a.stage || (a.note_thread?.length > 0);
+    const ub = b.favorite || b.stage || (b.note_thread?.length > 0);
+    if (ua !== ub) return ua ? -1 : 1;
+    if (realPrice(a) && realPrice(b) && Math.abs(a.price - b.price) / Math.max(a.price, b.price) >= 0.03) {
+      return a.price - b.price;
+    }
+    const ra = rankRep(a), rb = rankRep(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+    return 0;
+  });
+  return sorted[0];
+}
+
+function dedupeRows(rows) {
+  const byGroup = new Map();
+  for (const l of rows) {
+    if (l.dup_group) {
+      if (!byGroup.has(l.dup_group)) byGroup.set(l.dup_group, []);
+      byGroup.get(l.dup_group).push(l);
+    }
+  }
+  const winners = new Set();
+  for (const grp of byGroup.values()) {
+    winners.add(pickBestTwin(grp).id);
+  }
+  return rows.filter((l) => !l.dup_group || winners.has(l.id));
+}
+
+function countHiddenDuplicates(rows) {
+  const seen = new Set();
+  let extra = 0;
+  for (const l of rows) {
+    if (!l.dup_group) continue;
+    if (seen.has(l.dup_group)) extra++;
+    else seen.add(l.dup_group);
+  }
+  return extra;
+}
+
 function renderActiveFilters() {
   const f = state.filters;
+  const dedupeLabel = $("#dedupe-label");
+  if (dedupeLabel) {
+    const dups = countHiddenDuplicates(brandRows());
+    dedupeLabel.textContent = dups ? `Agrupar repetidas (${dups})` : "Agrupar repetidas";
+  }
   const moreCount = Number(Boolean(f.favorites)) + Number(Boolean(f.hidden)) + Number(Boolean(f.discarded))
     + Number(Boolean(f.dropped)) + Number(Boolean(f.stage));
   const summary = $("#filter-more-summary");
@@ -524,7 +583,8 @@ function renderActiveFilters() {
 function visible() {
   const base = brandRows();
   if (state.filters.discarded) return base; // los descartados se miran aparte
-  const rows = base.filter(inTab(state.tab));
+  const raw = base.filter(inTab(state.tab));
+  const rows = (state.dedupe && !state.filters.q) ? dedupeRows(raw) : raw;
   const top = (l) => (offered(l) ? 0 : 1);
   if (state.filters.sort !== "score") return rows.sort((a, b) => top(a) - top(b));
   if (state.tab === "gangas") return rows.sort((a, b) => top(a) - top(b) || discount(b) - discount(a));
@@ -537,7 +597,8 @@ function visible() {
 function renderTabs() {
   if (!TABS[state.tab]) state.tab = "para_mi";
   const off = state.filters.discarded;
-  const base = brandRows();
+  const rawBase = brandRows();
+  const base = (state.dedupe && !state.filters.q && !off) ? dedupeRows(rawBase) : rawBase;
   $("#rank-tabs").innerHTML = Object.entries(TABS).map(([k, [name]]) => {
     const on = !off && k === state.tab;
     return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tab="${k}">${name}<b>${off ? "" : base.filter(inTab(k)).length}</b></button>`;
@@ -823,7 +884,7 @@ function fxChip(l) {
 function renderPodium() {
   const f = state.filters;
   const filtered = f.q || f.source || f.region || f.verdict || f.min_price || f.max_price || f.favorites || f.hidden || f.discarded || f.dropped || f.stage;
-  const rows = visible();
+  const rows = dedupeRows(visible());
   const nonCara = rows.filter((l) => l.ai && ![...BAD, "cara"].includes(l.ai.verdict));
   let top;
   if (state.tab === "gangas") {
@@ -880,6 +941,22 @@ const framed = (url, lazy = true) => {
 const DECISION = { ver: ["Vale la pena verla"], preguntar: ["Pregunta antes"], pasar: ["Mejor pasar"] };
 const llmName = (ai) => (ai.decided_by || "Google IA").replace(/^./, (c) => c.toUpperCase());
 
+function twinBadge(l) {
+  const twins = l.twins || [];
+  if (!twins.length) return "";
+  const otherSrc = twins.find((t) => t.source !== l.source);
+  const cheapest = twins[0];
+  const cheaperDiff = realPrice(l) && cheapest?.price >= 10000 && cheapest.price < l.price ? l.price - cheapest.price : 0;
+  const shortSrc = (s) => (s === "mercadolibre" ? "ML" : s === "facebook" ? "FB" : (SRC[s]?.[1] || s));
+  if (cheaperDiff >= 10000) {
+    return `<span class="badge twin cheaper" title="También publicada en ${esc(SRC[cheapest.source]?.[1] || cheapest.source)} por ${clp(cheapest.price)}">⇄ ${esc(shortSrc(cheapest.source))} −${clp(cheaperDiff)}</span>`;
+  }
+  if (otherSrc) {
+    return `<span class="badge twin" title="También publicada en ${esc(SRC[otherSrc.source]?.[1] || otherSrc.source)} (${clp(otherSrc.price)})">⇄ También en ${esc(shortSrc(otherSrc.source))}</span>`;
+  }
+  return `<span class="badge twin" title="${twins.length} aviso${twins.length === 1 ? "" : "s"} repetido${twins.length === 1 ? "" : "s"} de esta misma guitarra">⇄ +${twins.length} repetido${twins.length === 1 ? "" : "s"}</span>`;
+}
+
 function cardHTML(l) {
   const [cls, name] = SRC[l.source] || ["", l.source];
   const ai = l.ai;
@@ -892,6 +969,7 @@ function cardHTML(l) {
       </div>
       <div class="badges">
         <span class="badge ${cls}">${name}</span>
+        ${twinBadge(l)}
         ${isNew(l) ? `<span class="badge new">Nuevo</span>` : ""}
         ${lastDrop(l) ? `<span class="badge drop">↓ ${lastDrop(l)}%</span>` : ""}
         ${l.photos?.length > 1 ? `<span class="badge photos">📷 ${l.photos.length}</span>` : ""}
@@ -1130,7 +1208,9 @@ function updateAiBadges(settings, balances) {
 
 // ------------------------------------------------------------------ detalle
 async function openListing(id) {
-  state.current = await api(`/api/listings/${encodeURIComponent(id)}`);
+  const fresh = await api(`/api/listings/${encodeURIComponent(id)}`);
+  const inList = state.listings.find((x) => x.id === id);
+  state.current = { ...fresh, twins: inList?.twins || fresh.twins || [], dup_group: inList?.dup_group || fresh.dup_group || null };
   state.photoIdx = 0;
   renderModal();
   $("#modal").classList.remove("hidden");
@@ -1345,6 +1425,27 @@ function notesForumHTML(l) {
   </div>`;
 }
 
+function twinsHTML(l) {
+  const twins = l.twins || [];
+  if (!twins.length) return "";
+  const rows = twins.map((t) => {
+    const [cls, srcName] = SRC[t.source] || ["in", t.source];
+    const diff = realPrice(l) && t.price >= 10000 ? t.price - l.price : 0;
+    const diffTag = diff <= -10000
+      ? `<span class="twin-diff down">${clp(-diff)} más barata</span>`
+      : diff >= 10000
+        ? `<span class="twin-diff up">+${clp(diff)}</span>`
+        : `<span class="twin-diff">Mismo precio</span>`;
+    return `<button type="button" class="twin-row" data-act="open-twin" data-twin-id="${esc(t.id)}">
+      <span class="badge ${cls}">${esc(srcName)}</span>
+      <span class="twin-title">${esc(t.title)}</span>
+      <b>${clp(t.price)}</b>
+      ${diffTag}
+    </button>`;
+  }).join("");
+  return `<div class="twins-box"><h4>⇄ También publicada en / avisos gemelos (${twins.length})</h4><div class="twins-list">${rows}</div></div>`;
+}
+
 function renderModal() {
   const l = state.current;
   if (!l) return;
@@ -1433,6 +1534,7 @@ function renderModal() {
       </div>
 
       ${l.attributes?.Vendido ? `<div class="flags"><h4>Este aviso figura como vendido</h4></div>` : ""}
+      ${twinsHTML(l)}
       <div id="seller-msg" class="seller-msg hidden"></div>
 
       ${ai ? `
@@ -1545,11 +1647,16 @@ async function pollJob() {
   const r0 = job?.result || {};
   const claudeJob = job && (["rank", "verify"].includes(job.kind) || r0.claude_error || r0.ranked);
   if (claudeJob && !state.jobRunning) showClaudeError(r0.claude_error || r0.error || "");
+  if (wasRunning !== state.jobRunning && state.setupModalId && !state.setupModalEdit) {
+    renderSetupModal();
+  }
   if (state.jobRunning) {
-    // refresco progresivo de resultados mientras trabaja
-    if (isDealsView() && Date.now() - (pollJob._lastReload || 0) > 3000) {
+    // Refresco progresivo mientras trabaja sin hacer saltar el scroll si el usuario está navegando abajo o con un modal abierto.
+    if (isDealsView() && Date.now() - (pollJob._lastReload || 0) > 4000) {
       pollJob._lastReload = Date.now();
-      loadDeals();
+      const modalOpen = !$("#modal")?.classList.contains("hidden");
+      if (!modalOpen && window.scrollY < 450) loadDeals();
+      else loadStats(state.market).catch(() => {});
     }
     if (state.view === "imports" && Date.now() - (pollJob._lastImportReload || 0) > 3000) {
       pollJob._lastImportReload = Date.now();
@@ -1571,6 +1678,10 @@ async function pollJob() {
       else if (r.claude_error) toast(`${r.found ?? 0} avisos encontrados (${r.new ?? 0} nuevos), pero la IA no pudo analizarlos.`, true);
       else if (job?.kind === "sync") toast(`☁ Sincronizado con la nube (${r.pushed_listings ?? 0} avisos, ${r.pushed_photos ?? 0} fotos).`);
       else if (job?.kind === "refresh") toast(`Listo: ${r.found ?? 0} avisos (${r.new ?? 0} nuevos), ${r.ranked ?? 0} analizados.`);
+      else if (job?.kind === "recheck") toast(`Revisión lista: ${(r.fb_checked ?? 0) + (r.reverb_checked ?? 0)} revisados · ${(r.fb_sold ?? 0) + (r.reverb_sold ?? 0)} vendidos · ${(r.fb_price_changed ?? 0) + (r.reverb_price_changed ?? 0)} cambiaron de precio.`);
+      else if (job?.kind === "setup" && r.fotos != null) toast(`Fotos listas: ${r.fotos} de ${r.de ?? r.fotos} encontradas ✓`);
+      else if (job?.kind === "setup" && r.tasadas != null) toast(`Tasación lista: ${r.tasadas} de ${r.de ?? r.tasadas} guitarras tasadas ✓`);
+      else if (job?.kind === "setup" && r.roles != null) toast(`Recomendaciones actualizadas (${r.roles} rol${r.roles === 1 ? "" : "es"}) ✓`);
       else if (job?.kind === "import_discover") toast(`Internacional: ${r.found ?? 0} avisos verificados (${r.new ?? 0} nuevos).`);
       else if (job?.status === "cancelled") toast("Detenido. Lo avanzado quedó guardado.");
       else if (r.message) toast(r.message);
@@ -1898,7 +2009,23 @@ function bind() {
 
   // filtros
   let qTimer;
-  $("#f-q").addEventListener("input", (e) => { clearTimeout(qTimer); qTimer = setTimeout(() => { state.filters.q = e.target.value.trim(); loadDeals(); }, 250); });
+  $("#f-q").addEventListener("input", (e) => {
+    const val = e.target.value.trim();
+    $("#f-q-clear")?.classList.toggle("hidden", !val);
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => { state.filters.q = val; loadDeals(); }, 250);
+  });
+  $("#f-q-clear")?.addEventListener("click", () => {
+    $("#f-q").value = "";
+    $("#f-q-clear").classList.add("hidden");
+    state.filters.q = "";
+    loadDeals();
+  });
+  $("#f-dedupe")?.addEventListener("change", (e) => {
+    state.dedupe = e.target.checked;
+    localStorage.dedupe = state.dedupe ? "1" : "0";
+    renderDeals();
+  });
   $("#f-source").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-v]");
     if (!b) return;
@@ -2156,6 +2283,11 @@ function bind() {
         if (isDealsView()) loadDeals();
         if (state.view === "imports") loadImports();
       } catch (err) { toast(err.message, true); }
+      return;
+    }
+    if (act === "open-twin") {
+      const tid = btn.dataset.twinId;
+      if (tid) openListing(tid);
       return;
     }
     if (act === "verify") startJob(`/api/listings/${encodeURIComponent(state.current.id)}/analyze`);

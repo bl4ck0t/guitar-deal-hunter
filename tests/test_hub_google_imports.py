@@ -819,6 +819,35 @@ class ImportsTest(unittest.TestCase):
         self.assertEqual(totals["sold"], 1)
         self.assertEqual(totals["price_changed"], 1)
 
+    def test_attach_duplicates_links_twins_without_chaining_or_color_mismatch(self) -> None:
+        from hub import scoring
+
+        rows = [
+            # Par gemelo real FB + ML
+            {"id": "a1", "source": "facebook", "title": "Ibanez RG550 Genesis Purple Neon", "price": 700_000, "location": "Santiago", "ai": {"std_name": "Ibanez RG550 Genesis Collection", "verdict": "buena"}},
+            {"id": "a2", "source": "mercadolibre", "title": "Guitarra Ibanez RG550 Genesis Purple", "price": 700_000, "location": "Santiago", "ai": {"std_name": "Ibanez RG550 Genesis Collection", "verdict": "buena"}},
+            # Mismo modelo pero color explícito distinto: NO debe agruparse
+            {"id": "a3", "source": "mercadolibre", "title": "Ibanez RG550 Genesis Road Flare Red", "price": 700_000, "location": "Santiago", "ai": {"std_name": "Ibanez RG550 Genesis Collection", "verdict": "buena"}},
+            # Modelo genérico («Ibanez GIO»): NUNCA se agrupa aunque tengan mismo precio
+            {"id": "g1", "source": "facebook", "title": "Guitarra Ibanez GIO negra", "price": 180_000, "location": "Santiago", "ai": {"std_name": "Ibanez GIO", "verdict": "precio_justo"}},
+            {"id": "g2", "source": "mercadolibre", "title": "Guitarra Ibanez GIO negra", "price": 180_000, "location": "Santiago", "ai": {"std_name": "Ibanez GIO", "verdict": "precio_justo"}},
+            # Cadena de precios lejanos (no transitiva): 1.62M / 1.70M / 1.82M
+            {"id": "c1", "source": "facebook", "title": "Fender Am Pro II Stratocaster Sunburst", "price": 1_620_000, "location": "Providencia", "ai": {"std_name": "Fender American Professional II Stratocaster", "verdict": "buena"}},
+            {"id": "c2", "source": "mercadolibre", "title": "Fender Am Pro II Stratocaster Sunburst", "price": 1_700_000, "location": "Providencia", "ai": {"std_name": "Fender American Professional II Stratocaster", "verdict": "buena"}},
+            {"id": "c3", "source": "facebook", "title": "Fender Am Pro II Stratocaster Sunburst", "price": 1_820_000, "location": "Providencia", "ai": {"std_name": "Fender American Professional II Stratocaster", "verdict": "buena"}},
+        ]
+        scoring.attach_duplicates(rows)
+        by_id = {r["id"]: r for r in rows}
+
+        self.assertIsNotNone(by_id["a1"].get("dup_group"))
+        self.assertEqual(by_id["a1"]["dup_group"], by_id["a2"]["dup_group"])
+        self.assertEqual([t["id"] for t in by_id["a1"]["twins"]], ["a2"])
+        self.assertNotIn("dup_group", by_id["a3"])  # color distinto (red vs purple)
+        self.assertNotIn("dup_group", by_id["g1"])  # modelo genérico protegido
+        self.assertNotIn("dup_group", by_id["g2"])
+        # c1 y c3 están a >12% de distancia: nunca quedan en el mismo grupo por encadenamiento
+        self.assertNotEqual(by_id["c1"].get("dup_group") or "x", by_id["c3"].get("dup_group") or "y")
+
 
 if __name__ == "__main__":
     unittest.main()

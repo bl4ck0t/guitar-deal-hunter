@@ -1000,6 +1000,10 @@ def list_listings(
 
         target = (scoring.canonical_brand(brand) or brand.strip()).lower()
         rows = [r for r in rows if (r.get("brand") or "").lower() == target][:limit]
+    if not discarded and len(rows) > 1:
+        from . import scoring
+
+        scoring.attach_duplicates(rows)
     return rows
 
 

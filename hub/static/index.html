@@ -157,6 +157,7 @@
         <div class="search-box">
           <span>⌕</span>
           <input id="f-q" type="search" placeholder="Filtrar marca, modelo… (tecla /)">
+          <button type="button" id="f-q-clear" class="search-clear hidden" title="Limpiar búsqueda" aria-label="Limpiar búsqueda">✕</button>
         </div>
         <div class="seg" id="f-source">
           <button data-v="" class="on">Todas</button>
@@ -204,6 +205,7 @@
         <details class="filter-more">
           <summary id="filter-more-summary" class="btn ghost">Más filtros</summary>
           <div class="filter-extra">
+            <label class="chk" title="Oculta avisos gemelos de la misma guitarra (ej. publicada en FB y ML) dejando el mejor y mostrando enlace al otro"><input id="f-dedupe" type="checkbox" checked> <span id="dedupe-label">Agrupar repetidas</span></label>
             <label class="chk"><input id="f-fav" type="checkbox"> ★ Favoritos</label>
             <label class="chk"><input id="f-hidden" type="checkbox"> Ocultos</label>
             <label class="chk" title="Avisos que no son guitarras eléctricas: bajos, acústicas, amplificadores, repuestos…"><input id="f-discarded" type="checkbox"> <span id="discarded-label">Descartados</span></label>

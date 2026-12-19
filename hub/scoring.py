@@ -458,6 +458,142 @@ def canonical_brand(raw: str | None, title: str = "") -> str:
     return ""
 
 
+_GENERIC_STD_NAMES = {
+    "ibanez", "ibanez gio", "fender stratocaster", "fender telecaster", "fender",
+    "gibson les paul", "gibson sg", "gibson", "epiphone les paul", "epiphone sg", "epiphone",
+    "squier stratocaster", "squier telecaster", "squier", "jackson", "esp", "esp ltd",
+    "prs", "schecter", "charvel", "cort", "yamaha", "washburn", "gretsch", "freeman",
+}
+_COLOR_GROUPS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("black", re.compile(r"\b(?:negr[ao]s?|black|ebony|obsidian|charcoal)\b", re.I)),
+    ("white", re.compile(r"\b(?:blanc[ao]s?|white|ivory|snow|arctic|pearl)\b", re.I)),
+    ("red", re.compile(r"\b(?:roj[ao]s?|red|crimson|cherry|burgundy|wine)\b", re.I)),
+    ("blue", re.compile(r"\b(?:azul(?:es)?|blue|cobalt|navy|cyan|teal|turquoise)\b", re.I)),
+    ("green", re.compile(r"\b(?:verdes?|green|emerald|lime|olive)\b", re.I)),
+    ("yellow", re.compile(r"\b(?:amarill[ao]s?|yellow|gold|amber|honey)\b", re.I)),
+    ("purple", re.compile(r"\b(?:morad[ao]s?|p[uú]rpura|purple|violet)\b", re.I)),
+    ("sunburst", re.compile(r"\b(?:sunburst|tobacco\s*burst|burst)\b", re.I)),
+    ("natural", re.compile(r"\b(?:natural|madera|wood)\b", re.I)),
+)
+_DUP_STOPWORDS = {
+    "guitarra", "electrica", "guitar", "electric", "vendo", "permuto", "vop", "usada",
+    "usado", "nueva", "nuevo", "como", "con", "sin", "para", "del", "las", "los", "una",
+    "excelente", "estado", "estuche", "funda", "original", "chile", "santiago",
+}
+
+
+def _colors_of(text: str) -> set[str]:
+    return {name for name, rx in _COLOR_GROUPS if rx.search(text or "")}
+
+
+def _title_tokens(title: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]{3,}", _norm_ascii(title)) if w not in _DUP_STOPWORDS}
+
+
+def attach_duplicates(rows: list[dict]) -> list[dict]:
+    """Detecta avisos gemelos/duplicados (misma guitarra en FB + ML o republicada) con 0 cuota IA.
+
+    Conservador por diseño: solo agrupa modelos específicos con precios muy cercanos y señal de coincidencia,
+    sin borrar nada de la base de datos. Adjunta `twins` y `dup_group` únicamente donde hay gemelos.
+    """
+    if len(rows) < 2:
+        return rows
+    by_std: dict[str, list[dict]] = {}
+    for r in rows:
+        ai = r.get("ai") or {}
+        if ai.get("verdict") in ("no_es_guitarra", "sin_datos"):
+            continue
+        sn = _norm_ascii(str(ai.get("std_name") or "")).strip()
+        if not sn or sn in _GENERIC_STD_NAMES:
+            continue
+        words = sn.split()
+        has_code = bool(re.search(r"\d", sn))
+        if not (has_code or len(words) >= 3):
+            continue
+        if (r.get("price") or 0) < FAKE_PRICE:
+            continue
+        by_std.setdefault(sn, []).append(r)
+
+    group_seq = 0
+    for sn, grp in by_std.items():
+        if len(grp) < 2:
+            continue
+        n = len(grp)
+        adj: list[list[int]] = [[] for _ in range(n)]
+        toks = [_title_tokens(g.get("title") or "") for g in grp]
+        cols = [_colors_of(f"{g.get('title') or ''} {(g.get('description') or '')[:160]}") for g in grp]
+
+        for i in range(n):
+            a = grp[i]
+            pa = int(a.get("price") or 0)
+            sa = str(a.get("seller") or "").strip().lower()
+            la = _norm_ascii(str(a.get("location") or "")).split(",")[0].strip()
+            for j in range(i + 1, n):
+                b = grp[j]
+                pb = int(b.get("price") or 0)
+                ratio = abs(pa - pb) / max(pa, pb)
+                if ratio > 0.08:
+                    continue
+                # Si ambos declaran colores explícitos y no tienen ninguno en común, son ejemplares distintos.
+                if cols[i] and cols[j] and not (cols[i] & cols[j]):
+                    continue
+                cross_src = a.get("source") != b.get("source")
+                sb = str(b.get("seller") or "").strip().lower()
+                lb = _norm_ascii(str(b.get("location") or "")).split(",")[0].strip()
+                same_seller = bool(sa and sb and sa == sb)
+                union = toks[i] | toks[j]
+                jaccard = (len(toks[i] & toks[j]) / len(union)) if union else 0.0
+                same_loc = bool(la and lb and la == lb)
+                # Cross-platform (FB vs ML): precio casi igual (≤2%) o ≤8% con coincidencia real de título/ubicación.
+                cross_ok = cross_src and (ratio <= 0.02 or jaccard >= 0.35 or same_loc)
+                same_src_ok = (not cross_src) and (
+                    same_seller
+                    or (ratio <= 0.04 and jaccard >= 0.48)
+                    or (ratio <= 0.02 and same_loc and (len(sn.split()) >= 3 or jaccard >= 0.35))
+                )
+                if cross_ok or same_src_ok:
+                    adj[i].append(j)
+                    adj[j].append(i)
+
+        # Agrupación sin encadenamiento transitivo: cada miembro debe coincidir directamente con el ancla.
+        used = [False] * n
+        order = sorted(range(n), key=lambda k: (-len(adj[k]), int(grp[k].get("price") or 0)))
+        for anchor in order:
+            if used[anchor] or not adj[anchor]:
+                continue
+            comp = [anchor]
+            used[anchor] = True
+            for v in adj[anchor]:
+                if used[v]:
+                    continue
+                # Confirma coherencia con todos los miembros ya aceptados (evita cadenas de 6 Strats distintas).
+                if all(v in adj[u] for u in comp):
+                    comp.append(v)
+                    used[v] = True
+            if len(comp) < 2:
+                used[anchor] = False
+                continue
+            group_seq += 1
+            gid = f"d{group_seq}"
+            members = [grp[idx] for idx in comp]
+            for m in members:
+                others = [
+                    {
+                        "id": o["id"],
+                        "source": o["source"],
+                        "price": o.get("price"),
+                        "title": o.get("title") or "",
+                        "location": o.get("location") or "",
+                    }
+                    for o in members
+                    if o["id"] != m["id"]
+                ]
+                others.sort(key=lambda x: (x.get("price") or 10**12))
+                m["dup_group"] = gid
+                m["twins"] = others
+    return rows
+
+
 def level(group: list[dict]) -> list[dict]:
     """Mismo modelo, misma vara: calce, nivel y valor del modelo se toman del centro del grupo.
 

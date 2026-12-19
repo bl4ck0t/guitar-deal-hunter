@@ -1214,11 +1214,13 @@ function updateAiBadges(settings, balances) {
 }
 
 // ------------------------------------------------------------------ detalle
-async function openListing(id) {
+async function openListing(id, tab = null) {
+  const same = state.current?.id === id;
   const fresh = await api(`/api/listings/${encodeURIComponent(id)}`);
   const inList = state.listings.find((x) => x.id === id);
   state.current = { ...fresh, twins: inList?.twins || fresh.twins || [], dup_group: inList?.dup_group || fresh.dup_group || null };
-  state.photoIdx = 0;
+  if (!same) state.photoIdx = 0;
+  state.modalTab = tab || (same && state.modalTab ? state.modalTab : "resumen");
   renderModal();
   $("#modal").classList.remove("hidden");
   document.body.style.overflow = "hidden";
@@ -1255,16 +1257,23 @@ function analysisHTML(l) {
   const status = explaining.get(l.id);
   const text = status === "cargando" ? partial.get(l.id) : l.ai?.analysis;
   if (text) {
-    return text.split(/\n\s*\n/).map((p) => {
+    const blocks = text.split(/\n\s*\n/).map((p) => {
       const m = p.match(/^(La guitarra|Para ti|El precio|Antes de comprar):\s*/);
-      return `<p>${m ? `<b>${m[1]}</b>` : ""}${esc(m ? p.slice(m[0].length).replace(/^./, (c) => c.toUpperCase()) : p)}</p>`;
-    }).join("") + (l.ai?.analysis_old && status !== "cargando" ? `<p class="muted">Este texto es anterior al último cambio de nota, precio o decisión.</p>
-      <button class="btn sm" data-act="explain">Actualizar texto (gasta cuota)</button>${status ? `<p class="err-text">${esc(status)}</p>` : ""}` : "");
+      const title = m ? m[1] : "";
+      const body = m ? p.slice(m[0].length).replace(/^./, (c) => c.toUpperCase()) : p;
+      return `<div class="ana-card">${title ? `<h5>${esc(title)}</h5>` : ""}<p>${esc(body)}</p></div>`;
+    }).join("");
+    return `<div class="ana-grid">${blocks}</div>` + (l.ai?.analysis_old && status !== "cargando" ? `<div class="ana-stale">
+      <span class="muted">Texto anterior al último cambio.</span>
+      <button class="btn sm ghost" data-act="explain">Actualizar (gasta cuota)</button>${status ? `<span class="err-text">${esc(status)}</span>` : ""}
+    </div>` : "");
   }
-  if (status === "cargando") return `<p class="muted"><span class="spinner"></span>${l.ai?.verified ? "Preparando el análisis…" : "Investigando el modelo y revisando las fotos… puede tardar un par de minutos."}</p>`;
+  if (status === "cargando") return `<p class="muted" style="margin:6px 0"><span class="spinner"></span> ${l.ai?.verified ? "Redactando análisis…" : "Investigando modelo y revisando fotos…"}</p>`;
   if (status) return `<p class="err-text">${esc(status)}</p><button class="btn sm" data-act="explain">Reintentar</button>`;
-  if (l.ai && l.ai.verdict !== "no_es_guitarra") return `<button class="btn sm" data-act="explain">✦ Analizar a fondo (gasta cuota)</button>
-    <p class="muted">${l.ai.verified ? "Escribe el análisis desarrollado. Queda guardado." : "La nota es preliminar: se hizo solo con el texto del aviso. Esto revisa las fotos, investiga el modelo y escribe el análisis. Queda guardado."}</p>`;
+  if (l.ai && l.ai.verdict !== "no_es_guitarra") return `<div class="ana-empty">
+    <p class="muted" style="margin:0;font-size:12.5px">${l.ai.verified ? "Análisis desarrollado bajo demanda (queda guardado)." : "Nota preliminar: pulsa para revisar fotos, investigar el modelo y redactar el análisis completo."}</p>
+    <button class="btn sm" data-act="explain">✦ Analizar a fondo</button>
+  </div>`;
   return "";
 }
 
@@ -1313,13 +1322,32 @@ function teamHTML(l) {
   return rows.length ? `<details class="team"><summary>Informe de cada agente (${rows.length})</summary><dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl></details>` : "";
 }
 
+function buyPlanCompactHTML(l) {
+  const bp = l.buy_plan;
+  if (!bp) return "";
+  const palCls = bp.palanca === "alta" ? "pos" : bp.palanca === "media" ? "mid" : "warn";
+  const palLabel = bp.palanca === "alta" ? "Palanca alta" : bp.palanca === "media" ? "Palanca media" : "Palanca baja";
+  return `<div class="econ-strip" data-mtab="economista" role="button" tabindex="0" title="Abrir vista completa del Economista">
+    <div class="econ-strip-top">
+      <span class="econ-strip-tag">💼 Economista</span>
+      <span class="study-regime ${palCls}">${esc(palLabel)}</span>
+      <span class="econ-strip-more">Ver detalle →</span>
+    </div>
+    <div class="econ-strip-nums">
+      <div><small>Abrir en</small><b class="pos">${clp(bp.abrir_en)}</b></div>
+      <div><small>Tope máx.</small><b>${clp(bp.tope_max)}</b></div>
+      <div><small>Reventa rápida</small><b>${clp(bp.reventa_rapida)}</b></div>
+    </div>
+  </div>`;
+}
+
 function buyPlanHTML(l) {
   const bp = l.buy_plan;
   const b = l.ai?.price_basis || {};
   const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
   const canReprice = !state.cloud && Boolean(l.ai && l.ai.verdict !== "no_es_guitarra");
   if (!bp) {
-    if (!canReprice) return "";
+    if (!canReprice) return `<p class="muted" style="font-size:13px">Sin referencia de mercado todavía para este aviso.</p>`;
     return `<div class="econ-card">
       <div class="econ-head">
         <div>
@@ -1332,26 +1360,22 @@ function buyPlanHTML(l) {
   }
   const palCls = bp.palanca === "alta" ? "pos" : bp.palanca === "media" ? "mid" : "warn";
   const palLabel = bp.palanca === "alta" ? "Palanca alta" : bp.palanca === "media" ? "Palanca media" : "Palanca baja";
-  const retailBit = bp.nueva_clp
-    ? `Nueva tienda: <b>${clp(bp.nueva_clp)}</b>${bp.nueva_url && host(bp.nueva_url) ? ` (<a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>)` : ""}${bp.tope_nueva ? ` <span class="basis-cap">techo aplicado</span>` : ""}`
-    : "";
-  const bandBit = Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2
-    ? `Chile ${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`
-    : "";
-  const metaBits = [
-    esc(bp.segmento),
-    bandBit ? esc(bandBit) : "",
-    `liquidez ${esc(bp.liquidez)}`,
-    `retención ${esc(bp.retencion)}`,
-    `certeza ${esc(bp.certeza)}`,
-  ].filter(Boolean).join(" · ");
   const ask = l.price || 0;
   const openDisc = ask > 0 && bp.abrir_en < ask ? `−${Math.round(((ask - bp.abrir_en) / ask) * 100)}%` : "";
+
+  const facts = [
+    ["Segmento", esc(bp.segmento)],
+    Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2 ? ["Rango Chile", `${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`] : null,
+    bp.nueva_clp ? ["Nueva tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
+    b.usd?.length ? ["Usada afuera", `US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} Chile` : ""}`] : (b.avisos ? ["Avisos Chile", `${b.avisos} (mediana ${clp(b.mediana)})`] : null),
+    ["Liquidez / Ret.", `<span class="study-pill liq-${esc(bp.liquidez)}">${esc(bp.liquidez)}</span> · Retención <b>${esc(bp.retencion)}</b>`],
+    ["Certeza", `${esc(bp.certeza)}${bp.dias_publicada != null ? ` · ${bp.dias_publicada}d publicada` : ""}`],
+  ].filter(Boolean);
 
   return `<div class="econ-card">
     <div class="econ-head">
       <div class="econ-title-wrap">
-        <span class="eyebrow" style="margin:0">💼 ECONOMISTA · PLAN DE COMPRA</span>
+        <span class="eyebrow" style="margin:0">💼 PLAN DE COMPRA</span>
         <span class="study-regime ${palCls}" title="${esc(bp.palanca_razon || "")}">${esc(palLabel)}</span>
       </div>
       ${canReprice ? `<button type="button" class="btn sm ghost" data-act="reprice" ${state.jobRunning ? "disabled" : ""} title="Busca ventas usadas recientes y precio nueva en tienda (Chile/global) para recalibrar esta guitarra">↻ Re-tasar (IA)</button>` : ""}
@@ -1374,11 +1398,7 @@ function buyPlanHTML(l) {
       </div>
     </div>
     <p class="econ-verdict">${esc(bp.veredicto)}</p>
-    <div class="econ-foot">
-      <span>${metaBits}${bp.palanca_razon ? ` · ${esc(bp.palanca_razon)}` : ""}</span>
-      ${retailBit ? `<span class="econ-retail">${retailBit}</span>` : ""}
-      ${b.usd?.length ? `<span class="muted">Ref. afuera: US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} avisos en Chile` : ""}</span>` : b.avisos ? `<span class="muted">Ref. local: ${b.avisos} avisos en Chile (mediana ${clp(b.mediana)})</span>` : ""}
-    </div>
+    <div class="econ-facts">${facts.map(([k, v]) => `<div><small>${k}</small><span>${v}</span></div>`).join("")}</div>
   </div>`;
 }
 
@@ -1609,52 +1629,68 @@ function renderModal() {
       ${twinsHTML(l)}
       <div id="seller-msg" class="seller-msg hidden"></div>
 
-      ${buyPlanHTML(l)}
+      ${(() => {
+        const activeTab = state.modalTab || "resumen";
+        const notesN = Array.isArray(l.note_thread) ? l.note_thread.length : 0;
+        const hasFullAna = Boolean(ai?.analysis);
+        const tabBar = `<div class="modal-tabs" role="tablist">
+          <button type="button" role="tab" class="${activeTab === "resumen" ? "on" : ""}" data-mtab="resumen">Resumen</button>
+          <button type="button" role="tab" class="${activeTab === "economista" ? "on" : ""}" data-mtab="economista">💼 Economista</button>
+          <button type="button" role="tab" class="${activeTab === "ficha" ? "on" : ""}" data-mtab="ficha">📋 Ficha y análisis</button>
+          <button type="button" role="tab" class="${activeTab === "notas" ? "on" : ""}" data-mtab="notas">💬 Notas${notesN ? ` <b>${notesN}</b>` : ""}</button>
+        </div>`;
 
-      ${ai ? (() => {
-        const f = l.ficha;
-        const specPreview = f?.ok
-          ? [f.cuerdas && `${f.cuerdas}c`, f.escala, f.mastil, f.puente?.split(" ")[0]].filter(Boolean).join(" · ")
-          : "";
-        const showSummary = ai.summary && (!DECISION[ai.decision] || ai.summary.trim().toLowerCase() !== (ai.decision_why || "").trim().toLowerCase());
-        return `
-      <div class="ai-box">
-        <div class="ai-head"><h3>Análisis de Guitar Hub</h3>
-          <span class="muted" style="font-size:12px">${esc(ai.llm || "")}${ai.verified ? ` · verificada${ai.n_photos ? " con fotos" : ""}` : " · preliminar"} · ${timeAgo(ai.at)}</span></div>
-        ${[canonBrand, ai.model, ai.origin].some(Boolean) || sameModelCount > 1 ? `<div class="ident">
-          ${canonBrand ? `<button type="button" class="ident-btn" data-act="filter-brand" data-brand="${esc(canonBrand)}" title="Filtrar ranking por ${esc(canonBrand)}"><b>Marca</b>${esc(canonBrand)} ↗</button>` : ""}
-          ${ai.model ? `<span><b>Modelo</b>${esc(ai.model)}</span>` : ""}
-          ${ai.origin ? `<span><b>Origen</b>${esc(ai.origin)}</span>` : ""}
-          ${sameModelCount > 1 ? `<button type="button" class="ident-btn accent" data-act="filter-model" data-model="${esc(ai.std_name)}" title="Ver todos los avisos de este modelo en el ranking">⇄ ${sameModelCount} iguales</button>` : ""}
-        </div>` : ""}
-        ${DECISION[ai.decision] ? `<div class="decision d-${ai.decision}"><b>${esc(llmName(ai))}: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>` : ""}
-        ${showSummary ? `<p class="ai-summary">${esc(ai.summary)}</p>` : ""}
-        <div id="ai-analysis" class="ai-analysis">${analysisHTML(l)}</div>
-        <div class="lists">${list("A favor", ai.pros, "pros")}${list("En contra", ai.cons, "cons")}</div>
-        ${ai.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
-        ${ai.negotiation ? `<div class="nego"><b>💬 Negociación:</b> ${esc(ai.negotiation)}</div>` : ""}
-        ${list("Preguntas para el vendedor", ai.questions_for_seller, "block")}
-        <details class="modal-acc">
-          <summary><span>Ficha técnica${f?.nombre ? ` · ${esc(f.nombre)}` : ""}</span>${specPreview ? `<small class="muted">${esc(specPreview)}</small>` : ""}</summary>
-          <div class="modal-acc-body">${fichaHTML(l)}${factsHTML(l)}</div>
-        </details>
-        <details class="modal-acc">
-          <summary><span>Desglose del puntaje y agentes</span><small class="muted">${Math.round(l.ai_score || 0)}/100</small></summary>
-          <div class="modal-acc-body">${breakdownHTML(ai.breakdown)}${teamHTML(l)}${ai.fit ? `<div class="block" style="margin-top:10px"><h4>Calce con tu perfil</h4><div style="font-size:13.5px;line-height:1.5">${esc(ai.fit)}</div></div>` : ""}</div>
-        </details>
-      </div>`;
-      })() : `<div class="ai-box"><div class="ai-head"><h3>Análisis de Guitar Hub</h3></div>
-        <p class="ai-summary muted">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p></div>`}
+        const identRow = [canonBrand, ai?.model, ai?.origin].some(Boolean) || sameModelCount > 1 ? `<div class="ident compact">
+          ${canonBrand ? `<button type="button" class="ident-btn" data-act="filter-brand" data-brand="${esc(canonBrand)}" title="Filtrar ranking por ${esc(canonBrand)}">${esc(canonBrand)} ↗</button>` : ""}
+          ${ai?.model ? `<span>${esc(ai.model)}</span>` : ""}
+          ${ai?.origin ? `<span>${esc(ai.origin)}</span>` : ""}
+          ${sameModelCount > 1 ? `<button type="button" class="ident-btn accent" data-act="filter-model" data-model="${esc(ai.std_name)}">⇄ ${sameModelCount} iguales</button>` : ""}
+        </div>` : "";
 
-      ${l.description ? (l.description.length > 260 ? `<details class="modal-acc">
-        <summary><span>Descripción del vendedor</span><small class="muted">${l.description.length} caracteres</small></summary>
-        <div class="modal-acc-body"><pre class="desc">${esc(l.description)}</pre></div>
-      </details>` : `<div class="block"><h4>Descripción del vendedor</h4><pre class="desc">${esc(l.description)}</pre></div>`) : ""}
-
-      ${attrs.length ? `<details class="modal-acc"><summary><span>Características del aviso</span><small class="muted">${attrs.length} datos</small></summary><div class="modal-acc-body"><dl class="attrs">${attrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></details>` : ""}
-      ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
-
-      ${notesForumHTML(l)}
+        let tabBody = "";
+        if (activeTab === "resumen") {
+          const decisionBox = ai && DECISION[ai.decision]
+            ? `<div class="decision d-${ai.decision}"><b>${esc(llmName(ai))}: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>`
+            : ai?.summary
+              ? `<p class="ai-summary" style="margin:0">${esc(ai.summary)}</p>`
+              : `<p class="muted" style="margin:0;font-size:13px">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p>`;
+          tabBody = `<div class="mtab-pane">
+            ${identRow}
+            ${decisionBox}
+            ${buyPlanCompactHTML(l)}
+            ${ai ? `<div class="lists">${list("A favor", (ai.pros || []).slice(0, 4), "pros")}${list("En contra", (ai.cons || []).slice(0, 4), "cons")}</div>` : ""}
+            ${ai?.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
+            ${ai && ai.verdict !== "no_es_guitarra" ? `<div class="resumen-foot">
+              ${hasFullAna
+                ? `<button type="button" class="btn sm ghost" data-mtab="ficha">📖 Leer análisis completo y ficha →</button>`
+                : `<button type="button" class="btn sm ghost" data-act="explain-open">✦ Generar análisis a fondo</button>`}
+              ${l.description ? `<button type="button" class="btn sm ghost" data-mtab="ficha">Ver descripción</button>` : ""}
+            </div>` : ""}
+          </div>`;
+        } else if (activeTab === "economista") {
+          tabBody = `<div class="mtab-pane">
+            ${buyPlanHTML(l)}
+            ${ai?.negotiation ? `<div class="nego"><b>💬 Táctica sugerida:</b> ${esc(ai.negotiation)}</div>` : ""}
+            ${list("Preguntas clave para negociar", ai?.questions_for_seller, "block")}
+            ${breakdownHTML(ai?.breakdown)}
+            ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
+          </div>`;
+        } else if (activeTab === "ficha") {
+          tabBody = `<div class="mtab-pane">
+            <div id="ai-analysis" class="ai-analysis">${analysisHTML(l)}</div>
+            <div class="ficha-panel"><h4>Especificaciones del modelo${l.ficha?.nombre ? ` · ${esc(l.ficha.nombre)}` : ""}</h4>${fichaHTML(l)}${factsHTML(l)}</div>
+            ${l.description ? `<div class="block"><h4>Descripción del vendedor</h4><pre class="desc">${esc(l.description)}</pre></div>` : ""}
+            ${attrs.length ? `<details class="modal-acc"><summary><span>Características del aviso</span><small class="muted">${attrs.length} datos</small></summary><div class="modal-acc-body"><dl class="attrs">${attrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></details>` : ""}
+            ${teamHTML(l)}
+          </div>`;
+        } else {
+          tabBody = `<div class="mtab-pane">
+            ${notesForumHTML(l)}
+            ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
+          </div>`;
+        }
+        return tabBar + tabBody;
+      })()}
     </div>`;
 }
 
@@ -2497,6 +2533,12 @@ function bind() {
     if (e.target.closest("[data-close]")) return closeModal();
     const mnav = e.target.closest("[data-mnav]");
     if (mnav) return stepModalListing(Number(mnav.dataset.mnav));
+    const mtab = e.target.closest("[data-mtab]");
+    if (mtab && state.current) {
+      state.modalTab = mtab.dataset.mtab;
+      renderModal();
+      return;
+    }
     const g = e.target.closest("[data-gal]");
     if (g) return setPhoto(state.photoIdx + Number(g.dataset.gal));
     const t = e.target.closest("[data-idx]");
@@ -2636,7 +2678,15 @@ function bind() {
     }
     if (act === "reprice") {
       btn.closest(".action-more")?.removeAttribute("open");
+      state.modalTab = "economista";
       startJob(`/api/listings/${encodeURIComponent(state.current.id)}/reprice`);
+      renderModal();
+      return;
+    }
+    if (act === "explain-open") {
+      state.modalTab = "ficha";
+      renderModal();
+      explain(state.current.id, true);
       return;
     }
     if (act === "filter-brand") {

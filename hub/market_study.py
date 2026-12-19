@@ -886,7 +886,8 @@ def buying_strategy(
         reasons.append("vendedor ya bajó el precio")
     if liq == "baja":
         extra_disc += 0.02
-        reasons.append("segmento de liquidez baja")
+        if not reasons:
+            reasons.append("mercado poco líquido")
 
     if extra_disc >= 0.06:
         palanca = "alta"

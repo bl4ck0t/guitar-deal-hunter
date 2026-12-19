@@ -776,7 +776,7 @@ def trade_photo(tid: int, name: str):
     p = trade.photo_path(tid, name)
     if not p:
         raise HTTPException(404, "Foto no encontrada")
-    return FileResponse(p)
+    return FileResponse(p, media_type=photos.guess_type(p))
 
 
 @app.post("/api/trades/{tid}/messages")

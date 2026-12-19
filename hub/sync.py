@@ -215,7 +215,7 @@ def apply_push_payload(payload: dict) -> dict:
             key = str(p.get("key") or "")
             ctype = str(p.get("ctype") or "image/webp")
             raw = base64.b64decode(p["b64"].encode("ascii"))
-            if key and 200 <= len(raw) <= 150_000:
+            if key and 200 <= len(raw) <= 260_000:
                 blobs.append((key, ctype, raw))
         except Exception:
             continue
@@ -356,6 +356,33 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
                         raw = buf.getvalue()
                         if 500 <= len(raw) <= 220_000:
                             photos_payload.append({"key": skey, "ctype": "image/webp", "b64": base64.b64encode(raw).decode("ascii")})
+                    except Exception:
+                        continue
+
+        # Exporta también fotos locales de Permutas (`hub-data/permutas/<tid>/*`) para verlas en la nube/celular.
+        trades_dir = config.DATA_DIR / "permutas"
+        if trades_dir.is_dir():
+            for td in sorted(trades_dir.iterdir()):
+                if not td.is_dir() or not td.name.isdigit():
+                    continue
+                for fp in sorted(td.iterdir()):
+                    if not fp.is_file() or fp.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+                        continue
+                    pkey = f"permuta:{td.name}/{fp.name}"
+                    if pkey in existing_photo_keys:
+                        continue
+                    try:
+                        from io import BytesIO
+                        from PIL import Image
+
+                        with Image.open(fp) as im:
+                            im = im.convert("RGB")
+                            im.thumbnail((960, 960))
+                            buf = BytesIO()
+                            im.save(buf, "WEBP", quality=80, method=4)
+                        raw = buf.getvalue()
+                        if 500 <= len(raw) <= 240_000:
+                            photos_payload.append({"key": pkey, "ctype": "image/webp", "b64": base64.b64encode(raw).decode("ascii")})
                     except Exception:
                         continue
 

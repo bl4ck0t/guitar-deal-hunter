@@ -186,8 +186,11 @@ def fetch_cached(url: str) -> tuple[Path, str] | None:
     p = urlparse(url) if isinstance(url, str) else None
     if p and p.scheme == "https" and p.hostname == TRADE_HOST:
         m = re.fullmatch(r"/(\d+)/(\d{1,3}\.(?:jpg|png|webp))", p.path)
-        from .config import DATA_DIR
-        f = DATA_DIR / "permutas" / m[1] / m[2] if m else None
+        if not m:
+            return None
+        from . import trade
+
+        f = trade.photo_path(int(m[1]), m[2])
         return (f, guess_type(f)) if f and f.is_file() else None
     if not allowed(url):
         return None

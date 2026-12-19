@@ -356,6 +356,24 @@ class AndroidApkDeliveryTests(unittest.TestCase, _TempDbMixin):
             self.assertEqual(r_dl.headers["content-type"], "application/vnd.android.package-archive")
             self.assertEqual(r_dl.content, fake_apk)
 
+    def test_permuta_photo_restores_from_cloud_photo_blobs(self) -> None:
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), (80, 120, 200)).save(buf, "WEBP")
+        webp_bytes = buf.getvalue()
+        db.save_photo_blobs([("permuta:1/5.jpg", "image/webp", webp_bytes)])
+
+        client = TestClient(server.app)
+        r_img = client.get("/img", params={"u": "https://permuta.local/1/5.jpg"})
+        self.assertEqual(r_img.status_code, 200)
+        self.assertEqual(r_img.headers["content-type"], "image/webp")
+        self.assertEqual(r_img.content, webp_bytes)
+
+        r_trade = client.get("/api/trades/1/fotos/5.jpg")
+        self.assertEqual(r_trade.status_code, 200)
+        self.assertEqual(r_trade.headers["content-type"], "image/webp")
+
 
 if __name__ == "__main__":
     unittest.main()

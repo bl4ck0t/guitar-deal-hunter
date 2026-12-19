@@ -43,8 +43,22 @@ def save_photos(tid: int, start: int, items: list[str]) -> list[str]:
 
 
 def photo_path(tid: int, name: str) -> Path | None:
-    p = PHOTO_DIR / str(tid) / name
-    return p if re.fullmatch(r"\d{1,3}\.(jpg|png|webp)", name) and p.is_file() else None
+    if not re.fullmatch(r"\d{1,3}\.(jpg|png|webp)", name):
+        return None
+    from . import config
+
+    base = config.DATA_DIR / "permutas"
+    p = base / str(tid) / name
+    if p.is_file():
+        return p
+    # Respaldo nube (Render + Supabase): restaura desde `photo_blobs` sincronizados desde el PC.
+    blob = db.get_photo_blob(f"permuta:{tid}/{name}")
+    if blob:
+        raw, _ctype = blob
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(raw)
+        return p
+    return None
 
 
 def _photos(trade: dict, tid: int) -> list[tuple[int, str]]:

@@ -848,6 +848,46 @@ class ImportsTest(unittest.TestCase):
         # c1 y c3 están a >12% de distancia: nunca quedan en el mismo grupo por encadenamiento
         self.assertNotEqual(by_id["c1"].get("dup_group") or "x", by_id["c3"].get("dup_group") or "y")
 
+    def test_standardize_name_preserves_esp_ltd_and_stats_consistency(self) -> None:
+        from hub import misetup, scoring
+
+        # ESP LTD nunca debe quedar capitalizado como «Esp Ltd»
+        std, _ = scoring.standardize_name({"title": "ESP LTD EC-1000", "ai": {"brand": "ESP LTD", "model": "EC-1000 Deluxe", "verdict": "buena"}})
+        self.assertEqual(std, "ESP LTD EC-1000 Deluxe")
+
+        # Favorito oculto NO debe contarse en stats.favorites; baja a precio abreviado (<10k) NO cuenta en stats.dropped
+        r1, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "cons-1",
+            "url": "https://www.facebook.com/marketplace/item/888001/",
+            "title": "Ibanez RG550",
+            "price": 900_000,
+            "currency": "CLP",
+        }, "ibanez")
+        db.update_listing(r1["id"], favorite=True, hidden=True)
+        r2, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "cons-2",
+            "url": "https://www.facebook.com/marketplace/item/888002/",
+            "title": "Ibanez RG421",
+            "price": 300_000,
+            "currency": "CLP",
+        }, "ibanez")
+        db.update_price(r2["id"], 650)  # precio abreviado (<10k)
+        st = db.stats(scope="local")
+        self.assertEqual(st["favorites"], 0)
+        self.assertEqual(st["dropped"], 0)
+
+        # Foto de Mi setup guardada en photo_blobs se restaura automáticamente cuando falta en disco (modo nube)
+        fname = "a1b2c3d4_ff0011.png"
+        fake_webp = b"RIFF\x18\x00\x00\x00WEBPVP8 " + (b"z" * 100)
+        db.save_photo_blobs([(f"setup:{fname}", "image/webp", fake_webp)])
+        restored = misetup.photo_path("a1b2c3d4", fname)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.read_bytes(), fake_webp)
+        from hub import photos
+        self.assertEqual(photos.guess_type(restored), "image/webp")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -474,23 +474,46 @@ def set_cover_photo(
     return view()
 
 
+def _materialize_setup_blob(fname: str) -> Path | None:
+    """En modo nube (Render), restaura una foto de Mi setup desde `photo_blobs` (Supabase) a disco local."""
+    if not _OWN_PHOTO_RE.fullmatch(fname):
+        return None
+    blob = db.get_photo_blob(f"setup:{fname}")
+    if not blob:
+        return None
+    data, _ctype = blob
+    folder = _photo_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / fname
+    try:
+        dest.write_bytes(data)
+        return dest if dest.is_file() else None
+    except OSError:
+        return None
+
+
 def photo_path(gid: str, name: str | None = None) -> Path | None:
     folder = _photo_dir()
-    if not re.fullmatch(r"[0-9a-f]{8}", gid) or not folder.is_dir():
+    if not re.fullmatch(r"[0-9a-f]{8}", gid):
         return None
     if name:
         clean = str(name).split("?", 1)[0]
         if not _OWN_PHOTO_RE.fullmatch(clean) or not clean.startswith(gid):
             return None
         p = folder / clean
-        return p if p.is_file() else None
+        if p.is_file():
+            return p
+        return _materialize_setup_blob(clean)
     g = next((x for x in guitars() if x["id"] == gid), None)
     if g:
         for fn in _own_photo_names(g):
             p = folder / fn
             if p.is_file():
                 return p
-    return next(iter(sorted(folder.glob(f"{gid}*.*"))), None)
+            restored = _materialize_setup_blob(fn)
+            if restored:
+                return restored
+    return next(iter(sorted(folder.glob(f"{gid}*.*"))), None) if folder.is_dir() else None
 
 
 def _is_tiny_fb_thumb(url: str) -> bool:

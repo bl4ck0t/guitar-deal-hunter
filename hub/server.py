@@ -794,7 +794,7 @@ def setup_photo_file(gid: str):
     p = misetup.photo_path(gid)
     if not p:
         raise HTTPException(404, "Sin foto")
-    return FileResponse(p)
+    return FileResponse(p, media_type=photos.guess_type(p))
 
 
 @app.get("/api/setup/{gid}/foto/{name}")
@@ -802,7 +802,7 @@ def setup_photo_named(gid: str, name: str):
     p = misetup.photo_path(gid, name)
     if not p:
         raise HTTPException(404, "Sin foto")
-    return FileResponse(p)
+    return FileResponse(p, media_type=photos.guess_type(p))
 
 
 @app.delete("/api/setup/{gid}/foto/{name}")

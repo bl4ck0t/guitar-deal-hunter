@@ -330,10 +330,39 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
         trades_rows = [{"id": t["id"], "at": t["at"], "data": db.get_trade(t["id"])} for t in db.list_trades()]
         send_settings = {k: v for k, v in db.get_settings().items() if k not in _LOCAL_ONLY_SETTINGS}
 
-        # Exporta miniaturas WebP solo de las mejores 140 guitarras de Facebook que aún no estén en la nube
+        # Exporta primero fotos locales de «Mi setup» (nunca se pierden en la nube / celular)
+        from . import misetup
+
+        photos_payload = []
+        setup_dir = misetup._photo_dir()
+        if setup_dir.is_dir():
+            for g in send_settings.get("my_guitars") or []:
+                for fname in misetup._own_photo_names(g):
+                    skey = f"setup:{fname}"
+                    if skey in existing_photo_keys:
+                        continue
+                    fp = setup_dir / fname
+                    if not fp.is_file():
+                        continue
+                    try:
+                        from io import BytesIO
+                        from PIL import Image
+
+                        with Image.open(fp) as im:
+                            im = im.convert("RGB")
+                            im.thumbnail((960, 960))
+                            buf = BytesIO()
+                            im.save(buf, "WEBP", quality=80, method=4)
+                        raw = buf.getvalue()
+                        if 500 <= len(raw) <= 220_000:
+                            photos_payload.append({"key": skey, "ctype": "image/webp", "b64": base64.b64encode(raw).decode("ascii")})
+                    except Exception:
+                        continue
+
+        # Exporta miniaturas WebP de las mejores 140 guitarras de Facebook que aún no estén en la nube
         fb_top = [l for l in listings if l.get("source") == "facebook" and not l.get("hidden") and not (l.get("attributes") or {}).get("Vendido") and l.get("photos")]
         fb_top.sort(key=lambda l: (-(1 if l.get("favorite") else 0), -(l.get("ai_score") or 0)))
-        photos_payload = []
+        fb_added = 0
         for l in fb_top[:140]:
             cover_url = l["photos"][0]
             pkey = photos.photo_key(cover_url)
@@ -343,7 +372,8 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
             if exported:
                 k, ctype, raw = exported
                 photos_payload.append({"key": k, "ctype": ctype, "b64": base64.b64encode(raw).decode("ascii")})
-                if len(photos_payload) >= 60:  # por lote para mantener subidas rápidas (<1.5 MB)
+                fb_added += 1
+                if fb_added >= 60:  # por lote para mantener subidas rápidas (<1.5 MB)
                     break
 
         payload = {

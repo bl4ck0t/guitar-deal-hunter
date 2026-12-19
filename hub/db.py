@@ -131,7 +131,7 @@ def _scope_sql(scope: str | None) -> str | None:
 
 
 NOT_SOLD = "json_extract(attributes, '$.Vendido') IS NULL"
-DROPPED = "source<>'permuta' AND json_array_length(price_history)>1 AND price < json_extract(price_history, '$[#-2].price')"
+DROPPED = "source<>'permuta' AND price >= 10000 AND COALESCE(json_extract(ai, '$.verdict'), '') <> 'sospechosa' AND json_array_length(price_history)>1 AND json_extract(price_history, '$[#-2].price') >= 10000 AND price < json_extract(price_history, '$[#-2].price')"
 
 JSON_FIELDS = ("photos", "attributes", "queries", "price_history", "ai", "seen", "cover", "note_thread")
 
@@ -702,8 +702,8 @@ def save_photo_blobs(blobs: list[tuple[str, str, bytes]]) -> int:
             [(k, ct, data, ts) for k, ct, data in blobs],
         )
         c.execute(
-            "DELETE FROM photo_blobs WHERE key NOT IN "
-            "(SELECT key FROM photo_blobs ORDER BY updated_at DESC LIMIT 260)"
+            "DELETE FROM photo_blobs WHERE key NOT LIKE 'setup:%' AND key NOT IN "
+            "(SELECT key FROM photo_blobs WHERE key NOT LIKE 'setup:%' ORDER BY updated_at DESC LIMIT 260)"
         )
         _commit(c)
     return len(blobs)
@@ -1167,7 +1167,7 @@ def stats(scope: str = "") -> dict:
         ranked = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND ai IS NOT NULL AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
         pending = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND ai_stale=1 AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
         deals = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} AND json_extract(ai,'$.verdict') IN ('ganga','muy_buena') AND ai_score>=60").fetchone()[0]
-        favs = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND favorite=1{extra}").fetchone()[0]
+        favs = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND favorite=1{extra}").fetchone()[0]
         discarded = c.execute(f"SELECT COUNT(*) FROM listings WHERE NOT ({IS_GUITAR}) AND hidden=0{extra}").fetchone()[0]
         dropped = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} AND {DROPPED}").fetchone()[0]
         tracking = c.execute(f"SELECT COUNT(*) FROM listings WHERE stage IS NOT NULL AND hidden=0{extra}").fetchone()[0]

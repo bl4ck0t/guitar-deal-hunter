@@ -203,14 +203,20 @@ def standardize_name(listing: dict, ficha: dict | None = None) -> tuple[str | No
         return None, None
 
     b_low = _norm_ascii(brand)
-    if b_low == "ltd":
+    if b_low in ("ltd", "esp ltd", "esp/ltd", "esp - ltd"):
         brand = "ESP LTD"
-    elif b_low == "esp":
+    elif b_low in ("esp", "esp e-ii", "e-ii"):
         brand = "ESP"
     elif b_low == "prs":
         brand = "PRS"
-    elif b_low == "fgn":
+    elif b_low in ("fgn", "fgn fujigen", "fujigen"):
         brand = "FGN"
+    elif b_low == "evh":
+        brand = "EVH"
+    elif b_low in ("g&l", "g & l"):
+        brand = "G&L"
+    elif b_low in ("bc rich", "b.c. rich"):
+        brand = "B.C. Rich"
     elif brand.isupper() and len(brand) > 3:
         brand = brand.title()
 

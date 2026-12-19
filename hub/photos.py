@@ -606,4 +606,14 @@ def export_webp_thumb(url: str, side: int = 480) -> tuple[str, str, bytes] | Non
 
 
 def guess_type(path: Path) -> str:
+    try:
+        head = path.read_bytes()[:12]
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp"
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            return "image/png"
+        if head[:2] == b"\xff\xd8":
+            return "image/jpeg"
+    except OSError:
+        pass
     return mimetypes.guess_type(path.name)[0] or "image/jpeg"

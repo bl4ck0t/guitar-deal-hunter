@@ -247,7 +247,8 @@ function delta(l) {
 }
 
 const lastDrop = (l) => {
-  const h = (l.price_history || []).filter((x) => x.price);
+  if (!realPrice(l) || l.source === "permuta") return 0;
+  const h = (l.price_history || []).filter((x) => x.price >= 10000);
   const [a, b] = h.slice(-2);
   return b && b.price < a.price ? Math.round((1 - b.price / a.price) * 100) : 0;
 };
@@ -587,7 +588,10 @@ function visible() {
   const rows = (state.dedupe && !state.filters.q) ? dedupeRows(raw) : raw;
   const top = (l) => (offered(l) ? 0 : 1);
   if (state.filters.sort !== "score") return rows.sort((a, b) => top(a) - top(b));
-  if (state.tab === "gangas") return rows.sort((a, b) => top(a) - top(b) || discount(b) - discount(a));
+  if (state.tab === "gangas") {
+    const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
+    return rows.sort((a, b) => top(a) - top(b) || backed(a) - backed(b) || discount(b) - discount(a));
+  }
   if (state.tab === "bajaron") return rows.sort((a, b) => top(a) - top(b) || lastDrop(b) - lastDrop(a) || (b.ai_score ?? 0) - (a.ai_score ?? 0));
   // Primero las que te ofrecen en permuta; después las que recomienda la decisión final; el resto, por puntaje.
   const first = (l) => (l.ai?.decision === "ver" ? rank(l) : 100);
@@ -633,7 +637,7 @@ async function loadStats(scope = state.market) {
   $("#stats").innerHTML = `
     <div class="stat clickable" data-stat-act="all" title="Mostrar todos los avisos sin filtros"><div class="v">${s.total}</div><div class="l">${esc(totalSub)}</div></div>
     <div class="stat"><div class="v">${s.ranked}</div><div class="l">Avisos analizados</div></div>
-    <div class="stat hl clickable" data-stat-act="deals" title="Ir a las gangas y mejores precios detectados"><div class="v">${s.deals}</div><div class="l">Buen precio y para ti</div></div>
+    <div class="stat hl clickable" data-stat-act="deals" title="Avisos ≥60 pts con descuento comprobado por precios reales (certeza alta o media)"><div class="v">${s.deals}</div><div class="l">Buen precio comprobado</div></div>
     <div class="stat clickable${state.filters.favorites ? " active" : ""}" data-stat-act="fav" title="Filtrar solo tus favoritos"><div class="v">${s.favorites}</div><div class="l">Favoritos</div></div>
     <div class="stat"><div class="v" style="font-size:18px;padding-top:6px">${s.last_run ? timeAgo(s.last_run) : "nunca"}</div><div class="l">${lastLabel}</div></div>`;
   const btn = $("#btn-rank");
@@ -1996,6 +2000,8 @@ function bind() {
   document.addEventListener("click", (e) => {
     const go = e.target.closest("[data-goto]");
     if (go) { e.preventDefault(); setView(go.dataset.goto); }
+    const fm = $(".filter-more");
+    if (fm?.open && !fm.contains(e.target)) fm.open = false;
   });
 
   $("#btn-refresh").addEventListener("click", () => startJob("/api/refresh"));

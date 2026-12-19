@@ -993,15 +993,18 @@ function cardHTML(l) {
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
         <span class="price">${clp(l.price)}</span>${abbrPriceChip(l)}${fxChip(l)}${delta(l)}${reachChip(l)}
+      </div>
+      <div class="card-meta-row">
         ${ai?.fair_price_clp ? (() => {
           const isLanded = isInternational(l) && ai.fair_basis === "landed";
           const tipParts = [];
           if (ai.fair_abroad_usd) tipParts.push(`Usada afuera ≈ US$${Math.round(ai.fair_abroad_usd).toLocaleString("en-US")}`);
           if (ai.fair_chile_clp) tipParts.push(`Ref. Chile ≈ ${clp(ai.fair_chile_clp)}`);
+          if (ai.price_basis?.nueva_clp) tipParts.push(`Nueva tienda ≈ ${clp(ai.price_basis.nueva_clp)}`);
           const tip = tipParts.length ? ` title="${esc(tipParts.join(" · "))}"` : "";
-          return `<span class="fair"${tip}>${isLanded ? "justo imp." : "justo"} ≈ ${clp(ai.fair_price_clp)}${sure(ai) ? "" : " · sin comprobar"}</span>`;
+          return `<span class="fair"${tip}>${isLanded ? "justo imp." : "justo"} ${clp(ai.fair_price_clp)}${sure(ai) ? "" : " · est."}</span>`;
         })() : ""}
-        ${ai && DECISION[ai.decision] ? `<span class="ver yes" title="${esc(ai.decision_why || "")}">★ ${esc(llmName(ai))}: ${DECISION[ai.decision][0].toLowerCase()}</span>` : ai && (l.ai_score || 0) >= 60 ? (ai.verified ? `<span class="ver yes" title="Contrastada con datos investigados en internet y sus fotos">✓ Verificada</span>` : `<span class="ver" title="Nota preliminar, solo con el texto del aviso">Sin verificar</span>`) : ""}
+        ${ai && DECISION[ai.decision] ? `<span class="ver yes" title="${esc(`${llmName(ai)}: ${ai.decision_why || ""}`)}">★ ${esc(DECISION[ai.decision][0])}</span>` : ai && (l.ai_score || 0) >= 60 ? (ai.verified ? `<span class="ver yes" title="Contrastada con datos investigados en internet y sus fotos">✓ Verificada</span>` : `<span class="ver" title="Nota preliminar, solo con el texto del aviso">Preliminar</span>`) : ""}
       </div>
       ${ai ? `<div class="card-sum">${esc(ai.headline || ai.summary)}</div>` : ""}
       <div class="card-foot"><span>${isInternational(l) ? "🌍" : "📍"} ${esc(l.location || "Sin ubicación")}</span><span>${timeAgo(l.posted_at || l.first_seen)}</span></div>
@@ -1310,54 +1313,90 @@ function teamHTML(l) {
   return rows.length ? `<details class="team"><summary>Informe de cada agente (${rows.length})</summary><dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl></details>` : "";
 }
 
+function buyPlanHTML(l) {
+  const bp = l.buy_plan;
+  const b = l.ai?.price_basis || {};
+  const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
+  const canReprice = !state.cloud && Boolean(l.ai && l.ai.verdict !== "no_es_guitarra");
+  if (!bp) {
+    if (!canReprice) return "";
+    return `<div class="econ-card">
+      <div class="econ-head">
+        <div>
+          <span class="eyebrow" style="margin:0">💼 ECONOMISTA · PLAN DE COMPRA</span>
+          <p class="muted" style="margin:4px 0 0;font-size:12.5px">Sin referencia suficiente todavía. Pídele al Economista que investigue ventas usadas y precio nueva en tienda.</p>
+        </div>
+        <button type="button" class="btn sm primary" data-act="reprice" ${state.jobRunning ? "disabled" : ""}>💼 Tasar con Economista</button>
+      </div>
+    </div>`;
+  }
+  const palCls = bp.palanca === "alta" ? "pos" : bp.palanca === "media" ? "mid" : "warn";
+  const palLabel = bp.palanca === "alta" ? "Palanca alta" : bp.palanca === "media" ? "Palanca media" : "Palanca baja";
+  const retailBit = bp.nueva_clp
+    ? `Nueva tienda: <b>${clp(bp.nueva_clp)}</b>${bp.nueva_url && host(bp.nueva_url) ? ` (<a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>)` : ""}${bp.tope_nueva ? ` <span class="basis-cap">techo aplicado</span>` : ""}`
+    : "";
+  const bandBit = Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2
+    ? `Chile ${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`
+    : "";
+  const metaBits = [
+    esc(bp.segmento),
+    bandBit ? esc(bandBit) : "",
+    `liquidez ${esc(bp.liquidez)}`,
+    `retención ${esc(bp.retencion)}`,
+    `certeza ${esc(bp.certeza)}`,
+  ].filter(Boolean).join(" · ");
+  const ask = l.price || 0;
+  const openDisc = ask > 0 && bp.abrir_en < ask ? `−${Math.round(((ask - bp.abrir_en) / ask) * 100)}%` : "";
+
+  return `<div class="econ-card">
+    <div class="econ-head">
+      <div class="econ-title-wrap">
+        <span class="eyebrow" style="margin:0">💼 ECONOMISTA · PLAN DE COMPRA</span>
+        <span class="study-regime ${palCls}" title="${esc(bp.palanca_razon || "")}">${esc(palLabel)}</span>
+      </div>
+      ${canReprice ? `<button type="button" class="btn sm ghost" data-act="reprice" ${state.jobRunning ? "disabled" : ""} title="Busca ventas usadas recientes y precio nueva en tienda (Chile/global) para recalibrar esta guitarra">↻ Re-tasar (IA)</button>` : ""}
+    </div>
+    <div class="econ-kpis">
+      <div class="econ-kpi primary">
+        <small>Abrir oferta en</small>
+        <b>${clp(bp.abrir_en)}</b>
+        <span>${openDisc ? `${openDisc} vs pedido` : "oferta base"}</span>
+      </div>
+      <div class="econ-kpi">
+        <small>Tope máximo</small>
+        <b>${clp(bp.tope_max)}</b>
+        <span>${bp.tope_nueva ? "acotado bajo nueva" : "límite disciplinado"}</span>
+      </div>
+      <div class="econ-kpi">
+        <small>Reventa rápida</small>
+        <b>${clp(bp.reventa_rapida)}</b>
+        <span>salida en efectivo</span>
+      </div>
+    </div>
+    <p class="econ-verdict">${esc(bp.veredicto)}</p>
+    <div class="econ-foot">
+      <span>${metaBits}${bp.palanca_razon ? ` · ${esc(bp.palanca_razon)}` : ""}</span>
+      ${retailBit ? `<span class="econ-retail">${retailBit}</span>` : ""}
+      ${b.usd?.length ? `<span class="muted">Ref. afuera: US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} avisos en Chile` : ""}</span>` : b.avisos ? `<span class="muted">Ref. local: ${b.avisos} avisos en Chile (mediana ${clp(b.mediana)})</span>` : ""}
+    </div>
+  </div>`;
+}
+
 // Lo que se sabe del modelo, de dónde salió y con qué se calculó el precio.
 function fichaHTML(l) {
-  const f = l.ficha, b = l.ai?.price_basis;
-  const intlBasis = b?.scope === "international" || l.ai?.fair_basis === "landed";
-  const price = b ? [
-    b.avisos ? `${b.avisos} avisos en Chile (mediana ${clp(b.mediana)})` : "",
-    b.avisos_intl ? `${b.avisos_intl} avisos internacionales (mediana US$${Math.round(b.mediana_usd).toLocaleString("en-US")})` : "",
-    b.usd?.length ? `usada afuera a US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")} (dólar a ${clp(b.dolar)}${intlBasis ? " + costos de importación" : b.factor && b.factor !== 1 ? `, ajustado ×${String(b.factor).replace(".", ",")} porque en Chile se pide ${b.factor > 1 ? "más" : "menos"}` : ""})` : "",
-  ].filter(Boolean).join(" y ") : "";
+  const f = l.ficha;
   const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
-  const retailLine = b?.nueva_clp ? (() => {
-    const srcTag = b.nueva_src === "chile" ? "tienda Chile" : "retail global";
-    const pct = b.ratio_usado ? Math.round(b.ratio_usado * 100) : 70;
-    const link = b.nueva_url && host(b.nueva_url) ? ` (<a href="${esc(b.nueva_url)}" target="_blank" rel="noopener">${esc(host(b.nueva_url))}</a>)` : "";
-    const cap = b.tope_nueva ? ` <span class="basis-cap">techo aplicado bajo nueva</span>` : "";
-    return `<p class="basis basis-retail"><b>Referencia nueva (${srcTag}):</b> ${clp(b.nueva_clp)}${link} · objetivo usado ~${pct}%${cap}.</p>`;
-  })() : "";
-  const segLine = b?.segmento ? (() => {
-    const band = Array.isArray(b.banda_segmento) && b.banda_segmento.length === 2
-      ? ` · rango usado Chile ${clp(b.banda_segmento[0])}–${clp(b.banda_segmento[1])}`
-      : "";
-    const nTag = b.muestras_segmento ? ` (${b.muestras_segmento} avisos)` : "";
-    const metaParts = [
-      b.liquidez_segmento ? `liquidez ${b.liquidez_segmento}` : "",
-      b.retencion_segmento ? `retención ${b.retencion_segmento}` : "",
-      b.spread_negociacion ? `margen negociación ~${Math.round(b.spread_negociacion * 100)}%` : "",
-    ].filter(Boolean);
-    const metaTag = metaParts.length ? ` · ${metaParts.join(" · ")}` : "";
-    const adj = b.ajustado_segmento ? " · ajustado hacia banda del segmento" : "";
-    const note = b.nota_segmento ? `<br><span class="muted">${esc(b.nota_segmento)}</span>` : "";
-    return `<p class="basis basis-seg"><b>Segmento de mercado:</b> ${esc(b.segmento)}${band}${nTag}${esc(metaTag)}${adj}.${note}</p>`;
-  })() : "";
-  const fairLabel = intlBasis ? "Precio justo importada" : "Precio justo";
-  const basis = `<p class="basis">${price ? `<b>${fairLabel} según</b> ${esc(price)}${intlBasis && !b.usd?.length ? " + costos de importación" : ""}${b.otra_version ? ". Este aviso parece otra versión del modelo, así que se tasó aparte" : ""}.`
-    : b?.nueva_clp ? `<b>${fairLabel} estimado</b> desde precio nueva en tienda (${clp(b.nueva_clp)} × ${Math.round((b.ratio_usado || 0.7) * 100)}%).`
-    : `<b>${fairLabel} estimado</b>: no hay todavía avisos ni precios investigados que lo respalden.`}</p>${retailLine}${segLine}<p class="basis">${{ alta: "<b>Certeza alta:</b> varios precios recientes de esta versión coinciden.", media: "<b>Certeza media:</b> hay precios recientes, pero pocos o dispersos." }[b?.certeza]
-    || "<b>Certeza baja:</b> faltan precios recientes y comprobados de esta versión. No lo uses solo para negociar."}</p>`;
   const look = seenText(l.ai?.verified ? l.ai.seen : l.seen);
   const seen = look ? `<p class="seen"><b>En las fotos de este aviso:</b> ${esc(look)}</p>` : "";
-  if (!f) return `<div class="ficha"><h4>Datos del modelo</h4>${seen}<p class="muted">Aún no se investiga este modelo.</p>${basis}</div>`;
-  if (!f.ok) return `<div class="ficha"><h4>Datos del modelo</h4>${seen}<p class="warn">No encontré fuentes confiables de este modelo: confirma las especificaciones con el vendedor.</p>${basis}</div>`;
+  if (!f) return `<div class="ficha">${seen}<p class="muted">Aún no se investiga este modelo.</p></div>`;
+  if (!f.ok) return `<div class="ficha">${seen}<p class="warn">No encontré fuentes confiables de este modelo: confirma las especificaciones con el vendedor.</p></div>`;
   const rows = [["Cuerdas", f.cuerdas], ["Escala", f.escala], ["Multiescala", f.multiescala == null ? null : f.multiescala ? "Sí" : "No"], ["Puente", f.puente],
     ["Mástil", f.mastil], ["Pastillas de fábrica", f.pastillas], ["Origen", f.origen], ["Años", f.anios]].filter(([, v]) => v != null && v !== "");
   const links = (f.src || []).filter((u) => u.startsWith("https://") && host(u)).map((u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(host(u))}</a>`);
-  return `<div class="ficha"><h4>Datos del modelo${f.nombre ? ` · ${esc(f.nombre)}` : ""}</h4>${seen}
+  return `<div class="ficha">${seen}
     <dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(Array.isArray(v) ? v.join(", ") : v)}</dd>`).join("")}</dl>
-    ${f.ojo ? `<p class="warn">Ojo: ${esc(f.ojo)}</p>` : ""}${basis}
-    ${links.length ? `<p class="muted">Fuentes de las especificaciones, no del precio: ${links.join(" · ")}</p>` : ""}</div>`;
+    ${f.ojo ? `<p class="warn">Ojo: ${esc(f.ojo)}</p>` : ""}
+    ${links.length ? `<p class="muted" style="margin:6px 0 0;font-size:12px">Fuentes de especificaciones: ${links.join(" · ")}</p>` : ""}</div>`;
 }
 
 function valueBar(price, fair, intl = false) {
@@ -1548,53 +1587,71 @@ function renderModal() {
 
       ${importBreakdownHTML(l)}
 
-      <div class="actions">
+      <div class="actions modal-actions">
         ${l.source === "permuta" ? `<button class="btn primary" data-act="trade">Ver la permuta ⇄</button>` : `<a class="btn primary" href="${esc(l.url)}" target="_blank" rel="noopener">Abrir aviso ↗</a>`}
-        <button class="btn" data-act="price-edit" title="Corregir el precio manualmente y recalcular el puntaje sin gastar cuota IA">✎ Precio</button>
-        <button class="btn" data-act="fav">${l.favorite ? "★ En favoritos" : "☆ Favorito"}</button>
-        <button class="btn" data-act="verify" ${state.jobRunning || !ai ? "disabled" : ""}>✦ ${ai?.verified ? "Volver a verificar" : "Investigar y verificar"}</button>
-        <button class="btn ghost" data-act="hide">${l.hidden ? "Mostrar" : "Ocultar"}</button>
-        <button class="btn" data-act="msg">💬 Escribir al vendedor</button>
-        ${!state.cloud && ["facebook", "mercadolibre", "reverb"].includes(l.source) ? `<button class="btn" data-act="recheck" ${l.source !== "mercadolibre" && state.jobRunning ? "disabled" : ""} title="${l.source === "mercadolibre" ? "Abre el aviso en Mercado Libre para leer el precio y estado actuales" : "Vuelve a leer el aviso en vivo para ver si cambió el precio o se vendió"}">↻ Actualizar precio</button>` : ""}
-        <select id="stage" title="Seguimiento"><option value="">Seguimiento…</option>${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${l.stage === k ? "selected" : ""}>${v}</option>`).join("")}</select>
-        <button class="btn ghost" data-act="kind">${isGuitar(l) ? "No es guitarra eléctrica" : "Sí es guitarra eléctrica"}</button>
+        <button class="btn" data-act="fav" title="${l.favorite ? "Quitar de favoritos" : "Guardar en favoritos"}">${l.favorite ? "★ Favorito" : "☆ Favorito"}</button>
+        ${!state.cloud && ai && ai.verdict !== "no_es_guitarra" ? `<button class="btn" data-act="reprice" ${state.jobRunning ? "disabled" : ""} title="Ejecuta el Economista + Tasador para buscar ventas usadas y precio nueva en tienda">💼 Economista</button>` : ""}
+        <button class="btn" data-act="msg" title="Redactar mensaje de negociación para el vendedor">💬 Escribir</button>
+        <select id="stage" title="Estado de seguimiento"><option value="">Seguimiento…</option>${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${l.stage === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+        <details class="action-more">
+          <summary class="btn ghost" title="Más acciones">⋯</summary>
+          <div class="action-menu">
+            ${!state.cloud && ["facebook", "mercadolibre", "reverb"].includes(l.source) ? `<button type="button" data-act="recheck" ${l.source !== "mercadolibre" && state.jobRunning ? "disabled" : ""}>↻ Actualizar precio desde el aviso</button>` : ""}
+            <button type="button" data-act="price-edit">✎ Corregir precio manual</button>
+            <button type="button" data-act="verify" ${state.jobRunning || !ai ? "disabled" : ""}>✦ ${ai?.verified ? "Volver a verificar fotos y modelo" : "Investigar y verificar"}</button>
+            <button type="button" data-act="hide">${l.hidden ? "👁 Mostrar aviso" : "✕ Ocultar aviso"}</button>
+            <button type="button" class="danger-item" data-act="kind">${isGuitar(l) ? "No es guitarra eléctrica" : "Sí es guitarra eléctrica"}</button>
+          </div>
+        </details>
       </div>
 
       ${l.attributes?.Vendido ? `<div class="flags"><h4>Este aviso figura como vendido</h4></div>` : ""}
       ${twinsHTML(l)}
       <div id="seller-msg" class="seller-msg hidden"></div>
 
-      ${ai ? `
+      ${buyPlanHTML(l)}
+
+      ${ai ? (() => {
+        const f = l.ficha;
+        const specPreview = f?.ok
+          ? [f.cuerdas && `${f.cuerdas}c`, f.escala, f.mastil, f.puente?.split(" ")[0]].filter(Boolean).join(" · ")
+          : "";
+        const showSummary = ai.summary && (!DECISION[ai.decision] || ai.summary.trim().toLowerCase() !== (ai.decision_why || "").trim().toLowerCase());
+        return `
       <div class="ai-box">
         <div class="ai-head"><h3>Análisis de Guitar Hub</h3>
-          <span class="muted" style="font-size:12px">${esc(ai.llm || "")}${ai.verified ? ` · verificada${ai.n_photos ? " con fotos" : ", sin fotos nítidas"}` : " · sin verificar"} · ${timeAgo(ai.at)}</span></div>
+          <span class="muted" style="font-size:12px">${esc(ai.llm || "")}${ai.verified ? ` · verificada${ai.n_photos ? " con fotos" : ""}` : " · preliminar"} · ${timeAgo(ai.at)}</span></div>
         ${[canonBrand, ai.model, ai.origin].some(Boolean) || sameModelCount > 1 ? `<div class="ident">
           ${canonBrand ? `<button type="button" class="ident-btn" data-act="filter-brand" data-brand="${esc(canonBrand)}" title="Filtrar ranking por ${esc(canonBrand)}"><b>Marca</b>${esc(canonBrand)} ↗</button>` : ""}
           ${ai.model ? `<span><b>Modelo</b>${esc(ai.model)}</span>` : ""}
           ${ai.origin ? `<span><b>Origen</b>${esc(ai.origin)}</span>` : ""}
-          ${sameModelCount > 1 ? `<button type="button" class="ident-btn accent" data-act="filter-model" data-model="${esc(ai.std_name)}" title="Ver todos los avisos de este modelo en el ranking">⇄ ${sameModelCount} avisos iguales</button>` : ""}
+          ${sameModelCount > 1 ? `<button type="button" class="ident-btn accent" data-act="filter-model" data-model="${esc(ai.std_name)}" title="Ver todos los avisos de este modelo en el ranking">⇄ ${sameModelCount} iguales</button>` : ""}
         </div>` : ""}
-        ${DECISION[ai.decision] ? `<div class="decision d-${ai.decision}"><b>Decisión de ${esc(llmName(ai))} comparando las mejores: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>` : ""}
-        <p class="ai-summary">${esc(ai.summary)}</p>
+        ${DECISION[ai.decision] ? `<div class="decision d-${ai.decision}"><b>${esc(llmName(ai))}: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>` : ""}
+        ${showSummary ? `<p class="ai-summary">${esc(ai.summary)}</p>` : ""}
         <div id="ai-analysis" class="ai-analysis">${analysisHTML(l)}</div>
-        ${fichaHTML(l)}
-        ${factsHTML(l)}
-        ${teamHTML(l)}
         <div class="lists">${list("A favor", ai.pros, "pros")}${list("En contra", ai.cons, "cons")}</div>
         ${ai.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
-        ${breakdownHTML(ai.breakdown)}
         ${ai.negotiation ? `<div class="nego"><b>💬 Negociación:</b> ${esc(ai.negotiation)}</div>` : ""}
         ${list("Preguntas para el vendedor", ai.questions_for_seller, "block")}
-        ${ai.fit ? `<div class="block"><h4>Calce con tu perfil</h4><div style="font-size:14px;line-height:1.5">${esc(ai.fit)}</div></div>` : ""}
-      </div>` : `<div class="ai-box"><div class="ai-head"><h3>Análisis de Guitar Hub</h3></div>
+        <details class="modal-acc">
+          <summary><span>Ficha técnica${f?.nombre ? ` · ${esc(f.nombre)}` : ""}</span>${specPreview ? `<small class="muted">${esc(specPreview)}</small>` : ""}</summary>
+          <div class="modal-acc-body">${fichaHTML(l)}${factsHTML(l)}</div>
+        </details>
+        <details class="modal-acc">
+          <summary><span>Desglose del puntaje y agentes</span><small class="muted">${Math.round(l.ai_score || 0)}/100</small></summary>
+          <div class="modal-acc-body">${breakdownHTML(ai.breakdown)}${teamHTML(l)}${ai.fit ? `<div class="block" style="margin-top:10px"><h4>Calce con tu perfil</h4><div style="font-size:13.5px;line-height:1.5">${esc(ai.fit)}</div></div>` : ""}</div>
+        </details>
+      </div>`;
+      })() : `<div class="ai-box"><div class="ai-head"><h3>Análisis de Guitar Hub</h3></div>
         <p class="ai-summary muted">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p></div>`}
 
-      <div class="block"><h4>Descripción del vendedor</h4>
-        ${l.description ? `<pre class="desc">${esc(l.description)}</pre>`
-          : `<p class="muted" style="margin:0;font-size:14px">Sin descripción todavía. ${l.source === "mercadolibre" ? "Pulsa «Abrir aviso» y el Hub la guarda con todas las fotos." : "El Hub la lee en las próximas pasadas; «¿Sigue disponible?» la trae ahora."}</p>`}
-      </div>
+      ${l.description ? (l.description.length > 260 ? `<details class="modal-acc">
+        <summary><span>Descripción del vendedor</span><small class="muted">${l.description.length} caracteres</small></summary>
+        <div class="modal-acc-body"><pre class="desc">${esc(l.description)}</pre></div>
+      </details>` : `<div class="block"><h4>Descripción del vendedor</h4><pre class="desc">${esc(l.description)}</pre></div>`) : ""}
 
-      ${attrs.length ? `<div class="block"><h4>Características</h4><dl class="attrs">${attrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div>` : ""}
+      ${attrs.length ? `<details class="modal-acc"><summary><span>Características del aviso</span><small class="muted">${attrs.length} datos</small></summary><div class="modal-acc-body"><dl class="attrs">${attrs.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl></div></details>` : ""}
       ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
 
       ${notesForumHTML(l)}
@@ -1802,6 +1859,7 @@ async function pollJob() {
       else if (r.claude_error) toast(`${r.found ?? 0} avisos encontrados (${r.new ?? 0} nuevos), pero la IA no pudo analizarlos.`, true);
       else if (job?.kind === "sync") toast(`☁ Sincronizado con la nube (${r.pushed_listings ?? 0} avisos, ${r.pushed_photos ?? 0} fotos).`);
       else if (job?.kind === "market_study") toast(`📊 Estudio de mercado actualizado (${r.updated_segments ?? 0} segmentos calibrados) y precios recalculados ✓`);
+      else if (job?.kind === "reprice") toast(r.fair_price_clp ? `💼 Economista: precio justo actualizado a ${clp(r.fair_price_clp)} ✓` : "💼 Economista terminó la re-tasación ✓");
       else if (job?.kind === "refresh") toast(`Listo: ${r.found ?? 0} avisos (${r.new ?? 0} nuevos), ${r.ranked ?? 0} analizados.`);
       else if (job?.kind === "recheck") toast(`Revisión lista: ${(r.fb_checked ?? 0) + (r.reverb_checked ?? 0)} revisados · ${(r.fb_sold ?? 0) + (r.reverb_sold ?? 0)} vendidos · ${(r.fb_price_changed ?? 0) + (r.reverb_price_changed ?? 0)} cambiaron de precio.`);
       else if (job?.kind === "setup" && r.fotos != null) toast(`Fotos listas: ${r.fotos} de ${r.de ?? r.fotos} encontradas ✓`);
@@ -2260,6 +2318,7 @@ function bind() {
     if (go) { e.preventDefault(); setView(go.dataset.goto); }
     const fm = $(".filter-more");
     if (fm?.open && !fm.contains(e.target)) fm.open = false;
+    $$(".action-more[open]").forEach((am) => { if (!am.contains(e.target)) am.open = false; });
     const jb = $("#jobbar");
     const ab = $("#btn-activity");
     if (jb && !jb.classList.contains("hidden") && !jb.contains(e.target) && !ab?.contains(e.target)) {
@@ -2445,6 +2504,7 @@ function bind() {
     const btn = e.target.closest("[data-act]");
     const act = btn?.dataset.act;
     if (!act || !state.current) return;
+    btn.closest(".action-more")?.removeAttribute("open");
     if (act === "msg") sellerMessage(btn);
     if (act === "rescore") {
       const id = state.current.id;
@@ -2570,7 +2630,15 @@ function bind() {
       if (tid) openListing(tid);
       return;
     }
-    if (act === "verify") startJob(`/api/listings/${encodeURIComponent(state.current.id)}/analyze`);
+    if (act === "verify") {
+      btn.closest(".action-more")?.removeAttribute("open");
+      startJob(`/api/listings/${encodeURIComponent(state.current.id)}/analyze`);
+    }
+    if (act === "reprice") {
+      btn.closest(".action-more")?.removeAttribute("open");
+      startJob(`/api/listings/${encodeURIComponent(state.current.id)}/reprice`);
+      return;
+    }
     if (act === "filter-brand") {
       const b = btn.dataset.brand || "";
       if (!b) return;

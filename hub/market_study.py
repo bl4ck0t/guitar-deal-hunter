@@ -831,6 +831,118 @@ def selling_strategies(
     }
 
 
+def buying_strategy(
+    listing: dict,
+    ficha: dict | None = None,
+    study: dict | None = None,
+) -> dict[str, Any] | None:
+    """Estrategia del Economista para COMPRAR un aviso ajeno (apertura, tope máximo, reventa rápida y palanca real)."""
+    ai = listing.get("ai") if isinstance(listing.get("ai"), dict) else {}
+    if ai.get("verdict") == "no_es_guitarra":
+        return None
+    ask = int(listing.get("price") or 0)
+    if ask < scoring.FAKE_PRICE:
+        return None
+
+    pb = ai.get("price_basis") if isinstance(ai.get("price_basis"), dict) else {}
+    brand = listing.get("brand") or ai.get("brand") or ""
+    model = ai.get("model") or ""
+    mk = scoring.model_key(ai) or f"{brand} {model}".strip().lower()
+    st = study if isinstance(study, dict) else get_study()
+    seg_ctx = segment_context(ficha, mk, st, title=str(listing.get("title") or ""))
+
+    fair = int(ai.get("fair_price_clp") or 0)
+    estimado_seg = False
+    if not fair and seg_ctx.get("peer_mid"):
+        fair = int(seg_ctx["peer_mid"])
+        estimado_seg = True
+    if not fair:
+        return None
+
+    r10 = lambda x: max(10_000, int(round(float(x) / 10_000) * 10_000))
+    now_dt = datetime.now(timezone.utc)
+    days = _listing_age_days(listing, now_dt)
+    dropped = _has_price_drop(listing)
+    liq = str(pb.get("liquidez_segmento") or seg_ctx.get("liquidity") or "media")
+    grade = str(pb.get("retencion_segmento") or seg_ctx.get("retention_grade") or "B")
+    spread = float(pb.get("spread_negociacion") or seg_ctx.get("bid_ask_discount") or 0.09)
+    vintage = bool(seg_ctx.get("is_vintage"))
+
+    n_clp = pb.get("nueva_clp")
+    if not n_clp and isinstance(ficha, dict) and ficha.get("nuevo_clp"):
+        n_clp = int(round(float(ficha["nuevo_clp"]), -4))
+
+    # Palanca real de negociación del comprador
+    extra_disc = 0.0
+    reasons: list[str] = []
+    if days is not None and days >= 90:
+        extra_disc += 0.06
+        reasons.append(f"{days} días publicada sin venderse")
+    elif days is not None and days >= 45:
+        extra_disc += 0.03
+        reasons.append(f"{days} días publicada")
+    if dropped:
+        extra_disc += 0.02
+        reasons.append("vendedor ya bajó el precio")
+    if liq == "baja":
+        extra_disc += 0.02
+        reasons.append("segmento de liquidez baja")
+
+    if extra_disc >= 0.06:
+        palanca = "alta"
+    elif extra_disc >= 0.02:
+        palanca = "media"
+    else:
+        palanca = "baja"
+
+    # Tope máximo disciplinado: no pagar sobre valor justo ni sobre techo de tienda nueva (salvo vintage)
+    store_cap = r10(n_clp * float(seg_ctx.get("max_ratio") or 0.78)) if (n_clp and not vintage) else None
+    tope_ref = min(fair, store_cap) if store_cap else fair
+    tope_max = r10(min(ask, tope_ref))
+
+    # Oferta de apertura realista según palanca y spread del segmento
+    open_disc = min(0.24, spread + extra_disc)
+    base_for_open = min(ask, tope_ref)
+    abrir_en = r10(max(base_for_open * (1.0 - open_disc), ask * 0.72, tope_ref * 0.74))
+    if abrir_en > tope_max:
+        abrir_en = r10(tope_max * 0.94)
+
+    # Reventa rápida si mañana necesitas liquidarla en efectivo
+    fast_mult = 0.90 if liq == "alta" else 0.87 if liq == "media" else 0.84
+    reventa_rapida = r10(tope_ref * fast_mult)
+
+    ratio = ask / tope_ref if tope_ref else 1.0
+    if n_clp and not vintage and ask >= n_clp * 0.92:
+        veredicto = f"Precio pegado a tienda nueva (${n_clp:,}). No pagues sobre ${tope_max:,}; abre firme en ${abrir_en:,}.".replace(",", ".")
+    elif ratio <= 0.85:
+        veredicto = f"Bajo valor de mercado (−{round((1 - ratio) * 100)}%). Conviene verificar estado y cerrar cerca de ${abrir_en:,}–${tope_max:,} antes que vuele.".replace(",", ".")
+    elif ratio <= 1.03:
+        veredicto = f"En zona justa. Abre en ${abrir_en:,} aprovechando el margen habitual (~{round(open_disc * 100)}%) y fija tope en ${tope_max:,}.".replace(",", ".")
+    else:
+        veredicto = f"Sobre valor justo (+{round((ratio - 1) * 100)}%). Contraoferta firme en ${abrir_en:,}; si no baja hacia ${tope_max:,}, mejor pasar.".replace(",", ".")
+
+    return {
+        "abrir_en": abrir_en,
+        "tope_max": tope_max,
+        "reventa_rapida": reventa_rapida,
+        "ahorro_objetivo": max(0, ask - abrir_en),
+        "palanca": palanca,
+        "palanca_razon": " · ".join(reasons) if reasons else f"spread habitual del segmento (~{round(spread * 100)}%)",
+        "veredicto": veredicto,
+        "dias_publicada": days,
+        "segmento": pb.get("segmento") or seg_ctx.get("label") or "Mercado general",
+        "liquidez": liq,
+        "retencion": grade,
+        "spread_pct": round(spread * 100),
+        "banda_chile": pb.get("banda_segmento") or ([seg_ctx["peer_low"], seg_ctx["peer_high"]] if seg_ctx.get("peer_low") else None),
+        "nueva_clp": n_clp,
+        "nueva_url": pb.get("nueva_url") or ((ficha or {}).get("nuevo_url") if isinstance(ficha, dict) else None),
+        "tope_nueva": bool(pb.get("tope_nueva")),
+        "certeza": pb.get("certeza") or ("baja" if estimado_seg else "media"),
+        "estimado_segmento": estimado_seg,
+    }
+
+
 MARKET_STUDY_SYSTEM = """Eres el Economista Jefe y Tasador Senior de Mercado Secundario de Instrumentos Musicales para Chile (nivel consultora / mesa de valoración profesional).
 Recibes JSON con: año actual, dólar observado CLP, y la telemetría real en vivo del inventario usado en Chile por segmento (cantidad de avisos, mediana, P25–P75, dispersión IQR %, % de avisos pegados >45 días, y % de avisos con rebajas de precio).
 

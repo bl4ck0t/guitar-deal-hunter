@@ -354,7 +354,8 @@ def listing(lid: str) -> dict:
     row = db.get_listing(lid)
     if not row:
         raise HTTPException(404, "Aviso no encontrado")
-    return {**row, "ficha": jobs.ficha_of(row.get("ai"))}
+    ficha = jobs.ficha_of(row.get("ai"))
+    return {**row, "ficha": ficha, "buy_plan": market_study.buying_strategy(row, ficha)}
 
 
 class ListingPatch(BaseModel):
@@ -382,7 +383,18 @@ def patch_listing(lid: str, body: ListingPatch) -> dict:
     if fields:
         db.update_listing(lid, **fields)
     row = db.get_listing(lid)
-    return {**row, "ficha": jobs.ficha_of(row.get("ai"))}
+    ficha = jobs.ficha_of(row.get("ai"))
+    return {**row, "ficha": ficha, "buy_plan": market_study.buying_strategy(row, ficha)}
+
+
+@app.post("/api/listings/{lid}/reprice")
+def reprice_listing_endpoint(lid: str) -> dict:
+    """Economista + Tasador: fuerza búsqueda fresca de ventas usadas y precio nueva en tienda para este aviso."""
+    if config.IS_CLOUD:
+        raise HTTPException(403, "La re-tasación web corre desde tu PC local y luego se sincroniza a la nube.")
+    if not db.get_listing(lid):
+        raise HTTPException(404, "Aviso no encontrado")
+    return _start("reprice", "Economista: tasar modelo", lambda log: jobs.reprice_listing(lid, log))
 
 
 @app.post("/api/listings/{lid}/analyze")

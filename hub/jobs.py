@@ -318,6 +318,49 @@ def run_market_study_job(log) -> dict:
     return res
 
 
+def reprice_listing(lid: str, log=lambda _msg: None) -> dict:
+    """Economista + Tasador para un aviso específico: fuerza búsqueda fresca de ventas usadas + precio nueva en tienda y recalcula."""
+    row = db.get_listing(lid)
+    if not row:
+        raise ValueError("Aviso no encontrado.")
+    settings = db.get_settings()
+    ai = row.get("ai") or {}
+    key = scoring.model_key(ai)
+    if not key:
+        raise ValueError("Este aviso aún no tiene marca y modelo identificados; pulsa «Investigar y verificar» primero.")
+    progress(0, 3, "Revisando ficha")
+    sheet = db.get_fichas([key]).get(key)
+    if not fichas.fresh(sheet) or not (sheet or {}).get("ok"):
+        log(f"Investigador: buscando ficha técnica de «{ai.get('brand') or ''} {ai.get('model') or row['title'][:50]}»…")
+        got = ranker.research([{"m": 0, "marca": ai.get("brand") or "", "modelo": ai.get("model") or row["title"][:60], "titulos": [row["title"][:90]]}], settings).get(0)
+        if got:
+            db.merge_ficha(key, got)
+            sheet = db.get_fichas([key]).get(key)
+    if not (sheet or {}).get("ok"):
+        raise ValueError("No se encontraron fuentes confiables del modelo para re-tasarlo.")
+
+    progress(1, 3, "Tasando ventas usadas y tienda nueva")
+    log(f"Economista · re-tasando «{sheet.get('nombre') or key}» (ventas usadas + precio nueva en tienda Chile/global)…")
+    got_p = fichas.reprice(key, sheet, [row["title"][:90]], settings, log)
+
+    progress(2, 3, "Recalculando precio justo y estrategia")
+    recompute()
+    fresh = db.get_listing(lid) or row
+    new_ai = fresh.get("ai") or {}
+    fair = new_ai.get("fair_price_clp")
+    pb = new_ai.get("price_basis") or {}
+    bits = []
+    if fair:
+        bits.append(f"justo ${fair:,}".replace(",", "."))
+    if pb.get("nueva_clp"):
+        bits.append(f"nueva tienda ${pb['nueva_clp']:,}".replace(",", ".") + (" [tope aplicado]" if pb.get("tope_nueva") else ""))
+    if pb.get("segmento"):
+        bits.append(f"segmento {pb['segmento']}")
+    log("✓ Re-tasación lista: " + (" · ".join(bits) if bits else "sin precios nuevos encontrados") + ".")
+    progress(3, 3, "Listo")
+    return {"id": lid, "fair_price_clp": fair, "nuevo_clp": got_p.get("nuevo_clp"), "nuevo_usd": got_p.get("nuevo_usd"), "usd": got_p.get("usd")}
+
+
 def _intl_model_values(
     sheets: dict[str, dict],
     key_of: dict[str, str],

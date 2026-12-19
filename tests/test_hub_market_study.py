@@ -261,6 +261,86 @@ class MarketStudyTest(unittest.TestCase):
         self.assertTrue(any(e.get("lvl") == "error" and "RuntimeError" in e["msg"] for e in j["log"]))
         self.assertTrue(any(e.get("lvl") == "error" and e["msg"].startswith("Origen:") for e in j["log"]))
 
+    def test_buying_strategy_uses_age_leverage_and_retail_cap(self):
+        # Caso real: Jackson USA Select SL1 publicada hace 149 días a $2.990.000
+        listing = {
+            "id": "fb:sl1",
+            "source": "facebook",
+            "title": "Jackson Soloist SL1 Made in USA",
+            "price": 2_990_000,
+            "posted_at": "2026-07-23T12:00:00+00:00",
+            "ai": {
+                "brand": "Jackson",
+                "model": "USA Select Soloist SL1",
+                "verdict": "buena",
+                "fair_price_clp": 3_100_000,
+                "price_basis": {
+                    "segmento": "Jackson USA Select / Custom",
+                    "liquidez_segmento": "baja",
+                    "retencion_segmento": "A",
+                    "spread_negociacion": 0.12,
+                    "certeza": "media",
+                },
+            },
+        }
+        plan = market_study.buying_strategy(listing, study=market_study.get_study(rows=[]))
+        self.assertIsNotNone(plan)
+        self.assertEqual(plan["palanca"], "alta")
+        self.assertLess(plan["abrir_en"], plan["tope_max"])
+        self.assertLessEqual(plan["tope_max"], 2_990_000)
+        self.assertLess(plan["reventa_rapida"], plan["tope_max"])
+        self.assertIn("días publicada", plan["palanca_razon"])
+
+    def test_listing_endpoint_includes_buy_plan_and_reprice_works(self):
+        row, _ = db.upsert_listing({
+            "source": "facebook",
+            "external_id": "test-pia",
+            "url": "https://www.facebook.com/marketplace/item/999/",
+            "title": "Ibanez PIA3761 Stallion White",
+            "price": 2_550_000,
+            "currency": "CLP",
+            "location": "Las Condes",
+            "posted_at": "2026-09-15T10:00:00+00:00",
+        })
+        lid = row["id"]
+        db.update_listing(
+            lid,
+            ai={
+                "brand": "Ibanez",
+                "model": "PIA3761",
+                "verdict": "buena",
+                "fair_price_clp": 2_000_000,
+                "parts": {"cal": 8, "niv": 9, "est": 9, "base": 2_000_000, "nota": 0, "riesgo": 0, "mods": 0, "orig": 1, "tope": None, "permuta": False, "descartada": False, "seguro": True},
+            },
+            ai_score=76,
+        )
+        db.save_ficha("ibanez pia3761", {"ok": True, "nombre": "Ibanez PIA3761", "origen": "Japón", "src": ["https://ibanez.com"]})
+        client = TestClient(server.app)
+        resp = client.get(f"/api/listings/{lid}")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertIn("buy_plan", body)
+        self.assertEqual(body["buy_plan"]["palanca"], "alta")
+        self.assertLess(body["buy_plan"]["abrir_en"], 2_000_000)
+
+        with patch.object(
+            ranker,
+            "price",
+            return_value={
+                "precios": [],
+                "usd": [2200, 2500],
+                "usd_mid": 2350,
+                "usd_n": 3,
+                "nuevo_clp": 2_500_000,
+                "nuevo_url": "https://www.audiomusica.com/pia3761",
+            },
+        ):
+            res = jobs.reprice_listing(lid, lambda _m: None)
+        self.assertEqual(res["nuevo_clp"], 2_500_000)
+        # Base 8/10 queda acotada a <= $1.95M y con estado 9/10 (+3%) queda en ~$2.01M (muy bajo $2.5M nueva)
+        self.assertLessEqual(res["fair_price_clp"], 2_050_000)
+        self.assertLess(res["fair_price_clp"], 2_500_000)
+
 
 if __name__ == "__main__":
     unittest.main()

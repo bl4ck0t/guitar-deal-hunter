@@ -2055,6 +2055,14 @@ function registerServiceWorker() {
     $("#btn-pwa-install")?.classList.remove("hidden");
   });
   if (!("serviceWorker" in navigator)) return;
+  // El Service Worker solo corresponde en HTTPS (PWA nube). En escritorio local/WebView2 se desregistra para evitar bloqueos y caché vieja.
+  if (location.protocol !== "https:") {
+    navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister().catch(() => {}))).catch(() => {});
+    if ("caches" in window) {
+      caches.keys().then((keys) => keys.filter((k) => k.startsWith("guitar-hub-")).forEach((k) => caches.delete(k))).catch(() => {});
+    }
+    return;
+  }
   const hadController = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).then((reg) => {
     const showUpdate = (w) => {
@@ -2105,6 +2113,7 @@ async function startApp() {
   if (state.desktop && !desktopPollStarted) {
     desktopPollStarted = true;
     setInterval(async () => {
+      if (document.hidden) return;
       try {
         const cur = await api("/api/app");
         if (cur.ml_last_capture && cur.ml_last_capture !== state.mlLastCapture) {
@@ -2115,7 +2124,7 @@ async function startApp() {
           }
         }
       } catch {}
-    }, 2500);
+    }, 5000);
   }
   setView("local");
   pollJob();

@@ -62,9 +62,13 @@ def _is_hub() -> bool:
         return False
 
 
-def _allow_notifications(window) -> None:
-    """WebView2 no pregunta por este permiso; se concede solo a la interfaz del Hub, cuando se activa en Ajustes."""
-    from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind as Kind, CoreWebView2PermissionState as State
+def _configure_webview(window) -> None:
+    """Optimiza WinForms/WebView2: concede notificaciones y desconecta hooks de pywebview que traban el arrastre y las fotos."""
+    from Microsoft.Web.WebView2.Core import (
+        CoreWebView2PermissionKind as Kind,
+        CoreWebView2PermissionState as State,
+        CoreWebView2WebResourceContext as ResCtx,
+    )
     from System import Action
 
     def on_request(_, args):
@@ -72,7 +76,35 @@ def _allow_notifications(window) -> None:
             args.State = State.Allow
 
     def attach():
-        window.native.webview.CoreWebView2.PermissionRequested += on_request
+        form = window.native
+        browser = getattr(form, "browser", None)
+        core = getattr(getattr(form, "webview", None), "CoreWebView2", None)
+        if core is not None:
+            core.PermissionRequested += on_request
+            # pywebview 6 intercepta CADA request/response en el hilo UI de WinForms vía Pythonnet + GIL.
+            # Guitar Hub no usa esos eventos; desconectarlos deja la UI y las fotos a velocidad nativa Chromium.
+            if browser is not None:
+                try:
+                    core.WebResourceRequested -= browser.on_web_resource_request
+                except Exception:
+                    pass
+                try:
+                    core.WebResourceResponseReceived -= browser.on_web_resource_response
+                except Exception:
+                    pass
+            try:
+                core.RemoveWebResourceRequestedFilter("*", ResCtx.All)
+            except Exception:
+                pass
+        # Evita round-trips Python/GIL en cada píxel al mover o redimensionar la ventana de Windows.
+        try:
+            form.Move -= form.on_move
+        except Exception:
+            pass
+        try:
+            form.Resize -= form.on_resize
+        except Exception:
+            pass
 
     window.native.Invoke(Action(attach))
 
@@ -101,9 +133,9 @@ def _boot(window) -> None:
                 time.sleep(0.05)
         try:
             window.events.loaded.wait(10)
-            _allow_notifications(window)
-        except Exception as exc:  # sin notificaciones la app sirve igual
-            print(f"Notificaciones no disponibles: {exc!r}")
+            _configure_webview(window)
+        except Exception as exc:  # si falla la optimización la app sirve igual
+            print(f"Configuración WebView2 parcial: {exc!r}")
         window.load_url(URL)
     except Exception as exc:
         import traceback

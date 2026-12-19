@@ -296,5 +296,66 @@ class GeminiCloudApiTests(unittest.TestCase):
         self.assertFalse(config.INTERNATIONAL_ENABLED)
 
 
+class AndroidApkDeliveryTests(unittest.TestCase, _TempDbMixin):
+    def setUp(self) -> None:
+        self._setup_temp_db()
+        self._old_cfg_data = config.DATA_DIR
+        config.DATA_DIR = self._root
+
+    def tearDown(self) -> None:
+        config.DATA_DIR = self._old_cfg_data
+        self._teardown_temp_db()
+
+    def test_apk_upload_info_and_authenticated_download(self) -> None:
+        env = {
+            "GUITAR_HUB_MODE": "cloud",
+            "GUITAR_HUB_USERNAME": "matias",
+            "GUITAR_HUB_PASSWORD": "secret-password-99",
+            "GUITAR_HUB_SESSION_SECRET": "session-secret-xyz",
+            "GUITAR_HUB_SYNC_TOKEN": "sync-secret-token-123456",
+        }
+        fake_apk = b"PK\x03\x04" + b"0" * 2048
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(config, "IS_CLOUD", True), \
+             mock.patch.object(cloud_store, "enabled", return_value=False):
+            client = TestClient(server.app)
+            # Sin APK aún
+            r0 = client.get("/api/app/apk/info")
+            self.assertEqual(r0.status_code, 200)
+            self.assertFalse(r0.json()["available"])
+
+            # Subida sin sync token → 401
+            self.assertEqual(client.post("/api/app/apk", content=fake_apk).status_code, 401)
+            # Subida con archivo inválido (no ZIP/APK) → 400
+            r_bad = client.post("/api/app/apk", content=b"not-an-apk" * 200, headers={"X-Hub-Sync-Token": env["GUITAR_HUB_SYNC_TOKEN"]})
+            self.assertEqual(r_bad.status_code, 400)
+            # Subida válida con sync token
+            r_up = client.post(
+                "/api/app/apk",
+                content=fake_apk,
+                headers={"X-Hub-Sync-Token": env["GUITAR_HUB_SYNC_TOKEN"], "X-App-Version": "1.0.7"},
+            )
+            self.assertEqual(r_up.status_code, 200)
+            self.assertEqual(r_up.json()["version"], "1.0.7")
+
+            # Info pública muestra disponible
+            r_info = client.get("/api/app/apk/info")
+            self.assertTrue(r_info.json()["available"])
+            self.assertEqual(r_info.json()["version"], "1.0.7")
+
+            # Descarga sin login → 401
+            self.assertEqual(client.get("/download/guitar-hub.apk").status_code, 401)
+
+            # Con login → 200 + APK binario
+            self.assertEqual(
+                client.post("/api/auth/login", json={"username": "matias", "password": "secret-password-99"}).status_code,
+                200,
+            )
+            r_dl = client.get("/download/guitar-hub.apk")
+            self.assertEqual(r_dl.status_code, 200)
+            self.assertEqual(r_dl.headers["content-type"], "application/vnd.android.package-archive")
+            self.assertEqual(r_dl.content, fake_apk)
+
+
 if __name__ == "__main__":
     unittest.main()

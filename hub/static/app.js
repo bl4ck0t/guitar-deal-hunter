@@ -2227,6 +2227,18 @@ function bind() {
     try { await deferredInstallPrompt.userChoice; } catch {}
     deferredInstallPrompt = null;
     $("#btn-pwa-install")?.classList.add("hidden");
+    refreshAppDownloadUI();
+  });
+  $("#app-dl-pwa")?.addEventListener("click", async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    try { await deferredInstallPrompt.userChoice; } catch {}
+    deferredInstallPrompt = null;
+    refreshAppDownloadUI();
+  });
+  $("#app-dl-close")?.addEventListener("click", () => {
+    localStorage.apkBannerDismissedUntil = String(Date.now() + 7 * 86400 * 1000);
+    $("#app-download-banner")?.classList.add("hidden");
   });
   $("#btn-sw-reload")?.addEventListener("click", () => {
     if (swWaiting) swWaiting.postMessage({ type: "SKIP_WAITING" });
@@ -2899,11 +2911,46 @@ function bindAuth() {
   });
 }
 
+const isNativeAndroid = () => /GuitarHubAndroid/i.test(navigator.userAgent || "");
+const isStandaloneApp = () => isNativeAndroid() || window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+const isAndroidBrowser = () => /Android/i.test(navigator.userAgent || "") && !isNativeAndroid();
+
+function refreshAppDownloadUI() {
+  const banner = $("#app-download-banner");
+  const dlLink = $("#app-dl-link");
+  const dlPwa = $("#app-dl-pwa");
+  const dlSub = $("#app-dl-sub");
+  const settingsApk = $("#btn-apk-download");
+  const apk = state.apkInfo;
+  const hasApk = Boolean(apk && apk.available);
+  const sizeMb = hasApk && apk.size_bytes ? `${(apk.size_bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB` : "";
+  const verTag = hasApk ? [apk.version ? `v${apk.version}` : "", sizeMb].filter(Boolean).join(" · ") : "";
+
+  if (settingsApk) {
+    settingsApk.classList.toggle("hidden", !hasApk || isNativeAndroid());
+    if (hasApk) settingsApk.textContent = verTag ? `⬇ Descargar App Android (${verTag})` : "⬇ Descargar App Android (.apk)";
+  }
+  if (!banner) return;
+  const dismissedUntil = Number(localStorage.apkBannerDismissedUntil || 0);
+  const dismissed = dismissedUntil > Date.now();
+  const canShowApk = state.cloud && hasApk && isAndroidBrowser() && !isStandaloneApp();
+  const canShowPwa = state.cloud && !canShowApk && Boolean(deferredInstallPrompt) && !isStandaloneApp();
+  banner.classList.toggle("hidden", dismissed || (!canShowApk && !canShowPwa));
+  dlLink?.classList.toggle("hidden", !canShowApk);
+  dlPwa?.classList.toggle("hidden", !canShowPwa);
+  if (dlSub) {
+    dlSub.textContent = canShowApk
+      ? `${verTag ? `${verTag} · ` : ""}App nativa real (.apk) · se actualiza sola con prod`
+      : "Instala en 1 toque en pantalla completa, sin barra del navegador";
+  }
+}
+
 function registerServiceWorker() {
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
     deferredInstallPrompt = e;
-    $("#btn-pwa-install")?.classList.remove("hidden");
+    if (!isNativeAndroid()) $("#btn-pwa-install")?.classList.remove("hidden");
+    refreshAppDownloadUI();
   });
   if (!("serviceWorker" in navigator)) return;
   // El Service Worker solo corresponde en HTTPS (PWA nube). En escritorio local/WebView2 se desregistra para evitar bloqueos y caché vieja.
@@ -2953,6 +3000,7 @@ async function startApp() {
   state.booted = true;
   const info = await api("/api/app").catch(() => null);
   applyRuntimeMode(info);
+  api("/api/app/apk/info").then((apk) => { state.apkInfo = apk; refreshAppDownloadUI(); }).catch(() => {});
   api("/api/settings").then((s) => {
     state.money = s;
     updateAiBadges(s, state.balances);

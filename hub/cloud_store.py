@@ -35,6 +35,118 @@ CREATE TABLE IF NOT EXISTS hub_cloud_state (
 );
 """
 
+_ARTIFACT_DDL = """
+CREATE TABLE IF NOT EXISTS hub_cloud_artifacts (
+    name        TEXT PRIMARY KEY,
+    data        BYTEA NOT NULL,
+    version     TEXT NOT NULL DEFAULT '',
+    sha256      TEXT NOT NULL,
+    size_bytes  INTEGER NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+"""
+
+
+def _local_artifact_dir() -> Path:
+    from .config import DATA_DIR
+
+    d = DATA_DIR / "artifacts"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def save_artifact(name: str, data: bytes, version: str = "") -> dict:
+    """Guarda un artefacto binario (ej. GuitarHub.apk) en Supabase Postgres o disco local."""
+    import json
+
+    clean = Path(name).name
+    sha = hashlib.sha256(data).hexdigest()
+    size_b = len(data)
+    ver = str(version or "").strip()[:60]
+    updated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if enabled():
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_ARTIFACT_DDL)
+                cur.execute(
+                    """INSERT INTO hub_cloud_artifacts(name, data, version, sha256, size_bytes, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, NOW())
+                       ON CONFLICT(name) DO UPDATE SET
+                           data=EXCLUDED.data,
+                           version=EXCLUDED.version,
+                           sha256=EXCLUDED.sha256,
+                           size_bytes=EXCLUDED.size_bytes,
+                           updated_at=NOW()""",
+                    (clean, data, ver, sha, size_b),
+                )
+                conn.commit()
+    else:
+        folder = _local_artifact_dir()
+        (folder / clean).write_bytes(data)
+        (folder / f"{clean}.json").write_text(
+            json.dumps({"name": clean, "version": ver, "sha256": sha, "size_bytes": size_b, "updated_at": updated}),
+            encoding="utf-8",
+        )
+    return {"name": clean, "version": ver, "sha256": sha, "size_bytes": size_b, "updated_at": updated}
+
+
+def artifact_info(name: str) -> dict | None:
+    """Devuelve metadatos del artefacto sin descargar los bytes."""
+    import json
+
+    clean = Path(name).name
+    if enabled():
+        try:
+            with _connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(_ARTIFACT_DDL)
+                    conn.commit()
+                    cur.execute(
+                        "SELECT version, sha256, size_bytes, updated_at FROM hub_cloud_artifacts WHERE name=%s",
+                        (clean,),
+                    )
+                    row = cur.fetchone()
+            if not row:
+                return None
+            ts = row[3].isoformat() if hasattr(row[3], "isoformat") else str(row[3] or "")
+            return {"name": clean, "version": str(row[0] or ""), "sha256": str(row[1] or ""), "size_bytes": int(row[2] or 0), "updated_at": ts}
+        except Exception:
+            return None
+    meta = _local_artifact_dir() / f"{clean}.json"
+    blob = _local_artifact_dir() / clean
+    if not blob.exists():
+        return None
+    if meta.exists():
+        try:
+            return json.loads(meta.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    raw = blob.read_bytes()
+    return {"name": clean, "version": "", "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw), "updated_at": ""}
+
+
+def load_artifact(name: str) -> tuple[bytes, dict] | None:
+    """Lee los bytes + metadatos del artefacto guardado."""
+    clean = Path(name).name
+    if enabled():
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_ARTIFACT_DDL)
+                conn.commit()
+                cur.execute(
+                    "SELECT data, version, sha256, size_bytes, updated_at FROM hub_cloud_artifacts WHERE name=%s",
+                    (clean,),
+                )
+                row = cur.fetchone()
+        if not row:
+            return None
+        ts = row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4] or "")
+        return bytes(row[0]), {"name": clean, "version": str(row[1] or ""), "sha256": str(row[2] or ""), "size_bytes": int(row[3] or 0), "updated_at": ts}
+    blob = _local_artifact_dir() / clean
+    if not blob.exists():
+        return None
+    return blob.read_bytes(), artifact_info(clean) or {"name": clean, "version": "", "size_bytes": blob.stat().st_size}
+
 
 def database_url() -> str:
     url = (os.environ.get("DATABASE_URL") or "").strip()

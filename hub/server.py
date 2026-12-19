@@ -25,8 +25,8 @@ app = FastAPI(title="Guitar Hub", docs_url=None if config.IS_CLOUD else "/api/do
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(chrome-extension|moz-extension)://.*$",
                    allow_methods=["*"], allow_headers=["*"])
 
-_PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/me"}
-_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push"}
+_PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/app/apk/info"}
+_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/app/apk"}
 
 
 @app.middleware("http")
@@ -44,7 +44,7 @@ async def protect_api_and_auth(request: Request, call_next):
             return await call_next(request)
         if path in _PUBLIC_API_PATHS:
             return await call_next(request)
-        if path.startswith("/api/") or path == "/img":
+        if path.startswith("/api/") or path == "/img" or path.startswith("/download/"):
             user = auth.verify_session_token(request.cookies.get(auth.COOKIE_NAME))
             if not user:
                 return JSONResponse({"detail": "Inicia sesión para continuar."}, status_code=401)
@@ -113,6 +113,49 @@ def healthz() -> dict:
         "version": config.APP_VERSION,
         "cloud_db": cloud_store.enabled(),
     }
+
+
+@app.get("/api/app/apk/info")
+def apk_info() -> dict:
+    """Estado del instalador Android (.apk) publicado en el servidor."""
+    meta = cloud_store.artifact_info("guitar-hub.apk")
+    if not meta:
+        return {"available": False}
+    return {
+        "available": True,
+        "version": meta.get("version") or "",
+        "size_bytes": int(meta.get("size_bytes") or 0),
+        "updated_at": meta.get("updated_at") or "",
+        "download_url": "/download/guitar-hub.apk",
+    }
+
+
+@app.post("/api/app/apk")
+async def upload_apk(request: Request) -> dict:
+    """Recibe el GuitarHub.apk compilado desde GitHub Actions (autenticado con X-Hub-Sync-Token)."""
+    data = await request.body()
+    if len(data) < 1024 or len(data) > 25_000_000:
+        raise HTTPException(400, "Tamaño de APK inválido (debe ser entre 1 KB y 25 MB).")
+    if not data.startswith(b"PK\x03\x04"):
+        raise HTTPException(400, "El archivo no corresponde a un paquete APK/ZIP válido.")
+    version = (request.headers.get("x-app-version") or config.APP_VERSION or "").strip()[:60]
+    meta = cloud_store.save_artifact("guitar-hub.apk", data, version=version)
+    return {"ok": True, **meta}
+
+
+@app.get("/download/guitar-hub.apk")
+def download_apk():
+    """Descarga directa del instalador Android oficial de tu instancia (requiere login en nube)."""
+    loaded = cloud_store.load_artifact("guitar-hub.apk")
+    if not loaded:
+        raise HTTPException(404, "Todavía no se ha publicado un APK en este servidor.")
+    data, meta = loaded
+    headers = {
+        "Content-Disposition": 'attachment; filename="GuitarHub.apk"',
+        "Cache-Control": "no-store",
+        "X-App-Version": str(meta.get("version") or ""),
+    }
+    return Response(content=data, media_type="application/vnd.android.package-archive", headers=headers)
 
 
 class LoginBody(BaseModel):

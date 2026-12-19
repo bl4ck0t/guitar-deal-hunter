@@ -8,9 +8,15 @@
 
 # Datos locales, cachés y compilados pesados
 hub-data/
-app/
-dist/
-build/
+/app/
+backend/app/
+/dist/
+/build/
+android/.gradle/
+android/app/build/
+android/build/
+*.keystore
+*.apk
 *.spec
 *.db
 *.db-shm

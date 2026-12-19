@@ -1,0 +1,125 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - prod
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "URL de producción de Guitar Hub"
+        required: false
+        default: "https://guitar-hub-rn7d.onrender.com"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Publish GuitarHub.apk
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare app icons from hub/static
+        run: |
+          mkdir -p android/app/src/main/res/mipmap-hdpi \
+                   android/app/src/main/res/mipmap-xhdpi \
+                   android/app/src/main/res/mipmap-xxhdpi \
+                   android/app/src/main/res/mipmap-xxxhdpi
+          cp hub/static/icon-192.png android/app/src/main/res/mipmap-hdpi/ic_launcher.png
+          cp hub/static/icon-192.png android/app/src/main/res/mipmap-xhdpi/ic_launcher.png
+          cp hub/static/icon-192.png android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+          cp hub/static/icon-512.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
+      - name: Prepare signing keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/release.keystore
+          else
+            keytool -genkeypair -v \
+              -keystore android/release.keystore \
+              -storepass "${ANDROID_KEYSTORE_PASS:-guitarhub2026}" \
+              -keypass "${ANDROID_KEY_PASS:-guitarhub2026}" \
+              -alias "${ANDROID_KEY_ALIAS:-guitarhub}" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Guitar Hub, OU=Personal, O=GuitarHub, L=Santiago, C=CL"
+          fi
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          GUITAR_HUB_APP_URL: ${{ github.event.inputs.app_url || secrets.RENDER_URL || 'https://guitar-hub-rn7d.onrender.com' }}
+          APP_VERSION_NAME: "1.0.${{ github.run_number }}"
+          APP_VERSION_CODE: "${{ github.run_number }}"
+          ANDROID_KEYSTORE_PATH: "${{ github.workspace }}/android/release.keystore"
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'guitarhub2026' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'guitarhub' }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS || 'guitarhub2026' }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/GuitarHub.apk"
+          ls -lh "${{ github.workspace }}/GuitarHub.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GuitarHub-APK
+          path: GuitarHub.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release (android-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="1.0.${{ github.run_number }} (${GITHUB_SHA::7})"
+          if gh release view android-latest >/dev/null 2>&1; then
+            gh release upload android-latest GuitarHub.apk --clobber
+            gh release edit android-latest --title "Guitar Hub Android $VER" --notes "APK compilado automáticamente desde prod (${GITHUB_SHA::7})."
+          else
+            gh release create android-latest GuitarHub.apk --title "Guitar Hub Android $VER" --notes "APK compilado automáticamente desde prod (${GITHUB_SHA::7})."
+          fi
+
+      - name: Publish APK directly to Render server (for 1-click in-app download)
+        env:
+          RENDER_URL: ${{ github.event.inputs.app_url || secrets.RENDER_URL || 'https://guitar-hub-rn7d.onrender.com' }}
+          SYNC_TOKEN: ${{ secrets.GUITAR_HUB_SYNC_TOKEN }}
+        run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "GUITAR_HUB_SYNC_TOKEN no configurado en GitHub Secrets: omitiendo subida automática a Render."
+            exit 0
+          fi
+          URL="${RENDER_URL%/}/api/app/apk"
+          VER="1.0.${{ github.run_number }}"
+          # Reintenta hasta 5 veces por si Render Free está despertando o recién terminando de desplegar.
+          for i in 1 2 3 4 5; do
+            echo "Subiendo GuitarHub.apk ($VER) a $URL (intento $i/5)…"
+            if curl -fsS --max-time 90 -X POST "$URL" \
+              -H "X-Hub-Sync-Token: $SYNC_TOKEN" \
+              -H "X-App-Version: $VER" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@GuitarHub.apk"; then
+              echo ""
+              echo "APK publicado en Render correctamente."
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Aviso: no se pudo subir a Render ahora (el APK igual quedó en GitHub Releases)."

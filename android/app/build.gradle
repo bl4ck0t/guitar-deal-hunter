@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+def appUrl = (project.findProperty('APP_URL') ?: System.getenv('GUITAR_HUB_APP_URL') ?: 'https://guitar-hub-rn7d.onrender.com').toString().trim()
+def appVersionName = (project.findProperty('APP_VERSION_NAME') ?: System.getenv('APP_VERSION_NAME') ?: '1.0.0').toString().trim()
+def appVersionCode = (project.findProperty('APP_VERSION_CODE') ?: System.getenv('APP_VERSION_CODE') ?: '1').toString().toInteger()
+
+android {
+    namespace 'cl.bl4ck0t.guitarhub'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'cl.bl4ck0t.guitarhub'
+        minSdk 26
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName
+        buildConfigField 'String', 'APP_URL', "\"${appUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv('ANDROID_KEYSTORE_PATH') ?: file('../release.keystore').absolutePath
+            if (file(ksPath).exists()) {
+                storeFile file(ksPath)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASS') ?: 'guitarhub2026'
+                keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'guitarhub'
+                keyPassword System.getenv('ANDROID_KEY_PASS') ?: 'guitarhub2026'
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            def ksPath = System.getenv('ANDROID_KEYSTORE_PATH') ?: file('../release.keystore').absolutePath
+            if (file(ksPath).exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+        debug {
+            applicationIdSuffix '.debug'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

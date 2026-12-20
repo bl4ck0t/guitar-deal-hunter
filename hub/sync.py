@@ -83,6 +83,7 @@ def export_pull_payload() -> dict:
         "model_prefs": model_prefs,
         "settings": user_settings,
         "existing_photo_keys": sorted(db.existing_photo_blob_keys()),
+        "cloud_db": cloud_store.status(),
     }
 
 
@@ -223,13 +224,16 @@ def apply_push_payload(payload: dict) -> dict:
 
     # Asegura persistencia durable en Supabase Postgres antes de responder OK al PC.
     saved_pg = cloud_store.save_now(force=True)
+    pg_status = cloud_store.status()
     return {
         "ok": True,
         "listings": upserted,
         "fichas": len(fichas_map),
         "models": len(models_list),
         "photos": saved_photos,
+        "cloud_db_enabled": pg_status["enabled"],
         "persisted_cloud_db": saved_pg,
+        "cloud_db_error": pg_status.get("last_error"),
         "at": db.now(),
     }
 
@@ -313,6 +317,9 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
         if r_pull.status_code != 200:
             raise RuntimeError(f"La nube respondió {r_pull.status_code} al leer cambios.")
         pulled = r_pull.json()
+        pull_db = pulled.get("cloud_db") or {}
+        if pull_db.get("enabled") and pull_db.get("last_error"):
+            log(f"  ⚠ Aviso de BD en nube (Supabase): {pull_db['last_error']}")
         existing_photo_keys = set(pulled.get("existing_photo_keys") or [])
         pulled_changes = _apply_pulled_edits_locally(pulled)
         if pulled_changes:
@@ -422,8 +429,18 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
         if r_push.status_code != 200:
             raise RuntimeError(f"La nube respondió {r_push.status_code} al subir datos: {r_push.text[:160]}")
         res = r_push.json()
+        if res.get("cloud_db_enabled") and not res.get("persisted_cloud_db"):
+            err = res.get("cloud_db_error") or "Error desconocido guardando snapshot en Supabase Postgres."
+            raise RuntimeError(
+                f"Los datos llegaron a Render, pero NO se guardaron en Supabase Postgres (se borrarían al redesplegar). "
+                f"Revisa DATABASE_URL en Render. Detalle: {err}"
+            )
 
     db.update_settings({"cloud_last_sync": db.now()})
-    msg = f"Nube sincronizada: {res.get('listings', 0)} avisos subidos, {res.get('photos', 0)} fotos nuevas, {pulled_changes} cambios traídos del celular."
+    pg_note = " · respaldado en Supabase ✓" if res.get("persisted_cloud_db") else ""
+    msg = (
+        f"Nube sincronizada: {res.get('listings', 0)} avisos subidos, {res.get('photos', 0)} fotos nuevas, "
+        f"{pulled_changes} cambios traídos del celular{pg_note}."
+    )
     log(msg)
     return {**res, "pulled": pulled_changes, "message": msg}

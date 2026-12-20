@@ -107,11 +107,16 @@ def _shutdown() -> None:
 
 @app.get("/healthz")
 def healthz() -> dict:
+    st = cloud_store.status()
     return {
         "ok": True,
         "mode": config.APP_MODE,
         "version": config.APP_VERSION,
-        "cloud_db": cloud_store.enabled(),
+        "cloud_db": st["enabled"],
+        "cloud_db_ok": st["ok"],
+        "cloud_db_restored": st["restored"],
+        "cloud_db_last_saved": st["last_saved_at"],
+        "cloud_db_error": st["last_error"],
     }
 
 

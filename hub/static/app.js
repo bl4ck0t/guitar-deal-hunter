@@ -141,19 +141,50 @@ function applyRuntimeMode(info) {
     const aiDesc = $("#ai-conn-desc");
     if (aiTitle) aiTitle.textContent = "Google Gemini API (modo nube)";
     if (aiDesc) aiDesc.textContent = "En el celular las preguntas, notas con IA y mensajes usan tu clave gratuita GEMINI_API_KEY configurada en Render.";
+    const db = state.cloudDb || {};
+    const dbErr = db.last_error || "";
+    const dbBroken = !db.enabled || !db.ok;
     const pill = $("#cloud-sync-pill");
     if (pill) {
       pill.classList.remove("hidden");
-      pill.textContent = state.cloudLastSync ? `☁ Sync PC: ${timeAgo(state.cloudLastSync)}` : "☁ Modo Nube";
+      pill.classList.toggle("err", dbBroken);
+      if (!db.enabled) {
+        pill.textContent = "⚠ BD temporal";
+        pill.title = "Configura DATABASE_URL en Render para persistencia en Supabase Postgres.";
+      } else if (!db.ok) {
+        pill.textContent = "⚠ Error Supabase";
+        pill.title = dbErr || "No se pudo conectar a Supabase Postgres.";
+      } else {
+        pill.textContent = state.cloudLastSync ? `☁ Sync PC: ${timeAgo(state.cloudLastSync)}` : "☁ Modo Nube";
+        pill.title = db.last_saved_at ? `Respaldado en Supabase · ${timeAgo(db.last_saved_at)}` : "Supabase Postgres conectado";
+      }
+    }
+    const dbAlert = $("#cloud-db-alert");
+    if (dbAlert) {
+      if (!db.enabled) {
+        dbAlert.classList.remove("hidden");
+        dbAlert.innerHTML = "<b>⚠ Base de datos en modo temporal:</b> falta configurar <code>DATABASE_URL</code> en Render. Si el servidor se reinicia, los avisos se borrarán hasta volver a sincronizar.";
+      } else if (!db.ok) {
+        dbAlert.classList.remove("hidden");
+        dbAlert.innerHTML = `<b>⚠ Sin conexión a Supabase Postgres:</b> los datos no están persistiendo entre despliegues. Revisa la variable <code>DATABASE_URL</code> en Render.${dbErr ? `<br><code>${esc(dbErr)}</code>` : ""}`;
+      } else {
+        dbAlert.classList.add("hidden");
+        dbAlert.innerHTML = "";
+      }
     }
     const cStatus = $("#cloud-sync-status");
     if (cStatus) {
-      const dbTxt = state.cloudDb?.enabled ? "Supabase Postgres conectado" : "almacenamiento temporal (configura DATABASE_URL)";
+      const dbTxt = !db.enabled
+        ? "almacenamiento temporal (configura DATABASE_URL)"
+        : db.ok
+          ? "Supabase Postgres conectado y persistente ✓"
+          : `ERROR conectando a Supabase (${dbErr || "revisa DATABASE_URL en Render"})`;
       const syncTxt = state.cloudLastSync ? `Última sincronización desde tu PC: ${timeAgo(state.cloudLastSync)}.` : "Esperando primera sincronización desde tu PC.";
-      cStatus.innerHTML = `<b>Modo Nube activo</b> (${esc(dbTxt)}) · versión <code>${esc(state.version || "prod")}</code>.<br>${esc(syncTxt)} Para instalar en tu celular: en Chrome/Safari usa <b>Añadir a pantalla de inicio</b>.`;
+      cStatus.innerHTML = `<b>Modo Nube activo</b> (${esc(dbTxt)}) · versión <code>${esc(state.version || "prod")}</code>.<br>${esc(syncTxt)} En iPhone instala con el botón <b>Instalar en iPhone</b> o Safari → Compartir → <b>Añadir a pantalla de inicio</b>.`;
     }
   } else {
     $("#cloud-sync-pill")?.classList.add("hidden");
+    $("#cloud-db-alert")?.classList.add("hidden");
     $("#btn-cloud-sync")?.classList.toggle("hidden", !state.cloudConfigured);
     const syncBtn = $("#btn-cloud-sync-now");
     if (syncBtn) syncBtn.disabled = !state.cloudConfigured || state.jobRunning;

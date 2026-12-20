@@ -259,6 +259,170 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), sha)
         self.assertTrue(raw.startswith(b"SQLite format 3\x00"))
 
+    def test_cloud_store_retries_restore_blocks_empty_overwrite_and_sanitizes_errors(self) -> None:
+        # Prepara un snapshot válido con 1 aviso para simular respaldo remoto en Supabase.
+        db.upsert_listing({
+            "source": "facebook",
+            "external_id": "999",
+            "url": "https://www.facebook.com/marketplace/item/999/",
+            "title": "Ibanez Prestige RG652",
+            "price": 1100000,
+            "photos": [],
+        })
+        blob, sha, raw_size = cloud_store._snapshot_bytes(db.conn())
+
+        class _FakeCursor:
+            def __init__(self, store: dict):
+                self.store = store
+                self._res = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql: str, params=None):
+                s = " ".join(sql.split()).lower()
+                if s.startswith("select db_gzip, sha256, listings_count"):
+                    slot = "primary" if "'primary'" in s else "backup"
+                    row = self.store.get(slot)
+                    self._res = (row["blob"], row["sha"], row["listings_count"]) if row else None
+                elif s.startswith("select size_bytes, listings_count"):
+                    row = self.store.get("primary")
+                    self._res = (row["size_bytes"], row["listings_count"]) if row else None
+                elif s.startswith("insert into hub_cloud_state") and "'primary'" in s and params:
+                    self.store["primary"] = {
+                        "blob": params[0],
+                        "sha": params[1],
+                        "size_bytes": params[2],
+                        "listings_count": params[3],
+                    }
+
+            def fetchone(self):
+                return self._res
+
+        class _FakeConn:
+            def __init__(self, store: dict):
+                self.store = store
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def cursor(self):
+                return _FakeCursor(self.store)
+
+            def commit(self):
+                pass
+
+        remote_store = {
+            "primary": {"blob": blob, "sha": sha, "size_bytes": raw_size, "listings_count": 1},
+        }
+        calls = {"n": 0}
+
+        def _flaky_connect():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("fallo temporal en postgresql://user:SECRETO@host/db")
+            return _FakeConn(remote_store)
+
+        old_state = (
+            cloud_store._last_sha,
+            cloud_store._last_error,
+            cloud_store._connected_ok,
+            cloud_store._restored,
+            cloud_store._restore_failed,
+            cloud_store._last_saved_listings,
+        )
+        try:
+            with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://u:p@host:5432/postgres"}, clear=False):
+                # 1. Reintento exitoso en el 2do intento
+                restore_target = self._root / "restored.db"
+                with mock.patch.object(cloud_store, "_connect", side_effect=_flaky_connect):
+                    ok = cloud_store.restore_if_configured(restore_target, retries=2, retry_delay=0.0)
+                self.assertTrue(ok)
+                self.assertEqual(calls["n"], 2)
+                self.assertTrue(cloud_store.status()["ok"])
+                self.assertTrue(cloud_store.status()["restored"])
+
+                # 2. Protección anti-borrado: una BD local vacía (0 avisos) NO puede pisar el primary remoto
+                empty_conn = sqlite3.connect(":memory:")
+                empty_conn.executescript(db.SCHEMA)
+                with mock.patch.object(cloud_store, "_connect", side_effect=lambda: _FakeConn(remote_store)):
+                    saved_empty = cloud_store.save_now(empty_conn, force=True)
+                empty_conn.close()
+                self.assertFalse(saved_empty)
+                self.assertEqual(remote_store["primary"]["listings_count"], 1)
+
+                # 3. Si fallan todos los reintentos, marca restore_failed, sanitiza credenciales y bloquea guardado automático
+                def _always_fail():
+                    raise RuntimeError("connect failed for postgresql://postgres.abc:SuperSecretPass@host/postgres")
+
+                with mock.patch.object(cloud_store, "_connect", side_effect=_always_fail):
+                    ok2 = cloud_store.restore_if_configured(restore_target, retries=2, retry_delay=0.0)
+                self.assertFalse(ok2)
+                st = cloud_store.status()
+                self.assertFalse(st["ok"])
+                self.assertTrue(st["restore_failed"])
+                self.assertNotIn("SuperSecretPass", st["last_error"] or "")
+                self.assertIn("postgresql://***", st["last_error"] or "")
+
+                # Guardado automático (force=False) se omite mientras restore_failed=True
+                with mock.patch.object(cloud_store, "_connect") as m_conn:
+                    self.assertFalse(cloud_store.save_now(db.conn(), force=False))
+                    self.assertFalse(m_conn.called)
+
+                # Un sync explícito force=True con datos SÍ persiste y limpia restore_failed
+                with mock.patch.object(cloud_store, "_connect", side_effect=lambda: _FakeConn(remote_store)):
+                    self.assertTrue(cloud_store.save_now(db.conn(), force=True))
+                self.assertTrue(cloud_store.status()["ok"])
+                self.assertFalse(cloud_store.status()["restore_failed"])
+        finally:
+            (
+                cloud_store._last_sha,
+                cloud_store._last_error,
+                cloud_store._connected_ok,
+                cloud_store._restored,
+                cloud_store._restore_failed,
+                cloud_store._last_saved_listings,
+            ) = old_state
+
+    def test_sync_client_raises_loudly_when_cloud_db_fails_to_persist(self) -> None:
+        db.update_settings({
+            "cloud_url": "https://example.onrender.com",
+            "cloud_sync_token": "tok-123",
+        })
+        fake_pull = mock.Mock(status_code=200)
+        fake_pull.json.return_value = {
+            "edits": [],
+            "model_prefs": [],
+            "settings": {},
+            "existing_photo_keys": [],
+            "cloud_db": {"enabled": True, "ok": False, "last_error": "tenant/user not found"},
+        }
+        fake_push = mock.Mock(status_code=200)
+        fake_push.json.return_value = {
+            "ok": True,
+            "listings": 5,
+            "photos": 0,
+            "cloud_db_enabled": True,
+            "persisted_cloud_db": False,
+            "cloud_db_error": "(ENOTFOUND) tenant/user not found",
+        }
+        fake_client = mock.MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.get.return_value = fake_pull
+        fake_client.post.return_value = fake_push
+        with mock.patch.object(config, "IS_CLOUD", False), \
+             mock.patch("httpx.Client", return_value=fake_client):
+            with self.assertRaises(RuntimeError) as ctx:
+                sync.sync_with_cloud()
+        self.assertIn("Supabase Postgres", str(ctx.exception))
+        self.assertIn("tenant/user not found", str(ctx.exception))
+
 
 class GeminiCloudApiTests(unittest.TestCase):
     def test_gemini_schema_handles_nullable_types_and_arrays(self) -> None:

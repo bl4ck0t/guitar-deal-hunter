@@ -12,11 +12,13 @@ from __future__ import annotations
 import gzip
 import hashlib
 import os
+import re
 import sqlite3
 import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 _lock = threading.Lock()
 _timer: threading.Timer | None = None
@@ -24,16 +26,27 @@ _last_sha: str | None = None
 _last_backup_at: float = 0.0
 _last_saved_at: str | None = None
 _last_error: str | None = None
+_connected_ok: bool = False
+_restored: bool = False
+_restore_failed: bool = False
+_last_saved_listings: int = 0
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS hub_cloud_state (
-    slot        TEXT PRIMARY KEY,
-    db_gzip     BYTEA NOT NULL,
-    sha256      TEXT NOT NULL,
-    size_bytes  INTEGER NOT NULL,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    slot           TEXT PRIMARY KEY,
+    db_gzip        BYTEA NOT NULL,
+    sha256         TEXT NOT NULL,
+    size_bytes     INTEGER NOT NULL,
+    listings_count INTEGER NOT NULL DEFAULT 0,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
+_DDL_MIGRATE_COUNT = "ALTER TABLE hub_cloud_state ADD COLUMN IF NOT EXISTS listings_count INTEGER NOT NULL DEFAULT 0"
+
+
+def _ensure_state_table(cur) -> None:
+    cur.execute(_DDL)
+    cur.execute(_DDL_MIGRATE_COUNT)
 
 _ARTIFACT_DDL = """
 CREATE TABLE IF NOT EXISTS hub_cloud_artifacts (
@@ -159,10 +172,32 @@ def enabled() -> bool:
     return database_url().startswith("postgresql://")
 
 
+def _sanitize_error(exc: Exception | str) -> str:
+    """Devuelve un mensaje de error claro sin exponer contraseñas ni URLs completas."""
+    msg = str(exc or "").strip()
+    msg = re.sub(r"postgres(?:ql)?://[^\s'\"<>]+", "postgresql://***", msg, flags=re.IGNORECASE)
+    msg = re.sub(r"password\s*=\s*\S+", "password=***", msg, flags=re.IGNORECASE)
+    msg = " ".join(msg.split())
+    return msg[:220]
+
+
+def _count_listings(src_conn: sqlite3.Connection) -> int:
+    try:
+        row = src_conn.execute("SELECT COUNT(*) FROM listings").fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+
+
 def status() -> dict:
+    is_enabled = enabled()
     return {
-        "enabled": enabled(),
+        "enabled": is_enabled,
+        "ok": bool(is_enabled and _connected_ok and _last_error is None),
+        "restored": _restored,
+        "restore_failed": _restore_failed,
         "last_saved_at": _last_saved_at,
+        "last_saved_listings": _last_saved_listings,
         "last_error": _last_error,
     }
 
@@ -170,50 +205,77 @@ def status() -> dict:
 def _connect():
     import psycopg  # importación perezosa: en Windows local no hace falta instalarlo
 
+    url = database_url()
+    kwargs: dict = {"connect_timeout": 15, "prepare_threshold": None}
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if "sslmode=" not in (parsed.query or "").lower() and host not in ("", "localhost", "127.0.0.1"):
+        kwargs["sslmode"] = "require"
     # prepare_threshold=None asegura compatibilidad con Supabase Transaction/Session Pooler (PgBouncer).
-    return psycopg.connect(database_url(), connect_timeout=15, prepare_threshold=None)
+    return psycopg.connect(url, **kwargs)
 
 
-def restore_if_configured(db_path: Path) -> bool:
+def restore_if_configured(db_path: Path, *, retries: int = 3, retry_delay: float = 1.0) -> bool:
     """Descarga el último snapshot de Supabase Postgres antes de abrir SQLite. Devuelve True si restauró."""
-    global _last_sha, _last_error
+    global _last_sha, _last_error, _connected_ok, _restored, _restore_failed, _last_saved_listings
+    _restored = False
+    _restore_failed = False
     if not enabled():
+        _connected_ok = False
         return False
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with _connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(_DDL)
-                conn.commit()
-                cur.execute("SELECT db_gzip, sha256 FROM hub_cloud_state WHERE slot='primary'")
-                row = cur.fetchone()
-                if not row:
-                    cur.execute("SELECT db_gzip, sha256 FROM hub_cloud_state WHERE slot='backup'")
+    attempts = max(1, int(retries))
+    last_exc: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with _connect() as conn:
+                with conn.cursor() as cur:
+                    _ensure_state_table(cur)
+                    conn.commit()
+                    cur.execute("SELECT db_gzip, sha256, listings_count FROM hub_cloud_state WHERE slot='primary'")
                     row = cur.fetchone()
-        if not row:
+                    if not row:
+                        cur.execute("SELECT db_gzip, sha256, listings_count FROM hub_cloud_state WHERE slot='backup'")
+                        row = cur.fetchone()
+            _connected_ok = True
+            _restore_failed = False
+            if not row:
+                _last_error = None
+                print("Supabase Postgres: conectado (BD nueva sin snapshot previo).")
+                return False
+            blob, expected_sha = bytes(row[0]), str(row[1] or "")
+            saved_count = int(row[2] or 0) if len(row) > 2 else 0
+            raw = gzip.decompress(blob)
+            if not raw.startswith(b"SQLite format 3\x00"):
+                raise RuntimeError("Snapshot en Supabase no tiene cabecera SQLite válida.")
+            got_sha = hashlib.sha256(raw).hexdigest()
+            if expected_sha and got_sha != expected_sha:
+                raise RuntimeError("SHA-256 de snapshot en Supabase no coincide.")
+            tmp = db_path.with_suffix(".db.restore")
+            tmp.write_bytes(raw)
+            # Limpia restos WAL/SHM de un arranque anterior antes de reemplazar el archivo principal.
+            for suffix in ("-wal", "-shm"):
+                side = Path(str(db_path) + suffix)
+                if side.exists():
+                    side.unlink(missing_ok=True)
+            os.replace(tmp, db_path)
+            _last_sha = got_sha
             _last_error = None
-            return False
-        blob, expected_sha = bytes(row[0]), str(row[1] or "")
-        raw = gzip.decompress(blob)
-        got_sha = hashlib.sha256(raw).hexdigest()
-        if expected_sha and got_sha != expected_sha:
-            raise RuntimeError("SHA-256 de snapshot en Supabase no coincide.")
-        tmp = db_path.with_suffix(".db.restore")
-        tmp.write_bytes(raw)
-        # Limpia restos WAL/SHM de un arranque anterior antes de reemplazar el archivo principal.
-        for suffix in ("-wal", "-shm"):
-            side = Path(str(db_path) + suffix)
-            if side.exists():
-                side.unlink(missing_ok=True)
-        os.replace(tmp, db_path)
-        _last_sha = got_sha
-        _last_error = None
-        print(f"Supabase Postgres: BD restaurada ({len(raw) // 1024} KB, gz {len(blob) // 1024} KB).")
-        return True
-    except Exception as exc:
-        _last_error = str(exc)
-        print(f"Supabase Postgres: error al restaurar BD: {exc}")
-        return False
+            _restored = True
+            _last_saved_listings = saved_count
+            print(f"Supabase Postgres: BD restaurada ({len(raw) // 1024} KB, gz {len(blob) // 1024} KB, {saved_count} avisos).")
+            return True
+        except Exception as exc:
+            last_exc = exc
+            if attempt < attempts:
+                wait_s = retry_delay * attempt
+                print(f"Supabase Postgres: intento {attempt}/{attempts} falló ({_sanitize_error(exc)}); reintentando en {wait_s:.1f}s…")
+                time.sleep(wait_s)
+    _connected_ok = False
+    _restore_failed = True
+    _last_error = _sanitize_error(last_exc or "Error desconocido conectando a Supabase Postgres.")
+    print(f"Supabase Postgres: error al restaurar BD tras {attempts} intentos: {_last_error}")
+    return False
 
 
 def _snapshot_bytes(src_conn: sqlite3.Connection) -> tuple[bytes, str, int]:
@@ -234,9 +296,9 @@ def _snapshot_bytes(src_conn: sqlite3.Connection) -> tuple[bytes, str, int]:
         tmp_path.unlink(missing_ok=True)
 
 
-def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False) -> bool:
+def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False, allow_empty: bool = False) -> bool:
     """Guarda el estado actual de SQLite en Supabase Postgres de forma atómica."""
-    global _last_sha, _last_backup_at, _last_saved_at, _last_error
+    global _last_sha, _last_backup_at, _last_saved_at, _last_error, _connected_ok, _restore_failed, _last_saved_listings
     if not enabled():
         return False
     if src_conn is None:
@@ -245,43 +307,63 @@ def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False)
         src_conn = db.conn()
     with _lock:
         try:
+            local_listings = _count_listings(src_conn)
+            # Si falló la restauración al arrancar, nunca sobrescribas automáticamente Supabase
+            # con una BD recién creada (solo se desbloquea tras un sync explícito `force=True` con datos).
+            if _restore_failed and not (force and (local_listings > 0 or allow_empty)):
+                print("Supabase Postgres: guardado automático omitido porque falló la restauración inicial.")
+                return False
             blob, sha, raw_size = _snapshot_bytes(src_conn)
             if not force and sha == _last_sha:
                 return False
             with _connect() as conn:
                 with conn.cursor() as cur:
-                    cur.execute(_DDL)
+                    _ensure_state_table(cur)
+                    # Protección anti-borrado: nunca sobrescribir un snapshot remoto con avisos usando 0 avisos.
+                    if local_listings == 0 and not allow_empty:
+                        cur.execute("SELECT size_bytes, listings_count FROM hub_cloud_state WHERE slot='primary'")
+                        remote = cur.fetchone()
+                        if remote and (int(remote[1] or 0) > 0 or int(remote[0] or 0) > 180_000):
+                            print("Supabase Postgres: protección anti-borrado evitó sobrescribir un snapshot con datos usando 0 avisos.")
+                            _connected_ok = True
+                            return False
                     # Cada 30 minutos respalda la versión anterior en el slot `backup`.
                     if time.time() - _last_backup_at >= 1800:
                         cur.execute(
-                            """INSERT INTO hub_cloud_state(slot, db_gzip, sha256, size_bytes, updated_at)
-                               SELECT 'backup', db_gzip, sha256, size_bytes, updated_at
+                            """INSERT INTO hub_cloud_state(slot, db_gzip, sha256, size_bytes, listings_count, updated_at)
+                               SELECT 'backup', db_gzip, sha256, size_bytes, listings_count, updated_at
                                FROM hub_cloud_state WHERE slot='primary'
                                ON CONFLICT(slot) DO UPDATE SET
                                    db_gzip=EXCLUDED.db_gzip,
                                    sha256=EXCLUDED.sha256,
                                    size_bytes=EXCLUDED.size_bytes,
+                                   listings_count=EXCLUDED.listings_count,
                                    updated_at=EXCLUDED.updated_at"""
                         )
                         _last_backup_at = time.time()
                     cur.execute(
-                        """INSERT INTO hub_cloud_state(slot, db_gzip, sha256, size_bytes, updated_at)
-                           VALUES ('primary', %s, %s, %s, NOW())
+                        """INSERT INTO hub_cloud_state(slot, db_gzip, sha256, size_bytes, listings_count, updated_at)
+                           VALUES ('primary', %s, %s, %s, %s, NOW())
                            ON CONFLICT(slot) DO UPDATE SET
                                db_gzip=EXCLUDED.db_gzip,
                                sha256=EXCLUDED.sha256,
                                size_bytes=EXCLUDED.size_bytes,
+                               listings_count=EXCLUDED.listings_count,
                                updated_at=NOW()""",
-                        (blob, sha, raw_size),
+                        (blob, sha, raw_size, local_listings),
                     )
                     conn.commit()
             _last_sha = sha
             _last_saved_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            _last_saved_listings = local_listings
             _last_error = None
+            _connected_ok = True
+            _restore_failed = False
             return True
         except Exception as exc:
-            _last_error = str(exc)
-            print(f"Supabase Postgres: error al guardar BD: {exc}")
+            _connected_ok = False
+            _last_error = _sanitize_error(exc)
+            print(f"Supabase Postgres: error al guardar BD: {_last_error}")
             return False
 
 

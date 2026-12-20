@@ -209,6 +209,7 @@ def apply_push_payload(payload: dict) -> dict:
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, json.dumps(v)))
 
         c.commit()
+        db.bump_revision()
 
     blobs: list[tuple[str, str, bytes]] = []
     for p in in_photos:
@@ -216,7 +217,7 @@ def apply_push_payload(payload: dict) -> dict:
             key = str(p.get("key") or "")
             ctype = str(p.get("ctype") or "image/webp")
             raw = base64.b64decode(p["b64"].encode("ascii"))
-            if key and 200 <= len(raw) <= 260_000:
+            if key and 200 <= len(raw) <= 420_000:
                 blobs.append((key, ctype, raw))
         except Exception:
             continue
@@ -357,11 +358,11 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
 
                         with Image.open(fp) as im:
                             im = im.convert("RGB")
-                            im.thumbnail((960, 960))
+                            im.thumbnail((1440, 1440))
                             buf = BytesIO()
-                            im.save(buf, "WEBP", quality=80, method=4)
+                            im.save(buf, "WEBP", quality=82, method=4)
                         raw = buf.getvalue()
-                        if 500 <= len(raw) <= 220_000:
+                        if 500 <= len(raw) <= 380_000:
                             photos_payload.append({"key": skey, "ctype": "image/webp", "b64": base64.b64encode(raw).decode("ascii")})
                     except Exception:
                         continue
@@ -384,11 +385,11 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
 
                         with Image.open(fp) as im:
                             im = im.convert("RGB")
-                            im.thumbnail((960, 960))
+                            im.thumbnail((1440, 1440))
                             buf = BytesIO()
-                            im.save(buf, "WEBP", quality=80, method=4)
+                            im.save(buf, "WEBP", quality=82, method=4)
                         raw = buf.getvalue()
-                        if 500 <= len(raw) <= 240_000:
+                        if 500 <= len(raw) <= 380_000:
                             photos_payload.append({"key": pkey, "ctype": "image/webp", "b64": base64.b64encode(raw).decode("ascii")})
                     except Exception:
                         continue
@@ -402,7 +403,7 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
             pkey = photos.photo_key(cover_url)
             if pkey in existing_photo_keys:
                 continue
-            exported = photos.export_webp_thumb(cover_url, side=480)
+            exported = photos.export_webp_thumb(cover_url, side=720)
             if exported:
                 k, ctype, raw = exported
                 photos_payload.append({"key": k, "ctype": ctype, "b64": base64.b64encode(raw).decode("ascii")})

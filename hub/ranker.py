@@ -814,14 +814,109 @@ def _gemini_schema(schema: dict | None) -> dict | None:
     return out
 
 
+_gemini_dead_models: dict[str, float] = {}
+_gemini_working_model: dict[str, str] = {}
+_gemini_discovered: tuple[float, list[str]] = (0.0, [])
+_GEMINI_DEAD_TTL = 1800.0
+_GEMINI_DISCOVER_TTL = 3600.0
+_GEMINI_SKIP_RE = re.compile(r"(?:tts|image|transcribe|robotics|computer-use|lyria|nano-banana|embed|aqa|vision|gemma|antigravity)", re.I)
+
+
+def _gemini_discover_models(api_key: str) -> list[str]:
+    """Consulta `/v1beta/models` (cacheado 1 h) para descubrir modelos Gemini vigentes si cambian los nombres."""
+    global _gemini_discovered
+    now_t = time.time()
+    if _gemini_discovered[1] and (now_t - _gemini_discovered[0]) < _GEMINI_DISCOVER_TTL:
+        return list(_gemini_discovered[1])
+    import httpx
+    from . import photos
+
+    try:
+        r = httpx.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": api_key},
+            timeout=10,
+            verify=photos._ssl_context(),
+        )
+        if r.status_code != 200:
+            return []
+        raw = r.json().get("models") or []
+    except (httpx.HTTPError, ValueError, OSError):
+        return []
+
+    found: list[str] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        methods = item.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = str(item.get("name") or "").removeprefix("models/").strip()
+        if not name.startswith("gemini-") or _GEMINI_SKIP_RE.search(name):
+            continue
+        found.append(name)
+
+    def _rank_key(m: str) -> tuple[int, int, int, int, int, str]:
+        # Prioriza aliases `-latest`, luego versiones más nuevas (major.minor), estable antes que preview, flash antes que pro.
+        is_latest = 1 if m.endswith("-latest") else 0
+        is_preview = 1 if ("preview" in m or "exp" in m) else 0
+        nums = [int(x) for x in re.findall(r"\d+", m)]
+        major = nums[0] if len(nums) > 0 else 0
+        minor = nums[1] if len(nums) > 1 else 0
+        is_flash = 1 if "flash" in m else 0
+        return (-is_latest, -major, -minor, is_preview, 1 - is_flash, m)
+
+    ordered = sorted(dict.fromkeys(found), key=_rank_key)
+    _gemini_discovered = (now_t, ordered)
+    return ordered
+
+
+def _gemini_tier(requested: str, *, task: str = "", thinking: bool = False) -> str:
+    req = (requested or "").lower()
+    if thinking or "neon" in req or "carbon" in req or "pro" in req:
+        return "deep"
+    if task in ("quick", "observer", "seller_msg") or "hydrogen" in req or "low" in req:
+        return "fast"
+    return "std"
+
+
 def _gemini_api_models(requested: str, *, task: str = "", thinking: bool = False) -> list[str]:
     custom = (os.environ.get("GEMINI_API_MODEL") or "").strip()
-    if custom:
-        return [custom, "gemini-2.5-flash", "gemini-2.5-flash-lite"]
-    fast = task in ("quick", "observer", "seller_msg") or "hydrogen" in requested.lower() or "low" in requested.lower()
-    if fast and not thinking:
-        return ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"]
-    return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    tier = _gemini_tier(requested, task=task, thinking=thinking)
+    if tier == "fast":
+        base = [
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash",
+        ]
+    elif tier == "deep":
+        base = [
+            "gemini-3.8-flash",
+            "gemini-3.5-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash",
+            "gemini-pro-latest",
+            "gemini-2.5-pro",
+        ]
+    else:
+        base = [
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-2.5-flash",
+        ]
+    chain: list[str] = []
+    for m in ([custom] if custom else []) + ([_gemini_working_model.get(tier)] if _gemini_working_model.get(tier) else []) + base:
+        if m and m not in chain:
+            chain.append(m)
+    now_t = time.time()
+    alive = [m for m in chain if (now_t - _gemini_dead_models.get(m, 0.0)) >= _GEMINI_DEAD_TTL]
+    return alive or chain
 
 
 def _call_gemini_api(
@@ -875,24 +970,35 @@ def _call_gemini_api(
         "generationConfig": gen_cfg,
     }
 
+    tier = _gemini_tier(model, task=task, thinking=thinking)
+    candidates = _gemini_api_models(model, task=task, thinking=thinking)
+    tried: set[str] = set()
     errors: list[str] = []
-    for gm in _gemini_api_models(model, task=task, thinking=thinking):
+
+    def _try_model(gm: str) -> dict | None:
+        tried.add(gm)
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{gm}:generateContent"
         try:
             r = httpx.post(url, params={"key": api_key}, json=body, timeout=min(120, max(20, timeout)), verify=photos._ssl_context())
             if r.status_code != 200:
                 detail = r.text[:220]
                 errors.append(f"{gm} ({r.status_code}): {detail}")
-                if r.status_code in (400, 401, 403) and "not found" not in detail.lower():
+                if r.status_code == 404 or "no longer available" in detail.lower() or "not found" in detail.lower():
+                    _gemini_dead_models[gm] = time.time()
+                    if _gemini_working_model.get(tier) == gm:
+                        _gemini_working_model.pop(tier, None)
+                    return None
+                if r.status_code in (400, 401, 403):
                     raise ClaudeError(f"Gemini API error ({r.status_code}): {detail}")
-                continue
+                return None
             data = r.json()
             cands = data.get("candidates") or []
             p_out = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
             text = "".join(str(x.get("text") or "") for x in p_out if isinstance(x, dict)).strip()
             if not text:
                 errors.append(f"{gm}: respuesta vacía")
-                continue
+                return None
+            _gemini_working_model[tier] = gm
             label = f"Gemini API · {gm}"
             _call_context.label = label
             if on_text:
@@ -908,7 +1014,23 @@ def _call_gemini_api(
             raise
         except (httpx.HTTPError, ValueError, OSError) as exc:
             errors.append(f"{gm}: {exc}")
+            return None
+
+    for gm in candidates:
+        got = _try_model(gm)
+        if got is not None:
+            return got
+
+    # Si todos fallaron (ej. Google retiró modelos antiguos), auto-descubre los modelos vigentes de la clave.
+    for gm in _gemini_discover_models(api_key):
+        if gm in tried:
             continue
+        got = _try_model(gm)
+        if got is not None:
+            return got
+        if len(tried) >= len(candidates) + 4:
+            break
+
     raise ClaudeError(f"Gemini API no respondió: {' | '.join(errors[-2:])}")
 
 

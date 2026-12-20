@@ -719,6 +719,7 @@
               <a id="btn-ios-install" class="btn primary hidden" href="/download/guitar-hub.mobileconfig">⬇ Instalar App en iPhone (.mobileconfig)</a>
               <a id="btn-apk-download" class="btn primary hidden" href="/download/guitar-hub.apk" download="GuitarHub.apk">⬇ Descargar App Android (.apk)</a>
               <button id="btn-pwa-install" class="btn hidden" type="button">📲 Instalar app en este dispositivo</button>
+              <button id="btn-clear-cache" class="btn ghost sm" type="button" title="Borra la caché local de avisos y fotos en este dispositivo y recarga desde el servidor">🗑 Limpiar caché local</button>
             </div>
           </div>
 
@@ -769,6 +770,27 @@
   <div id="setup-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-sclose></div>
     <div class="modal-card setup-modal-card" id="setup-modal-card"></div>
+  </div>
+
+  <!-- ======================= VISOR FOTO FULL-RES ======================= -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Foto en resolución original">
+    <div class="lb-bar">
+      <div class="lb-info">
+        <span id="lb-count" class="lb-count"></span>
+        <span id="lb-res" class="lb-res"></span>
+        <span id="lb-caption" class="lb-caption"></span>
+      </div>
+      <div class="lb-actions">
+        <button type="button" class="btn sm ghost" id="lb-zoom-btn" title="Acercar / ajustar (clic en la foto)">🔍 1×</button>
+        <a class="btn sm ghost" id="lb-orig-link" href="#" target="_blank" rel="noopener" title="Abrir archivo en resolución original">Original ↗</a>
+        <button type="button" class="icon-btn lb-close" id="lb-close" title="Cerrar (Esc)" aria-label="Cerrar">✕</button>
+      </div>
+    </div>
+    <div class="lb-stage" id="lb-stage">
+      <img id="lb-img" class="lb-img" alt="" decoding="async">
+    </div>
+    <button type="button" class="lb-nav prev hidden" id="lb-prev" aria-label="Anterior">‹</button>
+    <button type="button" class="lb-nav next hidden" id="lb-next" aria-label="Siguiente">›</button>
   </div>
 
   <!-- ======================= LOGIN NUBE ======================= -->

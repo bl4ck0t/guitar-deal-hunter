@@ -16,6 +16,7 @@ if (Test-Path -LiteralPath $pem) { $extra = @('--add-data', "$pem;.") }
     --add-data "$(Join-Path $root 'hub\static');hub\static" `
     --collect-submodules uvicorn `
     --hidden-import duckduckgo_search `
+    --hidden-import bs4 `
     --exclude-module tkinter `
     --distpath $Dist `
     --workpath (Join-Path $env:TEMP 'guitar-hub-build') `
@@ -23,3 +24,7 @@ if (Test-Path -LiteralPath $pem) { $extra = @('--add-data', "$pem;.") }
     (Join-Path $PSScriptRoot 'main.py')
 if ($LASTEXITCODE -ne 0) { throw 'La compilacion fallo.' }
 Write-Host "Listo: $(Join-Path $Dist 'Guitar Hub\Guitar Hub.exe')" -ForegroundColor Green
+$scScript = Join-Path $PSScriptRoot 'actualizar-acceso-directo.ps1'
+if ($Dist -eq (Join-Path $root 'app') -and (Test-Path -LiteralPath $scScript)) {
+    & $scScript
+}

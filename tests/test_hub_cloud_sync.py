@@ -423,6 +423,37 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         self.assertIn("Supabase Postgres", str(ctx.exception))
         self.assertIn("tenant/user not found", str(ctx.exception))
 
+    def test_etag_304_not_modified_and_photo_cache_headers(self) -> None:
+        client = TestClient(server.app)
+        r1 = client.get("/api/listings?scope=local")
+        self.assertEqual(r1.status_code, 200)
+        etag1 = r1.headers.get("etag")
+        self.assertTrue(etag1 and etag1.startswith('W/"'))
+
+        # Sin cambios en la BD → 304 Not Modified sin cuerpo
+        r2 = client.get("/api/listings?scope=local", headers={"If-None-Match": etag1})
+        self.assertEqual(r2.status_code, 304)
+
+        # Tras una escritura en SQLite → ETag cambia y devuelve 200 con el nuevo aviso
+        db.upsert_listing({
+            "source": "facebook",
+            "external_id": "etag-1",
+            "url": "https://www.facebook.com/marketplace/item/etag-1/",
+            "title": "Ibanez J.Custom RG8570",
+            "price": 2400000,
+            "photos": [],
+        })
+        r3 = client.get("/api/listings?scope=local", headers={"If-None-Match": etag1})
+        self.assertEqual(r3.status_code, 200)
+        self.assertNotEqual(r3.headers.get("etag"), etag1)
+        self.assertEqual(len(r3.json()), 1)
+
+        # Service Worker incluye caché de fotos y limpieza al cerrar sesión
+        sw = client.get("/sw.js")
+        self.assertEqual(sw.status_code, 200)
+        self.assertIn("PHOTO_CACHE", sw.text)
+        self.assertIn("CLEAR_PRIVATE_CACHES", sw.text)
+
 
 class GeminiCloudApiTests(unittest.TestCase):
     def test_gemini_schema_handles_nullable_types_and_arrays(self) -> None:
@@ -455,6 +486,44 @@ class GeminiCloudApiTests(unittest.TestCase):
         self.assertTrue(m_post.called)
         self.assertEqual(res["structured_output"]["g"], -10)
         self.assertIn("Bajé 10 pts", res["structured_output"]["respuesta"])
+
+    def test_gemini_api_discovers_live_model_when_defaults_404(self) -> None:
+        old_dead = dict(ranker._gemini_dead_models)
+        old_work = dict(ranker._gemini_working_model)
+        old_disc = ranker._gemini_discovered
+        ranker._gemini_dead_models.clear()
+        ranker._gemini_working_model.clear()
+        ranker._gemini_discovered = (0.0, [])
+        try:
+            def _fake_post(url, **kwargs):
+                if "gemini-9-flash" in url:
+                    ok = mock.Mock(status_code=200)
+                    ok.json.return_value = {"candidates": [{"content": {"parts": [{"text": "OK desde modelo nuevo"}]}}]}
+                    return ok
+                dead = mock.Mock(status_code=404, text='{"error":{"code":404,"message":"no longer available"}}')
+                return dead
+
+            fake_models = mock.Mock(status_code=200)
+            fake_models.json.return_value = {
+                "models": [
+                    {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-9-flash", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            }
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key-123"}, clear=False), \
+                 mock.patch("httpx.post", side_effect=_fake_post), \
+                 mock.patch("httpx.get", return_value=fake_models) as m_get:
+                res = ranker._call_gemini_api("hola", model="gemini-helium-medium", system="sys", task="ask")
+            self.assertTrue(m_get.called)
+            self.assertEqual(res["_model"], "gemini-9-flash")
+            self.assertEqual(res["result"], "OK desde modelo nuevo")
+            self.assertIn("gemini-3.5-flash", ranker._gemini_dead_models)
+        finally:
+            ranker._gemini_dead_models.clear()
+            ranker._gemini_dead_models.update(old_dead)
+            ranker._gemini_working_model.clear()
+            ranker._gemini_working_model.update(old_work)
+            ranker._gemini_discovered = old_disc
 
     def test_international_disabled_by_default(self) -> None:
         self.assertFalse(config.INTERNATIONAL_ENABLED)

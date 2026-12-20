@@ -577,8 +577,8 @@ def extract_page_images(page_url: str, *, limit: int = 6, timeout: float = 8.0) 
     return out[:limit]
 
 
-def export_webp_thumb(url: str, side: int = 480) -> tuple[str, str, bytes] | None:
-    """Genera una miniatura WebP liviana (~15-25 KB) desde caché local para sincronizar fotos al servidor nube."""
+def export_webp_thumb(url: str, side: int = 720) -> tuple[str, str, bytes] | None:
+    """Genera una miniatura WebP nítida (~25-60 KB) desde caché local para sincronizar fotos al servidor nube."""
     if not allowed(url):
         return None
     key = _key(url)
@@ -601,9 +601,9 @@ def export_webp_thumb(url: str, side: int = 480) -> tuple[str, str, bytes] | Non
             im = im.convert("RGB")
             im.thumbnail((side, side))
             buf = BytesIO()
-            im.save(buf, "WEBP", quality=76, method=4)
+            im.save(buf, "WEBP", quality=78, method=4)
         data = buf.getvalue()
-        return (key, "image/webp", data) if 500 <= len(data) <= 120_000 else None
+        return (key, "image/webp", data) if 500 <= len(data) <= 200_000 else None
     except Exception:
         return None
 

@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -24,9 +25,17 @@ app = FastAPI(title="Guitar Hub", docs_url=None if config.IS_CLOUD else "/api/do
 # La extensión del navegador envía capturas desde su propio origen chrome-extension://
 app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(chrome-extension|moz-extension)://.*$",
                    allow_methods=["*"], allow_headers=["*"])
+# Compresión GZip para JSON grandes (/api/listings baja ~85 % de peso en móvil/4G).
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/app/apk/info"}
 _SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/app/apk"}
+_CACHEABLE_API_PATHS = {"/api/listings", "/api/stats", "/api/setup", "/api/trades", "/api/searches", "/api/settings", "/api/models"}
+
+
+def _photo_cache_headers() -> dict[str, str]:
+    cc = "private, max-age=2592000, immutable" if auth.auth_required() else "public, max-age=2592000, immutable"
+    return {"Cache-Control": cc}
 
 
 @app.middleware("http")
@@ -35,6 +44,25 @@ async def protect_api_and_auth(request: Request, call_next):
     path = request.url.path
     if path == "/healthz":
         return await call_next(request)
+
+    async def _serve_with_etag() -> Response:
+        if request.method == "GET" and path in _CACHEABLE_API_PATHS:
+            etag = f'W/"{config.APP_VERSION}-{db.data_revision()}"'
+            if request.headers.get("if-none-match") == etag:
+                return Response(
+                    status_code=304,
+                    headers={"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"},
+                )
+            resp = await call_next(request)
+            if resp.status_code == 200:
+                resp.headers["ETag"] = etag
+                resp.headers.setdefault("Cache-Control", "private, no-cache")
+                resp.headers.setdefault("Vary", "Accept-Encoding")
+            return resp
+        resp = await call_next(request)
+        if request.method == "GET" and path.startswith("/static/") and resp.status_code == 200:
+            resp.headers.setdefault("Cache-Control", "public, max-age=3600")
+        return resp
 
     # Modo nube / autenticación activa: fail-closed con cookie firmada o X-Hub-Sync-Token.
     if auth.auth_required():
@@ -55,11 +83,11 @@ async def protect_api_and_auth(request: Request, call_next):
                 req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
                 if orig_host and req_host and orig_host != req_host:
                     return JSONResponse({"detail": "Origen no permitido."}, status_code=403)
-        return await call_next(request)
+        return await _serve_with_etag()
 
     # Modo local (PC): solo permite host local + mismo origen (o extensión Chrome autorizada).
     if not path.startswith("/api/"):
-        return await call_next(request)
+        return await _serve_with_etag()
     host = (request.headers.get("host") or "").lower()
     host_name = host.split(":", 1)[0]
     if host_name not in ("127.0.0.1", "localhost", "testserver"):
@@ -76,7 +104,7 @@ async def protect_api_and_auth(request: Request, call_next):
         return Response("Origen no permitido", status_code=403, media_type="text/plain")
     elif request.method in {"POST", "PUT", "PATCH", "DELETE"} and origin not in local_origins and host_name != "testserver":
         return Response("Origen local requerido", status_code=403, media_type="text/plain")
-    return await call_next(request)
+    return await _serve_with_etag()
 
 
 @app.on_event("startup")
@@ -831,7 +859,7 @@ def trade_photo(tid: int, name: str):
     p = trade.photo_path(tid, name)
     if not p:
         raise HTTPException(404, "Foto no encontrada")
-    return FileResponse(p, media_type=photos.guess_type(p))
+    return FileResponse(p, media_type=photos.guess_type(p), headers=_photo_cache_headers())
 
 
 @app.post("/api/trades/{tid}/messages")
@@ -918,7 +946,7 @@ def setup_photo_file(gid: str):
     p = misetup.photo_path(gid)
     if not p:
         raise HTTPException(404, "Sin foto")
-    return FileResponse(p, media_type=photos.guess_type(p))
+    return FileResponse(p, media_type=photos.guess_type(p), headers={"Cache-Control": "private, max-age=300"})
 
 
 @app.get("/api/setup/{gid}/foto/{name}")
@@ -926,7 +954,7 @@ def setup_photo_named(gid: str, name: str):
     p = misetup.photo_path(gid, name)
     if not p:
         raise HTTPException(404, "Sin foto")
-    return FileResponse(p, media_type=photos.guess_type(p))
+    return FileResponse(p, media_type=photos.guess_type(p), headers=_photo_cache_headers())
 
 
 @app.delete("/api/setup/{gid}/foto/{name}")
@@ -1278,8 +1306,7 @@ def img(u: str):
         got = None
     if got:
         path, ctype = got
-        cc = "private, max-age=604800" if auth.auth_required() else "public, max-age=604800"
-        return FileResponse(path, media_type=ctype, headers={"Cache-Control": cc})
+        return FileResponse(path, media_type=ctype, headers=_photo_cache_headers())
     if photos.allowed(u):
         return RedirectResponse(u)
     raise HTTPException(404)

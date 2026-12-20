@@ -140,8 +140,24 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_revision = 0
+_boot_tag = secrets.token_hex(4)
+
+
+def bump_revision() -> None:
+    global _revision
+    _revision += 1
+
+
+def data_revision() -> str:
+    """Identificador O(1) del estado de la BD para ETag / 304 Not Modified sin consultas extra."""
+    c = conn()
+    return f"{_boot_tag}-{id(c) & 0xFFFF:x}-{_revision}-{c.total_changes}"
+
+
 def _commit(c: sqlite3.Connection | None = None) -> None:
     (c or conn()).commit()
+    bump_revision()
     cloud_store.schedule_save()
 
 

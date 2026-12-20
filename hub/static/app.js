@@ -47,6 +47,8 @@ const state = {
   filters: null,
   compare: new Map(), // id → título
   listings: [],
+  baseListings: { local: null, international: null },
+  detailCache: new Map(),
   visibleRows: [],
   gridShown: 0,
   dedupe: localStorage.dedupe !== "0",
@@ -79,6 +81,217 @@ state.filters = state.filtersByMarket[state.market];
 
 let deferredInstallPrompt = null;
 let swWaiting = null;
+
+// ------------------------------------------------------------------ caché local (IndexedDB + ETag/304 + fotos)
+const CACHE_DB_NAME = "guitar-hub-cache-v1";
+const CACHE_STORE = "kv";
+let _cacheDbPromise = null;
+const _prewarmedPhotos = new Set();
+
+function _openCacheDb() {
+  if (_cacheDbPromise) return _cacheDbPromise;
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  _cacheDbPromise = new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(CACHE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(CACHE_STORE)) db.createObjectStore(CACHE_STORE, { keyPath: "key" });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+  return _cacheDbPromise;
+}
+
+async function cacheGet(key) {
+  const db = await _openCacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(CACHE_STORE, "readonly");
+      const req = tx.objectStore(CACHE_STORE).get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+
+async function cacheSet(key, data, etag = "") {
+  const db = await _openCacheDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(CACHE_STORE, "readwrite");
+      tx.objectStore(CACHE_STORE).put({ key, data, etag: etag || "", savedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  });
+}
+
+async function cacheClear() {
+  const db = await _openCacheDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(CACHE_STORE, "readwrite");
+      tx.objectStore(CACHE_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  });
+}
+
+async function clearAllDeviceCaches() {
+  state.baseListings = { local: null, international: null };
+  state.detailCache.clear();
+  _prewarmedPhotos.clear();
+  await cacheClear();
+  try {
+    if (navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_PRIVATE_CACHES" });
+    }
+    if ("caches" in window) {
+      await caches.delete("guitar-hub-photos-v1").catch(() => {});
+    }
+  } catch {}
+}
+
+async function apiCached(cacheKey, path, { onCached = null, onFresh = null, forceNetwork = false } = {}) {
+  const cached = await cacheGet(cacheKey);
+  if (cached && cached.data !== undefined && onCached) {
+    try { onCached(cached.data, cached); } catch {}
+  }
+  const headers = {};
+  if (cached?.etag && !forceNetwork) headers["If-None-Match"] = cached.etag;
+  try {
+    const res = await fetch(path, { headers, credentials: "same-origin" });
+    if (res.status === 304 && cached && cached.data !== undefined) {
+      return { data: cached.data, notModified: true };
+    }
+    if (!res.ok) {
+      let msg = res.statusText;
+      try { msg = (await res.json()).detail || msg; } catch {}
+      if (res.status === 401 && !path.startsWith("/api/auth/")) {
+        state.authenticated = false;
+        clearAllDeviceCaches();
+        showAuthGate(true, msg || "Tu sesión expiró. Inicia sesión de nuevo.");
+      }
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    const etag = res.headers.get("ETag") || "";
+    cacheSet(cacheKey, data, etag);
+    if (onFresh) {
+      try { onFresh(data); } catch {}
+    }
+    return { data, notModified: false };
+  } catch (err) {
+    if (cached && cached.data !== undefined && state.authenticated) {
+      return { data: cached.data, fromOfflineCache: true };
+    }
+    throw err;
+  }
+}
+
+function prewarmTopPhotos(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  const urls = [];
+  for (const l of rows.slice(0, 32)) {
+    const u = l?.photos?.[0];
+    if (!u) continue;
+    const src = img(u);
+    if (!src || _prewarmedPhotos.has(src)) continue;
+    _prewarmedPhotos.add(src);
+    urls.push(src);
+    if (urls.length >= 24) break;
+  }
+  if (!urls.length) return;
+  const run = () => {
+    let idx = 0;
+    const worker = async () => {
+      while (idx < urls.length) {
+        const src = urls[idx++];
+        try { await fetch(src, { credentials: "same-origin" }); } catch {}
+      }
+    };
+    const concurrency = state.cloud ? 3 : 4;
+    for (let i = 0; i < concurrency; i++) worker();
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 2500 });
+  else setTimeout(run, 800);
+}
+
+function syncBaseListingPatch(updated, { removeIfHidden = false } = {}) {
+  if (!updated?.id) return;
+  const scope = isInternational(updated) ? "international" : "local";
+  const base = state.baseListings[scope];
+  if (Array.isArray(base)) {
+    const i = base.findIndex((x) => x.id === updated.id);
+    if (removeIfHidden && updated.hidden) {
+      if (i >= 0) base.splice(i, 1);
+    } else if (i >= 0) {
+      Object.assign(base[i], updated);
+    }
+    cacheSet(`listings:${scope}`, base, "");
+  }
+  const inCur = state.listings.find((x) => x.id === updated.id);
+  if (inCur) Object.assign(inCur, updated);
+  if (state.detailCache.has(updated.id)) {
+    Object.assign(state.detailCache.get(updated.id), updated);
+  }
+}
+
+function applyClientFilters(rows, f, scope) {
+  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const tokens = norm(f.q).split(/\s+/).filter(Boolean);
+  const minP = f.min_price !== "" && f.min_price != null ? Number(f.min_price) : null;
+  const maxP = f.max_price !== "" && f.max_price != null ? Number(f.max_price) : null;
+  const out = [];
+  for (const l of rows || []) {
+    if (l.hidden && !f.hidden) continue;
+    if (f.source) {
+      if (f.source === "other_intl") {
+        if (["reverb", "sweetwater", "guitarcenter", "thomann", "ebay", "facebook", "mercadolibre", "permuta"].includes(l.source)) continue;
+      } else if (l.source !== f.source) continue;
+    }
+    if (scope === "international" && f.region) {
+      const reg = String(l.attributes?.["Región"] || l.attributes?.["País vendedor"] || "").toUpperCase();
+      if (f.region === "OTHER") {
+        if (["JP", "EU", "US", "GB", "CA", "AU"].includes(reg)) continue;
+      } else if (reg !== f.region.toUpperCase()) continue;
+    }
+    if (f.verdict && (l.ai?.verdict || "") !== f.verdict) continue;
+    if (minP != null && Number.isFinite(minP) && (l.price == null || l.price < minP)) continue;
+    if (maxP != null && Number.isFinite(maxP) && (l.price == null || l.price > maxP)) continue;
+    if (f.favorites && !l.favorite) continue;
+    if (f.dropped && !(lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa")) continue;
+    if (f.stage) {
+      if (f.stage === "any") { if (!l.stage) continue; }
+      else if (l.stage !== f.stage) continue;
+    }
+    if (tokens.length) {
+      const hay = norm(`${l.title || ""} ${l.description || ""} ${l.location || ""} ${l.notes || ""} ${l.brand || ""} ${l.ai?.brand || ""} ${l.ai?.model || ""} ${l.ai?.std_name || ""} ${l.ai?.display_title || ""}`);
+      if (!tokens.every((t) => hay.includes(t))) continue;
+    }
+    out.push(l);
+  }
+  const sort = f.sort || "score";
+  if (sort === "price_asc") {
+    out.sort((a, b) => (a.price ?? 1e15) - (b.price ?? 1e15) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else if (sort === "price_desc") {
+    out.sort((a, b) => (b.price ?? -1) - (a.price ?? -1) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else if (sort === "new") {
+    out.sort((a, b) => String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+  } else if (sort === "discount") {
+    out.sort((a, b) => discount(b) - discount(a) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else {
+    out.sort((a, b) => (b.ai_score ?? -1) - (a.ai_score ?? -1) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+  }
+  return out;
+}
 
 function showAuthGate(show, errMsg = "") {
   const gate = $("#auth-gate");
@@ -208,6 +421,7 @@ async function api(path, opts = {}) {
     try { msg = (await res.json()).detail || msg; } catch {}
     if (res.status === 401 && !path.startsWith("/api/auth/")) {
       state.authenticated = false;
+      clearAllDeviceCaches();
       showAuthGate(true, msg || "Tu sesión expiró. Inicia sesión de nuevo.");
     }
     throw new Error(msg);
@@ -647,15 +861,14 @@ function renderTabs() {
 function renderDeals() { renderBrandSelect(); renderActiveFilters(); renderTabs(); renderPodium(); renderGrid(); }
 
 // ------------------------------------------------------------------ ofertas
-async function loadStats(scope = state.market) {
-  const s = await api(`/api/stats?scope=${encodeURIComponent(scope)}`);
-  if (scope !== state.market) return;
+function renderStatsData(s, scope = state.market) {
+  if (!s || scope !== state.market) return;
   const lc = $("#count-local"), ic = $("#count-international");
   if (lc) lc.textContent = s.by_scope?.local ?? "";
   if (ic) ic.textContent = s.by_scope?.international ?? "";
   let totalSub;
   if (scope === "local") {
-    const fb = s.by_source.facebook || 0, ml = s.by_source.mercadolibre || 0, pm = s.by_source.permuta || 0;
+    const fb = s.by_source?.facebook || 0, ml = s.by_source?.mercadolibre || 0, pm = s.by_source?.permuta || 0;
     totalSub = `Avisos locales · ${fb} FB / ${ml} ML${pm ? ` / ${pm} permuta${pm === 1 ? "" : "s"}` : ""}`;
   } else {
     const parts = Object.entries(s.by_source || {})
@@ -679,9 +892,43 @@ async function loadStats(scope = state.market) {
   $("#discarded-label").textContent = `Descartados (${s.discarded})`;
 }
 
-async function loadDeals() {
+async function loadStats(scope = state.market, { forceNetwork = false } = {}) {
+  await apiCached(`stats:${scope}`, `/api/stats?scope=${encodeURIComponent(scope)}`, {
+    forceNetwork,
+    onCached: (s) => renderStatsData(s, scope),
+    onFresh: (s) => renderStatsData(s, scope),
+  });
+}
+
+async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const scope = state.market;
   const f = state.filters;
+  const needsServerOnly = Boolean(f.hidden || f.discarded);
+  if (!needsServerOnly) {
+    // Si ya tenemos el listado base en RAM y no se pidió revalidar, filtra en <2 ms sin consultar al servidor.
+    if (!revalidate && !forceNetwork && Array.isArray(state.baseListings[scope])) {
+      state.listings = applyClientFilters(state.baseListings[scope], f, scope);
+      renderDeals();
+      return;
+    }
+    const seq = ++state.loadSeq;
+    const applyBase = (rows) => {
+      if (seq !== state.loadSeq || scope !== state.market) return;
+      state.baseListings[scope] = rows;
+      state.listings = applyClientFilters(rows, state.filters, scope);
+      renderDeals();
+      prewarmTopPhotos(state.listings);
+    };
+    await Promise.all([
+      apiCached(`listings:${scope}`, `/api/listings?scope=${encodeURIComponent(scope)}&sort=score`, {
+        forceNetwork,
+        onCached: applyBase,
+        onFresh: applyBase,
+      }),
+      loadStats(scope, { forceNetwork }),
+    ]);
+    return;
+  }
   const qs = new URLSearchParams();
   qs.set("scope", scope);
   for (const [k, v] of Object.entries(f)) {
@@ -690,7 +937,7 @@ async function loadDeals() {
     if (v !== "" && v !== false) qs.set(k, v);
   }
   const seq = ++state.loadSeq;
-  const [rows] = await Promise.all([api(`/api/listings?${qs}`), loadStats(scope)]);
+  const [rows] = await Promise.all([api(`/api/listings?${qs}`), loadStats(scope, { forceNetwork })]);
   if (seq !== state.loadSeq || scope !== state.market) return;
   state.listings = rows;
   renderDeals();
@@ -1123,12 +1370,13 @@ async function toggleListing(id, field) {
   const l = state.listings.find((x) => x.id === id) || state.current;
   const updated = await api(`/api/listings/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: !l[field] } });
   Object.assign(l, updated);
-  if (state.current?.id === id) { state.current = updated; renderModal(); }
+  syncBaseListingPatch(updated, { removeIfHidden: field === "hidden" });
+  if (state.current?.id === id) { state.current = { ...state.current, ...updated }; renderModal(); }
   if (field === "hidden" && updated.hidden && !state.filters.hidden) {
     state.listings = state.listings.filter((x) => x.id !== id);
     toast("Aviso oculto. Puedes verlo marcando «Ocultos».");
   }
-  renderDeals(); loadStats();
+  renderDeals(); loadStats(state.market, { forceNetwork: true });
 }
 
 async function setKind(l) {
@@ -1136,7 +1384,7 @@ async function setKind(l) {
   await api(`/api/listings/${encodeURIComponent(l.id)}`, { method: "PATCH", body: { is_guitar: value } });
   closeModal();
   toast(value ? "Recuperado: ahora aparece entre tus ofertas." : "Enviado a «Descartados».");
-  loadDeals();
+  loadDeals({ forceNetwork: true });
 }
 
 // ------------------------------------------------------------------ preguntar y comparar
@@ -1195,8 +1443,8 @@ async function sellerMessage(btn) {
 async function setStage(stage) {
   const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { stage } });
   Object.assign(state.current, updated);
-  Object.assign(state.listings.find((x) => x.id === updated.id) || {}, updated);
-  renderGrid(); loadStats();
+  syncBaseListingPatch(updated);
+  renderGrid(); loadStats(state.market, { forceNetwork: true });
 }
 
 async function notifyDeals(since) {
@@ -1247,15 +1495,35 @@ function updateAiBadges(settings, balances) {
 // ------------------------------------------------------------------ detalle
 async function openListing(id, tab = null) {
   const same = state.current?.id === id;
-  const fresh = await api(`/api/listings/${encodeURIComponent(id)}`);
-  const inList = state.listings.find((x) => x.id === id);
-  state.current = { ...fresh, twins: inList?.twins || fresh.twins || [], dup_group: inList?.dup_group || fresh.dup_group || null };
+  const inList = state.listings.find((x) => x.id === id)
+    || (state.baseListings.local || []).find((x) => x.id === id)
+    || (state.baseListings.international || []).find((x) => x.id === id);
+  const cachedDetail = state.detailCache.get(id);
+  const instant = cachedDetail || inList;
   if (!same) state.photoIdx = 0;
   state.modalTab = tab || (same && state.modalTab ? state.modalTab : "resumen");
-  renderModal();
-  $("#modal").classList.remove("hidden");
-  document.body.style.overflow = "hidden";
-  // Abrir nunca gasta cuota: el análisis a fondo se pide con su botón.
+  if (instant) {
+    state.current = { ...instant, twins: inList?.twins || instant.twins || [], dup_group: inList?.dup_group || instant.dup_group || null };
+    renderModal();
+    $("#modal").classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+  }
+  // Trae ficha completa y datos frescos en segundo plano sin bloquear la apertura.
+  try {
+    const fresh = await api(`/api/listings/${encodeURIComponent(id)}`);
+    state.detailCache.set(id, fresh);
+    if (instant && (state.current?.id !== id || $("#modal").classList.contains("hidden"))) return;
+    const merged = { ...fresh, twins: inList?.twins || fresh.twins || [], dup_group: inList?.dup_group || fresh.dup_group || null };
+    state.current = merged;
+    const typingNote = document.activeElement?.id === "notes" || document.activeElement?.id === "price-edit-input";
+    if (!typingNote) renderModal();
+    if (!instant) {
+      $("#modal").classList.remove("hidden");
+      document.body.style.overflow = "hidden";
+    }
+  } catch (err) {
+    if (!instant) toast(err.message || "No se pudo abrir el aviso.", true);
+  }
 }
 
 const partial = new Map(); // id → texto a medio escribir
@@ -1592,8 +1860,9 @@ function renderModal() {
       <button class="icon-btn modal-close" data-close title="Cerrar (Esc)">✕</button>
     </div>
     <div class="gallery">
-      <div class="gallery-main">
+      <div class="gallery-main${photos.length ? " zoomable" : ""}"${photos.length ? ' data-zoom title="Clic para ver en resolución original"' : ""}>
         ${photos.length ? framed(photos[state.photoIdx], false) : `<div class="noimg" style="font-size:80px;opacity:.2">🎸</div>`}
+        ${photos.length ? `<button type="button" class="gal-zoom-btn" data-zoom title="Ver foto en resolución original">⤢ Full HD</button>` : ""}
         ${photos.length > 1 ? `<button class="gal-nav prev" data-gal="-1">‹</button><button class="gal-nav next" data-gal="1">›</button>
           <span class="gal-count">${state.photoIdx + 1} / ${photos.length}</span>` : ""}
       </div>
@@ -1753,6 +2022,139 @@ function setPhoto(i) {
   renderModal();
 }
 
+// ------------------------------------------------------------------ visor full-res (Lightbox)
+const lbState = { items: [], idx: 0, zoomed: false, onStep: null };
+
+function isLightboxOpen() {
+  const el = $("#lightbox");
+  return Boolean(el && !el.classList.contains("hidden"));
+}
+
+function setLightboxZoom(zoomed) {
+  lbState.zoomed = !!zoomed;
+  const stage = $("#lb-stage");
+  const pic = $("#lb-img");
+  const btn = $("#lb-zoom-btn");
+  if (!stage || !pic) return;
+  stage.classList.toggle("is-zoomed", lbState.zoomed);
+  if (lbState.zoomed) {
+    const nw = pic.naturalWidth || 0;
+    const nh = pic.naturalHeight || 0;
+    const vw = stage.clientWidth || window.innerWidth;
+    const vh = stage.clientHeight || window.innerHeight;
+    // Si la foto original ya es más grande que la pantalla, muéstrala 1:1 nativa; si es más chica, amplía 2× para ver detalle.
+    if (nw > vw * 1.15 || nh > vh * 1.15) {
+      pic.style.width = `${nw}px`;
+      pic.style.height = `${nh}px`;
+    } else if (nw && nh) {
+      const targetW = Math.round(Math.min(vw * 2.2, Math.max(nw * 2, vw * 1.45)));
+      pic.style.width = `${targetW}px`;
+      pic.style.height = "auto";
+    }
+    if (btn) btn.textContent = "🔍 Ajustar";
+  } else {
+    pic.style.width = "";
+    pic.style.height = "";
+    stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+    if (btn) btn.textContent = "🔍 1:1";
+  }
+}
+
+function renderLightbox() {
+  const item = lbState.items[lbState.idx];
+  if (!item) return;
+  const pic = $("#lb-img");
+  const cnt = $("#lb-count");
+  const res = $("#lb-res");
+  const cap = $("#lb-caption");
+  const orig = $("#lb-orig-link");
+  const prev = $("#lb-prev");
+  const next = $("#lb-next");
+  setLightboxZoom(false);
+  if (cnt) cnt.textContent = lbState.items.length > 1 ? `${lbState.idx + 1} / ${lbState.items.length}` : "";
+  if (res) res.textContent = "";
+  if (cap) cap.textContent = item.caption || "";
+  if (orig) orig.href = item.orig || item.src;
+  prev?.classList.toggle("hidden", lbState.items.length <= 1);
+  next?.classList.toggle("hidden", lbState.items.length <= 1);
+  if (pic) {
+    pic.style.opacity = "0.25";
+    pic.onload = () => {
+      pic.style.opacity = "1";
+      if (res && pic.naturalWidth && pic.naturalHeight) {
+        res.textContent = `${pic.naturalWidth} × ${pic.naturalHeight}`;
+      }
+    };
+    pic.onerror = () => { pic.style.opacity = "1"; };
+    pic.src = item.src;
+    if (pic.complete && pic.naturalWidth) pic.onload();
+  }
+}
+
+function openLightbox(items, idx = 0, onStep = null) {
+  const clean = (items || []).filter((x) => x && x.src);
+  if (!clean.length) return;
+  lbState.items = clean;
+  lbState.idx = ((idx % clean.length) + clean.length) % clean.length;
+  lbState.onStep = typeof onStep === "function" ? onStep : null;
+  renderLightbox();
+  $("#lightbox")?.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+}
+
+function stepLightbox(delta) {
+  if (lbState.items.length <= 1) return;
+  lbState.idx = (lbState.idx + delta + lbState.items.length) % lbState.items.length;
+  renderLightbox();
+  if (lbState.onStep) {
+    try { lbState.onStep(lbState.idx); } catch {}
+  }
+}
+
+function closeLightbox() {
+  const el = $("#lightbox");
+  if (!el || el.classList.contains("hidden")) return;
+  el.classList.add("hidden");
+  setLightboxZoom(false);
+  lbState.items = [];
+  lbState.onStep = null;
+  const modalHidden = $("#modal")?.classList.contains("hidden");
+  const setupHidden = $("#setup-modal")?.classList.contains("hidden");
+  if (modalHidden && setupHidden) document.body.style.overflow = "";
+}
+
+function bindLightbox() {
+  const box = $("#lightbox");
+  if (!box) return;
+  $("#lb-close")?.addEventListener("click", closeLightbox);
+  $("#lb-prev")?.addEventListener("click", () => stepLightbox(-1));
+  $("#lb-next")?.addEventListener("click", () => stepLightbox(1));
+  $("#lb-zoom-btn")?.addEventListener("click", () => setLightboxZoom(!lbState.zoomed));
+  $("#lb-img")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setLightboxZoom(!lbState.zoomed);
+  });
+  $("#lb-stage")?.addEventListener("click", (e) => {
+    if (e.target === $("#lb-stage")) closeLightbox();
+  });
+  let touchX = 0, touchY = 0;
+  box.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 1) {
+      touchX = e.touches[0].clientX;
+      touchY = e.touches[0].clientY;
+    }
+  }, { passive: true });
+  box.addEventListener("touchend", (e) => {
+    if (lbState.zoomed || e.changedTouches.length !== 1 || lbState.items.length <= 1) return;
+    const dx = e.changedTouches[0].clientX - touchX;
+    const dy = e.changedTouches[0].clientY - touchY;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      stepLightbox(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+}
+
 // ------------------------------------------------------------------ tareas
 let pollTimer = null;
 state.jobViewIdx = -1; // -1 = tarea actual; >=0 = índice en history
@@ -1902,8 +2304,8 @@ async function pollJob() {
     if (isDealsView() && Date.now() - (pollJob._lastReload || 0) > 4000) {
       pollJob._lastReload = Date.now();
       const modalOpen = !$("#modal")?.classList.contains("hidden");
-      if (!modalOpen && window.scrollY < 450) loadDeals();
-      else loadStats(state.market).catch(() => {});
+      if (!modalOpen && window.scrollY < 450) loadDeals({ forceNetwork: true });
+      else loadStats(state.market, { forceNetwork: true }).catch(() => {});
     }
     if (state.view === "imports" && Date.now() - (pollJob._lastImportReload || 0) > 3000) {
       pollJob._lastImportReload = Date.now();
@@ -1912,11 +2314,11 @@ async function pollJob() {
     pollTimer = setTimeout(pollJob, 1500);
   } else {
     if (wasRunning) {
-      if (isDealsView()) loadDeals();
+      if (isDealsView()) loadDeals({ forceNetwork: true });
       if (state.view === "searches") loadSearches();
       if (state.view === "setup") loadSetup();
       if (state.view === "imports") loadImports();
-      if (job?.kind === "setup") api("/api/settings").then((s) => { state.money = s; });
+      if (job?.kind === "setup") api("/api/settings").then((s) => { state.money = s; cacheSet("settings", s); });
       if (job?.kind === "sync") api("/api/app").then(applyRuntimeMode).catch(() => {});
       if (job?.kind === "market_study" && state.view === "settings") loadMarketStudy().catch(() => {});
       if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea"))) openListing(state.current.id);
@@ -2010,24 +2412,35 @@ function fillSearchForm(s) {
 }
 
 // ------------------------------------------------------------------ ajustes
-async function loadSettings() {
-  const s = await api("/api/settings");
+function applySettingsForm(s) {
+  if (!s) return;
   const f = $("#settings-form");
-  for (const [k, v] of Object.entries(s)) {
-    const el = f.elements[k];
-    if (!el) continue;
-    if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+  if (f) {
+    for (const [k, v] of Object.entries(s)) {
+      const el = f.elements[k];
+      if (!el) continue;
+      if (el.type === "checkbox") el.checked = !!v; else el.value = v;
+    }
+    const t = f.elements.trade_max_clp;
+    if (t) {
+      t.readOnly = !!s.trade_auto;
+      t.title = s.trade_auto ? "Se calcula solo: tu presupuesto + lo que valen las guitarras que marcaste «para permuta» en Mi setup" : "";
+    }
   }
-  const t = f.elements.trade_max_clp;
-  t.readOnly = !!s.trade_auto;
-  t.title = s.trade_auto ? "Se calcula solo: tu presupuesto + lo que valen las guitarras que marcaste «para permuta» en Mi setup" : "";
   state.money = s;
   updateAiBadges(s, state.balances);
+}
+
+async function loadSettings() {
+  await apiCached("settings", "/api/settings", {
+    onCached: applySettingsForm,
+    onFresh: applySettingsForm,
+  });
   refreshAiStatus().catch(() => {});
   if (!state.cloud) loadProviderBalances().catch(() => {});
   loadMarketStudy().catch(() => {});
   loadModelLibrary().catch(() => {});
-  api("/api/app").then(applyRuntimeMode).catch(() => {});
+  api("/api/app").then((info) => { cacheSet("app_info", info); applyRuntimeMode(info); }).catch(() => {});
 }
 
 const REGIME_LABEL = {
@@ -2586,6 +2999,15 @@ function bind() {
     if (g) return setPhoto(state.photoIdx + Number(g.dataset.gal));
     const t = e.target.closest("[data-idx]");
     if (t) return setPhoto(Number(t.dataset.idx));
+    if (e.target.closest("[data-zoom]") && state.current?.photos?.length) {
+      const l = state.current;
+      const items = l.photos.map((p, i) => ({
+        src: img(p),
+        orig: img(p),
+        caption: `${displayTitle(l)} · Foto ${i + 1}`,
+      }));
+      return openLightbox(items, state.photoIdx, (i) => setPhoto(i));
+    }
     const btn = e.target.closest("[data-act]");
     const act = btn?.dataset.act;
     if (!act || !state.current) return;
@@ -2613,15 +3035,14 @@ function bind() {
           : `Nota aplicada · puntaje ${l.ai_score == null ? "—" : Math.round(l.ai_score)}`;
         const propN = (l.propagated || []).length;
         toast(propN ? `${scoreMsg} · aplicado a ${propN} ${propN === 1 ? "copia más" : "copias más"} del modelo` : scoreMsg);
-        const inList = state.listings.find((x) => x.id === l.id);
-        if (inList) Object.assign(inList, l);
+        syncBaseListingPatch(l);
         if (state.current?.id === id) {
           explaining.delete(id);
           state.current = l;
           renderModal();
           $(".note-forum .note-post:last-child")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
         }
-        loadDeals();
+        loadDeals({ forceNetwork: true });
       } catch (err) {
         toast(err.message, true);
         if (state.current?.id === id) {
@@ -2640,8 +3061,7 @@ function bind() {
       btn.disabled = true;
       try {
         const l = await api(`/api/listings/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, rescore: false } });
-        const inList = state.listings.find((x) => x.id === l.id);
-        if (inList) Object.assign(inList, l);
+        syncBaseListingPatch(l);
         if (state.current?.id === id) { state.current = l; renderModal(); }
         toast("Nota guardada en el foro (sin cuota IA).");
       } catch (err) {
@@ -2656,10 +3076,9 @@ function bind() {
       if (!noteId) return;
       try {
         const l = await api(`/api/listings/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" });
-        const inList = state.listings.find((x) => x.id === l.id);
-        if (inList) Object.assign(inList, l);
+        syncBaseListingPatch(l);
         if (state.current?.id === id) { state.current = l; renderModal(); }
-        renderDeals(); loadStats();
+        renderDeals(); loadStats(state.market, { forceNetwork: true });
         toast("Mensaje eliminado del hilo.");
       } catch (err) { toast(err.message, true); }
       return;
@@ -2771,10 +3190,9 @@ function bind() {
       const old = state.current.price;
       const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { price: Math.round(n) } });
       state.current = updated;
-      const inList = state.listings.find((x) => x.id === updated.id);
-      if (inList) Object.assign(inList, updated);
+      syncBaseListingPatch(updated);
       renderModal();
-      if (isDealsView()) loadDeals();
+      if (isDealsView()) loadDeals({ forceNetwork: true });
       if (state.view === "imports") loadImports();
       toast(old && old !== updated.price ? `Precio actualizado: ${clp(old)} → ${clp(updated.price)}` : `Precio guardado: ${clp(updated.price)}`);
     } catch (err) { toast(err.message, true); }
@@ -2789,6 +3207,14 @@ function bind() {
     }
   });
   document.addEventListener("keydown", (e) => {
+    if (isLightboxOpen()) {
+      if (e.key === "Escape") return closeLightbox();
+      if (e.key === "ArrowRight") return stepLightbox(1);
+      if (e.key === "ArrowLeft") return stepLightbox(-1);
+      if (e.key === "+" || e.key === "=") return setLightboxZoom(true);
+      if (e.key === "-" || e.key === "0") return setLightboxZoom(false);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (!isDealsView()) setView(state.market || "local");
@@ -2919,6 +3345,7 @@ function bindAuth() {
       });
       f.password.value = "";
       state.authenticated = true;
+      localStorage.ghAuthHint = "1";
       showAuthGate(false);
       await startApp();
     } catch (ex) {
@@ -2935,10 +3362,20 @@ function bindAuth() {
   $("#btn-logout")?.addEventListener("click", async () => {
     state.authenticated = false;
     state.booted = false;
+    localStorage.removeItem("ghAuthHint");
     clearTimeout(pollTimer);
+    await clearAllDeviceCaches();
     showAuthGate(true);
     try { await api("/api/auth/logout", { method: "POST", body: {} }); } catch {}
-    toast("Sesión cerrada.");
+    toast("Sesión cerrada y caché local borrada.");
+  });
+  $("#btn-clear-cache")?.addEventListener("click", async () => {
+    await clearAllDeviceCaches();
+    toast("Caché local borrada. Recargando datos frescos…");
+    if (isDealsView()) loadDeals({ forceNetwork: true });
+    else if (state.view === "setup") loadSetup();
+    else if (state.view === "trades") loadTrades();
+    else if (state.view === "settings") loadSettings();
   });
 }
 
@@ -3037,6 +3474,30 @@ function registerServiceWorker() {
 }
 
 let desktopPollStarted = false;
+async function hydrateInstantCache() {
+  const [cInfo, cSet, cStats, cList] = await Promise.all([
+    cacheGet("app_info"),
+    cacheGet("settings"),
+    cacheGet("stats:local"),
+    cacheGet("listings:local"),
+  ]);
+  if (cInfo?.data) applyRuntimeMode(cInfo.data);
+  if (cSet?.data) {
+    state.money = cSet.data;
+    updateAiBadges(cSet.data, state.balances);
+  }
+  if (cStats?.data) renderStatsData(cStats.data, "local");
+  if (Array.isArray(cList?.data) && cList.data.length) {
+    state.baseListings.local = cList.data;
+    state.listings = applyClientFilters(cList.data, state.filters, "local");
+    syncMarketChrome();
+    renderDeals();
+    prewarmTopPhotos(state.listings);
+    return true;
+  }
+  return false;
+}
+
 async function startApp() {
   if (state.booted) {
     setView(state.view || "local");
@@ -3044,13 +3505,13 @@ async function startApp() {
     return;
   }
   state.booted = true;
-  const info = await api("/api/app").catch(() => null);
-  applyRuntimeMode(info);
+  // Pinta al instante desde caché local (IndexedDB) antes de esperar la red de Render.
+  await hydrateInstantCache();
+  api("/api/app").then((info) => { cacheSet("app_info", info); applyRuntimeMode(info); }).catch(() => {});
   api("/api/app/apk/info").then((apk) => { state.apkInfo = apk; refreshAppDownloadUI(); }).catch(() => {});
-  api("/api/settings").then((s) => {
-    state.money = s;
-    updateAiBadges(s, state.balances);
-    if (isDealsView()) renderDeals();
+  apiCached("settings", "/api/settings", {
+    onCached: (s) => { state.money = s; updateAiBadges(s, state.balances); },
+    onFresh: (s) => { state.money = s; updateAiBadges(s, state.balances); if (isDealsView()) renderDeals(); },
   }).catch(() => {});
   if (!state.cloud) {
     api("/api/provider-balances").then((b) => { state.balances = b; updateAiBadges(state.money, b); }).catch(() => {});
@@ -3063,7 +3524,7 @@ async function startApp() {
         const cur = await api("/api/app");
         if (cur.ml_last_capture && cur.ml_last_capture !== state.mlLastCapture) {
           state.mlLastCapture = cur.ml_last_capture;
-          if (isDealsView()) loadDeals();
+          if (isDealsView()) loadDeals({ forceNetwork: true });
           if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea,input"))) {
             openListing(state.current.id);
           }
@@ -3071,15 +3532,22 @@ async function startApp() {
       } catch {}
     }, 5000);
   }
-  setView("local");
+  syncMarketChrome();
+  loadDeals({ revalidate: true }).catch(() => {});
   pollJob();
 }
 
 bind();
+bindLightbox();
 bindTrades();
 bindSetup();
 bindAuth();
 registerServiceWorker();
+
+// Si el dispositivo ya inició sesión antes (o es local), muestra caché al instante mientras valida sesión en paralelo.
+if (location.protocol !== "https:" || localStorage.ghAuthHint === "1") {
+  hydrateInstantCache().catch(() => {});
+}
 
 api("/api/auth/me").then((me) => {
   state.authRequired = !!me.auth_required;
@@ -3087,9 +3555,15 @@ api("/api/auth/me").then((me) => {
   state.cloud = !!me.cloud;
   state.version = me.version || "";
   if (me.auth_required && !me.authenticated) {
+    localStorage.removeItem("ghAuthHint");
+    clearAllDeviceCaches();
+    state.listings = [];
+    $("#grid").innerHTML = "";
+    $("#podium").innerHTML = "";
     showAuthGate(true);
     return;
   }
+  if (me.authenticated) localStorage.ghAuthHint = "1";
   startApp();
 }).catch(() => {
   startApp();
@@ -3102,33 +3576,58 @@ const money = (n) => (n == null ? "—" : `${n < 0 ? "−" : ""}${clp(Math.abs(n
 let tradeTimer = null;
 
 async function loadTrades(open) {
-  const list = await api("/api/trades");
-  state.tradeId = open ?? state.tradeId ?? list[0]?.id ?? null;
-  $("#trade-list").innerHTML = list.map((t) => `<button class="trade-item ${t.id === state.tradeId ? "on" : ""}" data-trade="${t.id}">
-    <b>${esc(t.title || "Nueva permuta")}</b><span>${timeAgo(t.at)}${t.status === "trabajando" ? " · evaluando…" : ""}</span></button>`).join("")
-    || `<p class="muted" style="font-size:13px">Todavía no evalúas ninguna.</p>`;
-  if (state.tradeId) openTrade(state.tradeId); else renderTrade(null);
+  const paintList = (list) => {
+    state.tradeId = open ?? state.tradeId ?? list[0]?.id ?? null;
+    $("#trade-list").innerHTML = list.map((t) => `<button class="trade-item ${t.id === state.tradeId ? "on" : ""}" data-trade="${t.id}">
+      <b>${esc(t.title || "Nueva permuta")}</b><span>${timeAgo(t.at)}${t.status === "trabajando" ? " · evaluando…" : ""}</span></button>`).join("")
+      || `<p class="muted" style="font-size:13px">Todavía no evalúas ninguna.</p>`;
+  };
+  let openedFromCache = false;
+  await apiCached("trades", "/api/trades", {
+    onCached: (list) => {
+      paintList(list);
+      if (state.tradeId && !openedFromCache) { openedFromCache = true; openTrade(state.tradeId); }
+    },
+    onFresh: (list) => {
+      paintList(list);
+      if (state.tradeId) openTrade(state.tradeId); else renderTrade(null);
+    },
+  });
 }
 
 async function openTrade(id) {
   clearTimeout(tradeTimer);
-  let t;
-  try { t = await api(`/api/trades/${id}`); } catch { state.tradeId = null; return renderTrade(null); }
-  state.tradeId = id;
-  renderTrade(t);
-  if (t.status === "trabajando") tradeTimer = setTimeout(() => state.view === "trades" && state.tradeId === id && openTrade(id), 1500);
-  else if ($("#trade-list .on span")?.textContent.includes("evaluando")) loadTrades(id);
+  const paint = (t) => {
+    state.tradeId = id;
+    renderTrade(t);
+  };
+  try {
+    const res = await apiCached(`trade:${id}`, `/api/trades/${id}`, {
+      onCached: paint,
+      onFresh: paint,
+    });
+    const t = res?.data;
+    if (t?.status === "trabajando") tradeTimer = setTimeout(() => state.view === "trades" && state.tradeId === id && openTrade(id), 1500);
+    else if ($("#trade-list .on span")?.textContent.includes("evaluando")) loadTrades(id);
+  } catch {
+    state.tradeId = null;
+    return renderTrade(null);
+  }
 }
 
 function tradeCard(c, label, tid) {
   if (!c) return "";
   const own = (c.fotos_tuyas || []).map((f) => `/api/trades/${tid}/fotos/${encodeURIComponent(f)}`);
+  const coverSrc = own[0] || (c.foto ? img(c.foto) : "");
   const f = c.ficha || {}, b = c.respaldo || {};
   const specs = [f.cuerdas && `${f.cuerdas} cuerdas`, f.escala && `escala ${f.escala}`, f.mastil && `mástil ${f.mastil}`, f.puente, f.pastillas, f.origen].filter(Boolean);
   const sure = { alta: "Certeza alta", media: "Certeza media" }[c.certeza] || "Certeza baja: valor sin comprobar bien";
+  const allPics = own.length ? own : (coverSrc ? [coverSrc] : []);
+  const lbJson = esc(JSON.stringify(allPics));
+  const cap = esc(f.nombre || `${c.marca} ${c.modelo}`);
   return `<article class="tcard">
-    <div class="tcard-photo"><div class="noimg">🎸</div>${own[0] ? `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${own[0]}" alt=""><img class="frame-img" src="${own[0]}" alt=""></div>` : c.foto ? framed(c.foto) : ""}</div>
-    ${own.length > 1 ? `<div class="tcard-thumbs">${own.map((u) => `<a href="${u}" target="_blank" rel="noopener"><img src="${u}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}
+    <div class="tcard-photo${coverSrc ? " zoomable" : ""}"${coverSrc ? ` data-lb-list="${lbJson}" data-lb-idx="0" data-lb-cap="${cap}" title="Clic para ver en resolución original"` : ""}><div class="noimg">🎸</div>${own[0] ? `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${own[0]}" alt=""><img class="frame-img" src="${own[0]}" alt=""></div>` : c.foto ? framed(c.foto) : ""}</div>
+    ${own.length > 1 ? `<div class="tcard-thumbs">${own.map((u, idx) => `<a href="${u}" data-lb-list="${lbJson}" data-lb-idx="${idx}" data-lb-cap="${cap}" title="Ver foto ${idx + 1} en grande"><img src="${u}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}
     <div class="tcard-body">
       <span class="tcard-label">${label}</span>
       <h3>${esc(f.nombre || `${c.marca} ${c.modelo}`)}</h3>
@@ -3144,7 +3643,11 @@ function renderTrade(t) {
   $("#trade-new").classList.toggle("on", !t);
   const pic = (f) => `/api/trades/${t.id}/fotos/${encodeURIComponent(f)}`;
   const chat = (t?.messages || []).map((m) => `<div class="msg ${m.role === "usuario" ? "me" : "hub"}">${m.text === "(fotos)" ? "" : esc(m.text)}${m.fotos?.length
-    ? `<div class="msg-photos">${m.fotos.map((f) => `<a href="${pic(f)}" target="_blank" rel="noopener"><img src="${pic(f)}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}</div>`).join("")
+    ? (() => {
+        const urls = m.fotos.map((f) => pic(f));
+        const lbJson = esc(JSON.stringify(urls));
+        return `<div class="msg-photos">${urls.map((u, idx) => `<a href="${u}" data-lb-list="${lbJson}" data-lb-idx="${idx}" data-lb-cap="Foto de permuta"><img src="${u}" alt="" loading="lazy"></a>`).join("")}</div>`;
+      })() : ""}</div>`).join("")
     + (t?.status === "trabajando" ? `<div class="msg hub working"><span class="spinner"></span> ${esc(t.log?.at(-1) || "Pensando…")}</div>` : "")
     + (t?.status === "error" ? `<div class="msg hub err-text">${esc(t.error || "Algo falló.")}</div>` : "");
   $("#trade-chat").innerHTML = chat || `<div class="msg hub">Cuéntame la permuta como se la contarías a un amigo: qué guitarra entregas, cuál te ofrecen, cómo están y si hay plata de por medio.
@@ -3211,7 +3714,20 @@ function bindTrades() {
   main.addEventListener("drop", (e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); main.classList.remove("drop"); addPhotos(e.dataTransfer.files); });
   $("#trade-new").addEventListener("click", () => { clearTimeout(tradeTimer); state.tradeId = null; pending.length = 0; showPending(); renderTrade(null); $$(".trade-item").forEach((b) => b.classList.remove("on")); $("#trade-input").focus(); });
   $("#trade-list").addEventListener("click", (e) => { const b = e.target.closest("[data-trade]"); if (b) loadTrades(Number(b.dataset.trade)); });
+  const handleTradePhotoClick = (e) => {
+    const lb = e.target.closest("[data-lb-list]");
+    if (!lb) return false;
+    e.preventDefault();
+    try {
+      const urls = JSON.parse(lb.dataset.lbList || "[]");
+      const cap = lb.dataset.lbCap || "Foto de permuta";
+      openLightbox(urls.map((u, i) => ({ src: u, orig: u, caption: urls.length > 1 ? `${cap} · ${i + 1}` : cap })), Number(lb.dataset.lbIdx || 0));
+    } catch {}
+    return true;
+  };
+  $("#trade-chat").addEventListener("click", (e) => { handleTradePhotoClick(e); });
   $("#trade-result").addEventListener("click", (e) => {
+    if (handleTradePhotoClick(e)) return;
     if (!e.target.closest("[data-copy-trade]")) return;
     navigator.clipboard.writeText($("#trade-result pre.desc").textContent).then(() => toast("Mensaje copiado"));
   });
@@ -3310,8 +3826,8 @@ function setupGuitarRoles(gid) {
   return (state.roles || []).filter((r) => (r.guitarras || []).includes(gid));
 }
 
-async function loadSetup(data) {
-  const d = data || (await api("/api/setup"));
+function paintSetupView(d) {
+  if (!d) return;
   state.setup = d.guitars || [];
   state.roles = d.roles || [];
   $("#setup-sum").innerHTML = `
@@ -3332,6 +3848,18 @@ async function loadSetup(data) {
       closeSetupModal();
     }
   }
+}
+
+async function loadSetup(data) {
+  if (data) {
+    cacheSet("setup", data, "");
+    paintSetupView(data);
+    return;
+  }
+  await apiCached("setup", "/api/setup", {
+    onCached: paintSetupView,
+    onFresh: paintSetupView,
+  });
 }
 
 const LEVEL_CLS = { Entrada: "l1", Intermedio: "l2", Alto: "l3", Tope: "l4" };
@@ -3664,8 +4192,9 @@ function renderSetupModal() {
   $("#setup-modal-card").innerHTML = `
     <button class="icon-btn modal-close" data-sclose title="Cerrar (Esc)">✕</button>
     <div class="gallery setup-gallery">
-      <div class="gallery-main">
+      <div class="gallery-main${active ? " zoomable" : ""}"${active ? ' data-szoom title="Clic para ver en resolución original"' : ""}>
         ${active ? setupFramed(active.src, false) : `<div class="noimg" style="font-size:80px;opacity:.22">🎸</div>`}
+        ${active ? `<button type="button" class="gal-zoom-btn" data-szoom title="Ver foto en resolución original">⤢ Full HD</button>` : ""}
         ${gal.length > 1 ? `<button type="button" class="gal-nav prev" data-sgal="-1">‹</button><button type="button" class="gal-nav next" data-sgal="1">›</button>
           <span class="gal-count">${state.setupPhotoIdx + 1} / ${gal.length}</span>` : ""}
         ${active ? `<span class="photo-tag">${esc(active.tag)} · ${esc(active.title)}</span>` : ""}
@@ -3755,6 +4284,17 @@ function bindSetup() {
     if (gNav) return setSetupPhotoIdx(state.setupPhotoIdx + Number(gNav.dataset.sgal));
     const tIdx = e.target.closest("[data-sidx]");
     if (tIdx) return setSetupPhotoIdx(Number(tIdx.dataset.sidx));
+    if (e.target.closest("[data-szoom]") && state.setupModalId) {
+      const gCur = state.setup.find((x) => x.id === state.setupModalId);
+      const gal = gCur ? setupGallery(gCur) : [];
+      if (gal.length) {
+        return openLightbox(
+          gal.map((p) => ({ src: p.src, orig: p.src, caption: `${gCur.marca} ${gCur.modelo} · ${p.tag}` })),
+          state.setupPhotoIdx,
+          (i) => setSetupPhotoIdx(i)
+        );
+      }
+    }
 
     const pick = e.target.closest("[data-spick]");
     if (pick && state.setupModalId) {

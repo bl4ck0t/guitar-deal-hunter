@@ -1809,6 +1809,10 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
 .app-dl-copy span { font-size: 12px; color: var(--text-2); }
 .app-dl-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 @media (max-width: 720px) {
+  body { -webkit-tap-highlight-color: transparent; }
+  .topbar { padding-top: max(10px, env(safe-area-inset-top)); }
+  input, textarea, select { font-size: 16px; }
+  .modal-card, .detail { overscroll-behavior-y: contain; }
   .study-report-modal { padding: 18px 16px calc(28px + env(safe-area-inset-bottom)); max-height: 100dvh; }
   .study-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .study-report-cols, .strat-grid, .ana-grid, .econ-facts { grid-template-columns: 1fr; }

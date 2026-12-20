@@ -158,6 +158,56 @@ def download_apk():
     return Response(content=data, media_type="application/vnd.android.package-archive", headers=headers)
 
 
+@app.get("/download/guitar-hub.mobileconfig")
+def download_ios_profile(request: Request):
+    """Genera un perfil Apple Web Clip (.mobileconfig) en pantalla completa para instalar Guitar Hub en iPhone."""
+    import plistlib
+
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    app_url = f"{proto}://{host}/" if host else "https://guitar-hub-rn7d.onrender.com/"
+    icon_path = STATIC_DIR / "icon-512.png"
+    icon_bytes = icon_path.read_bytes() if icon_path.is_file() else b""
+
+    webclip: dict[str, Any] = {
+        "FullScreen": True,
+        "IgnoreManifestScope": False,
+        "IsRemovable": True,
+        "Label": "Guitar Hub",
+        "PayloadDescription": "Instala Guitar Hub en pantalla completa en tu iPhone.",
+        "PayloadDisplayName": "Guitar Hub",
+        "PayloadIdentifier": "cl.bl4ck0t.guitarhub.webclip",
+        "PayloadType": "com.apple.webClip.managed",
+        "PayloadUUID": "7A1C4E90-4F2B-4B9E-8C2D-11A2B3C4D5E6",
+        "PayloadVersion": 1,
+        "Precomposed": True,
+        "URL": app_url,
+    }
+    if icon_bytes:
+        webclip["Icon"] = icon_bytes
+
+    profile = {
+        "PayloadContent": [webclip],
+        "PayloadDescription": "Acceso directo en pantalla completa a tu instancia privada de Guitar Hub.",
+        "PayloadDisplayName": "Guitar Hub (iPhone App)",
+        "PayloadIdentifier": "cl.bl4ck0t.guitarhub.profile",
+        "PayloadOrganization": "Guitar Hub",
+        "PayloadRemovalDisallowed": False,
+        "PayloadType": "Configuration",
+        "PayloadUUID": "3D9E8A11-92F0-4E1A-A6B4-99F8E7D6C5B4",
+        "PayloadVersion": 1,
+    }
+    xml_bytes = plistlib.dumps(profile, fmt=plistlib.FMT_XML)
+    return Response(
+        content=xml_bytes,
+        media_type="application/x-apple-aspen-config",
+        headers={
+            "Content-Disposition": 'attachment; filename="GuitarHub.mobileconfig"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 class LoginBody(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=200)

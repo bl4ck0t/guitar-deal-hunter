@@ -2914,34 +2914,49 @@ function bindAuth() {
 const isNativeAndroid = () => /GuitarHubAndroid/i.test(navigator.userAgent || "");
 const isStandaloneApp = () => isNativeAndroid() || window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
 const isAndroidBrowser = () => /Android/i.test(navigator.userAgent || "") && !isNativeAndroid();
+const isIOSDevice = () => /iPhone|iPad|iPod/i.test(navigator.userAgent || "") || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
+const isIOSBrowser = () => isIOSDevice() && !isStandaloneApp();
 
 function refreshAppDownloadUI() {
   const banner = $("#app-download-banner");
+  const dlTitle = $("#app-dl-title");
+  const dlIos = $("#app-dl-ios");
   const dlLink = $("#app-dl-link");
   const dlPwa = $("#app-dl-pwa");
   const dlSub = $("#app-dl-sub");
+  const settingsIos = $("#btn-ios-install");
   const settingsApk = $("#btn-apk-download");
   const apk = state.apkInfo;
   const hasApk = Boolean(apk && apk.available);
   const sizeMb = hasApk && apk.size_bytes ? `${(apk.size_bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB` : "";
   const verTag = hasApk ? [apk.version ? `v${apk.version}` : "", sizeMb].filter(Boolean).join(" · ") : "";
 
+  if (settingsIos) {
+    settingsIos.classList.toggle("hidden", !(state.cloud && isIOSBrowser()));
+  }
   if (settingsApk) {
-    settingsApk.classList.toggle("hidden", !hasApk || isNativeAndroid());
+    settingsApk.classList.toggle("hidden", !hasApk || isNativeAndroid() || isIOSDevice());
     if (hasApk) settingsApk.textContent = verTag ? `⬇ Descargar App Android (${verTag})` : "⬇ Descargar App Android (.apk)";
   }
   if (!banner) return;
   const dismissedUntil = Number(localStorage.apkBannerDismissedUntil || 0);
   const dismissed = dismissedUntil > Date.now();
-  const canShowApk = state.cloud && hasApk && isAndroidBrowser() && !isStandaloneApp();
-  const canShowPwa = state.cloud && !canShowApk && Boolean(deferredInstallPrompt) && !isStandaloneApp();
-  banner.classList.toggle("hidden", dismissed || (!canShowApk && !canShowPwa));
+  const canShowIos = state.cloud && isIOSBrowser();
+  const canShowApk = state.cloud && !canShowIos && hasApk && isAndroidBrowser() && !isStandaloneApp();
+  const canShowPwa = state.cloud && !canShowIos && !canShowApk && Boolean(deferredInstallPrompt) && !isStandaloneApp();
+  banner.classList.toggle("hidden", dismissed || (!canShowIos && !canShowApk && !canShowPwa));
+  dlIos?.classList.toggle("hidden", !canShowIos);
   dlLink?.classList.toggle("hidden", !canShowApk);
   dlPwa?.classList.toggle("hidden", !canShowPwa);
+  if (dlTitle) {
+    dlTitle.textContent = canShowIos ? "Guitar Hub para iPhone" : "Guitar Hub para Android";
+  }
   if (dlSub) {
-    dlSub.textContent = canShowApk
-      ? `${verTag ? `${verTag} · ` : ""}App nativa real (.apk) · se actualiza sola con prod`
-      : "Instala en 1 toque en pantalla completa, sin barra del navegador";
+    dlSub.textContent = canShowIos
+      ? "Descarga el perfil en Safari → Permitir → Ajustes → Perfil descargado → Instalar (pantalla completa sin barra)"
+      : canShowApk
+        ? `${verTag ? `${verTag} · ` : ""}App nativa real (.apk) · se actualiza sola con prod`
+        : "Instala en 1 toque en pantalla completa, sin barra del navegador";
   }
 }
 

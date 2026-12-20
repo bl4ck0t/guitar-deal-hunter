@@ -374,6 +374,40 @@ class AndroidApkDeliveryTests(unittest.TestCase, _TempDbMixin):
         self.assertEqual(r_trade.status_code, 200)
         self.assertEqual(r_trade.headers["content-type"], "image/webp")
 
+    def test_ios_mobileconfig_requires_auth_and_returns_valid_webclip_plist(self) -> None:
+        import plistlib
+
+        env = {
+            "GUITAR_HUB_MODE": "cloud",
+            "GUITAR_HUB_USERNAME": "matias",
+            "GUITAR_HUB_PASSWORD": "secret-password-99",
+            "GUITAR_HUB_SESSION_SECRET": "session-secret-xyz",
+            "GUITAR_HUB_SYNC_TOKEN": "sync-secret-token-123456",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), \
+             mock.patch.object(config, "IS_CLOUD", True):
+            client = TestClient(server.app)
+            self.assertEqual(client.get("/download/guitar-hub.mobileconfig").status_code, 401)
+            self.assertEqual(
+                client.post("/api/auth/login", json={"username": "matias", "password": "secret-password-99"}).status_code,
+                200,
+            )
+            r = client.get(
+                "/download/guitar-hub.mobileconfig",
+                headers={"x-forwarded-proto": "https", "x-forwarded-host": "guitar-hub-rn7d.onrender.com"},
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.headers["content-type"], "application/x-apple-aspen-config")
+            pl = plistlib.loads(r.content)
+            self.assertEqual(pl["PayloadType"], "Configuration")
+            clip = pl["PayloadContent"][0]
+            self.assertEqual(clip["PayloadType"], "com.apple.webClip.managed")
+            self.assertTrue(clip["FullScreen"])
+            self.assertTrue(clip["IsRemovable"])
+            self.assertEqual(clip["Label"], "Guitar Hub")
+            self.assertEqual(clip["URL"], "https://guitar-hub-rn7d.onrender.com/")
+            self.assertTrue(isinstance(clip.get("Icon"), bytes) and len(clip["Icon"]) > 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

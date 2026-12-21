@@ -1,0 +1,206 @@
+// Reglas del radar. Las consultas, la interfaz y el almacenamiento viven fuera de este módulo.
+const realPrice = (l) => l.price >= 10000; // menos que eso es precio de relleno o abreviado (650 = 650 mil)
+const lastDrop = (l) => {
+  if (!realPrice(l) || l.source === "permuta") return 0;
+  const h = (l.price_history || []).filter((x) => x.price >= 10000);
+  const [a, b] = h.slice(-2);
+  return b && b.price < a.price ? Math.round((1 - b.price / a.price) * 100) : 0;
+};
+const isGuitar = (l) => (l.kind_user || (l.ai?.verdict === "no_es_guitarra" ? "otro" : l.kind)) === "guitarra";
+const isNew = (l) => Date.now() - new Date(l.first_seen).getTime() < 24 * 3600 * 1000;
+
+const plain = (l) => `${l.title} ${l.ai?.model || ""} ${l.description || ""}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const discount = (l) => (l.ai?.fair_price_clp && realPrice(l) ? 1 - l.price / l.ai.fair_price_clp : -9);
+const BAD = ["sospechosa", "sin_datos", "no_es_guitarra"];
+
+function acceptsTrade(l) {
+  const t = plain(l);
+  if (/\b(no|sin|ni)\s+(acepto\s+|hago\s+|se\s+)?(permut|cambio)|\bsol[oa]\s+(la\s+)?venta\b|\bno\s+trades?\b|\bnot\s+interested\s+in\s+trades?\b|\bcash\s+only\b/.test(t)) return false;
+  return /\bpermut|\bv\s?[o/]\s?p\b|\bvop\b|\bparte de pago\b|\bopen\s+to\s+trades?\b|\baccept(?:s|ing)?\s+trades?\b|\btrades?\s+(?:welcome|considered)\b|\bwill\s+trade\b|\bfs\/ft\b|\bft\/fs\b/.test(t);
+}
+function extendedRange(l) {
+  // Lo contado manda: tu corrección, y si no, las cuerdas que contaron los agentes en las fotos y la ficha.
+  const counted = (l.seen?.revisado && l.seen.cuerdas) || l.ai?.seen?.cuerdas;
+  if (counted) return counted >= 7;
+  // Sin conteo: el modelo en el título manda; "busco una de 7" en la descripción no convierte a una de 6 en una de 7.
+  const t = `${l.title} ${l.ai?.model || ""}`.toLowerCase();
+  const own = (l.description || "").toLowerCase().slice(0, 160);
+  const rx = /\b([789]|siete|ocho|nueve)[\s-]?(cuerdas|strings?)\b/;
+  return rx.test(t) || (rx.test(own) && !/(permut|cambi|busco|parte de pago)[^.\n]{0,60}([789]|siete|ocho)/.test(own))
+    || /\brg[a-z]*\d*7\d{2,3}[a-z]*\b(?=.*\b7\b)|\b(km-?7|c-?7|te-?7|sl7|ht\s?7|e-?8|c-?8|universe|uv\d{2,3}|rgaix7u?|rg1527|rg7\d{3}|rgd7\d{3}|az24027|m80m)\b/.test(t);
+}
+
+const TABS = {
+  para_mi: ["★ Mejores para mí", "Primero tus permutas y las recomendaciones finales. Luego se ordenan por puntaje.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las comprobadas, ordenadas por descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && !BAD.includes(l.ai?.verdict)],
+  bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
+  siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
+  permuta: ["Aceptan permuta", "El aviso menciona permuta, parte de pago o trades.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
+  nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
+  revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
+  todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
+};
+
+const rank = (l) => l.ai?.decided_rank ?? 99; // el orden en que la decisión final dejó a las finalistas
+
+// Las ofertas directas conservan prioridad en tu selección y en Permutas. Los demás filtros son estrictos.
+const offered = (l) => l.source === "permuta";
+const inTab = (k) => (l) => ((k === "para_mi" || k === "permuta") && offered(l)) || TABS[k][2](l);
+// Los avisos guardan el país, pero el menú agrupa Europa y Australia/NZ (db._region_sql).
+const EUROPE_CODES = new Set("DE NL FR ES IT PL SE FI AT BE DK IE PT CZ HU GR RO BG HR SK SI LT LV EE LU MT CY CH NO".split(" "));
+const SHOP_REGIONS = {
+  sweetwater: "US", guitarcenter: "US", digimart: "JP", ishibashi: "JP",
+  andertons: "GB", thomann: "EU", musicstore: "EU",
+};
+
+function sellerRegion(l) {
+  const code = String(l.attributes?.["País vendedor"] || l.attributes?.["Región"] || l.region || "").trim().toUpperCase();
+  if (EUROPE_CODES.has(code)) return "EU";
+  if (code === "NZ") return "AU";
+  if (code === "UK") return "GB";
+  if (["JP", "EU", "US", "GB", "CA", "AU"].includes(code)) return code;
+  if (code) return "OTHER";
+  if (SHOP_REGIONS[l.source]) return SHOP_REGIONS[l.source];
+  const location = l.location || "";
+  if (/EE\. UU\./i.test(location)) return "US";
+  if (/Japón/i.test(location)) return "JP";
+  if (/Reino Unido/i.test(location)) return "GB";
+  if (/Canadá/i.test(location)) return "CA";
+  if (/Australia|Nueva Zelanda/i.test(location)) return "AU";
+  return "OTHER";
+}
+
+function applyClientFilters(rows, f, scope) {
+  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const tokens = norm(f.q).split(/\s+/).filter(Boolean);
+  const minP = f.min_price !== "" && f.min_price != null ? Number(f.min_price) : null;
+  const maxP = f.max_price !== "" && f.max_price != null ? Number(f.max_price) : null;
+  const out = [];
+  for (const l of rows || []) {
+    if (l.hidden && !f.hidden) continue;
+    if (f.source) {
+      if (f.source === "other_intl") {
+        if (["reverb", "sweetwater", "guitarcenter", "thomann", "ebay", "facebook", "mercadolibre", "permuta"].includes(l.source)) continue;
+      } else if (l.source !== f.source) continue;
+    }
+    if (scope === "international" && f.region && sellerRegion(l) !== f.region.toUpperCase()) continue;
+    if (f.verdict && (l.ai?.verdict || "") !== f.verdict) continue;
+    if (minP != null && Number.isFinite(minP) && (l.price == null || l.price < minP)) continue;
+    if (maxP != null && Number.isFinite(maxP) && (l.price == null || l.price > maxP)) continue;
+    if (f.favorites && !l.favorite) continue;
+    if (f.dropped && !(lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa")) continue;
+    if (f.stage) {
+      if (f.stage === "any") { if (!l.stage) continue; }
+      else if (l.stage !== f.stage) continue;
+    }
+    if (tokens.length) {
+      const hay = norm(`${l.title || ""} ${l.description || ""} ${l.location || ""} ${l.notes || ""} ${l.brand || ""} ${l.ai?.brand || ""} ${l.ai?.model || ""} ${l.ai?.std_name || ""} ${l.ai?.display_title || ""}`);
+      if (!tokens.every((t) => hay.includes(t))) continue;
+    }
+    out.push(l);
+  }
+  const sort = f.sort || "score";
+  if (sort === "price_asc") {
+    out.sort((a, b) => Number(realPrice(b)) - Number(realPrice(a)) || (a.price ?? 1e15) - (b.price ?? 1e15) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else if (sort === "price_desc") {
+    out.sort((a, b) => (b.price ?? -1) - (a.price ?? -1) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else if (sort === "new") {
+    out.sort((a, b) => String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+  } else if (sort === "discount") {
+    out.sort((a, b) => discount(b) - discount(a) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  } else {
+    out.sort((a, b) => (b.ai_score ?? -1) - (a.ai_score ?? -1) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+  }
+  return out;
+}
+
+function pickBestTwin(group) {
+  const rankRep = (l) => [
+    l.favorite || l.stage || (l.note_thread?.length > 0) ? 0 : 1,
+    l.source === "permuta" ? 0 : 1,
+    l.ai?.verified ? 0 : 1,
+    l.has_detail ? 0 : 1,
+    realPrice(l) ? l.price : 1e12,
+    -(l.ai_score ?? 0),
+    -(l.photos?.length || 0),
+  ];
+  // Si hay una copia significativamente más barata (≥3%) y sin interacción del usuario, gana la más barata.
+  const sorted = [...group].sort((a, b) => {
+    const ua = Boolean(a.favorite || a.stage || a.note_thread?.length);
+    const ub = Boolean(b.favorite || b.stage || b.note_thread?.length);
+    if (ua !== ub) return ua ? -1 : 1;
+    if (realPrice(a) && realPrice(b) && Math.abs(a.price - b.price) / Math.max(a.price, b.price) >= 0.03) {
+      return a.price - b.price;
+    }
+    const ra = rankRep(a), rb = rankRep(b);
+    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
+    return 0;
+  });
+  return sorted[0];
+}
+
+function dedupeRows(rows) {
+  const byGroup = new Map();
+  for (const l of rows) {
+    if (l.dup_group) {
+      if (!byGroup.has(l.dup_group)) byGroup.set(l.dup_group, []);
+      byGroup.get(l.dup_group).push(l);
+    }
+  }
+  const winners = new Set();
+  for (const grp of byGroup.values()) {
+    winners.add(pickBestTwin(grp).id);
+  }
+  return rows.filter((l) => !l.dup_group || winners.has(l.id));
+}
+
+function countHiddenDuplicates(rows) {
+  const seen = new Set();
+  let extra = 0;
+  for (const l of rows) {
+    if (!l.dup_group) continue;
+    if (seen.has(l.dup_group)) extra++;
+    else seen.add(l.dup_group);
+  }
+  return extra;
+}
+
+function rowsInTab(base, tab, group) {
+  const rows = base.filter(inTab(tab));
+  return group ? dedupeRows(rows) : rows;
+}
+
+function tabCount(base, tab, group) {
+  // Los contadores no necesitan ordenar ni elegir una portada por grupo.
+  const matches = inTab(tab);
+  const seen = new Set();
+  let count = 0;
+  for (const row of base) {
+    if (!matches(row)) continue;
+    if (group && row.dup_group) {
+      if (seen.has(row.dup_group)) continue;
+      seen.add(row.dup_group);
+    }
+    count++;
+  }
+  return count;
+}
+
+function rankedRows(base, tab, filters, group) {
+  if (filters.discarded) return base; // los descartados se miran aparte
+  const rows = rowsInTab(base, tab, group);
+  const top = (l) => (offered(l) && ["para_mi", "permuta", "todas"].includes(tab) ? 0 : 1);
+  if (filters.sort && filters.sort !== "score") return rows;
+  if (tab === "gangas") {
+    const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
+    return rows.sort((a, b) => top(a) - top(b) || backed(a) - backed(b) || discount(b) - discount(a));
+  }
+  if (tab === "bajaron") return rows.sort((a, b) => top(a) - top(b) || lastDrop(b) - lastDrop(a) || (b.ai_score ?? 0) - (a.ai_score ?? 0));
+  // Primero las que te ofrecen en permuta; después las que recomienda la decisión final; el resto, por puntaje.
+  const first = (l) => (l.ai?.decision === "ver" ? rank(l) : 100);
+  return rows.sort((a, b) => top(a) - top(b)
+    || (tab === "para_mi" ? first(a) - first(b) : 0)
+    || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+}
+
+export { TABS, BAD, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };

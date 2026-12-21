@@ -73,13 +73,41 @@ hub/
   trade.py             evaluador de permutas con chat y fotos
   misetup.py           tu colección, tasaciones y roles
   db.py                SQLite (hub-data/hub.db)
-  static/              interfaz web (estética espacial oscura inspirada en Antigravity)
+  static/
+    app.js             vistas, eventos y estado de la sesión
+    ranking.js         selección, filtros, grupos de repetidas y orden por pestaña
+    device-cache.js    lecturas de IndexedDB, revalidación HTTP y descarte de respuestas tardías
+    lightbox.js        visor de fotos común para avisos, permutas y Mi setup
+    sw.js              caché de la interfaz y de las fotos en HTTPS
 extension/             extensión Chrome MV3 "Guitar Hub — Capturador"
 desktop/               ícono, punto de entrada y build.ps1 del .exe
-tests/                 pruebas unitarias (test_hub_*.py)
+tests/                 API, reglas del radar, caché e interfaz
 ```
 
+### PC y móvil
+
+FastAPI sirve los mismos módulos web al escritorio con WebView2 y a la aplicación web móvil. El servidor calcula una revisión a partir de los archivos estáticos. Al añadir un módulo, inclúyelo en `STATIC_ASSETS` de `sw.js` y en la prueba de instalación para que también esté disponible sin conexión.
+
+- El radar filtra antes de agrupar avisos duplicados. Las permutas directas tienen prioridad en tu selección, Permutas y Todas. En Gangas se exige el descuento, en Bajaron una caída real y en 7 y 8 cuerdas el rango correspondiente.
+- La API mantiene los datos vigentes. IndexedDB conserva una copia local para lectura y usa un ETag por consulta. El token de sincronización queda fuera de esa copia. El aviso junto al ranking indica cuándo se muestran datos guardados por un problema de conexión. Las notas en borrador solo viven en memoria y se pierden al recargar.
+- En HTTPS, el Service Worker conserva la interfaz por revisión y hasta 480 fotos. Una actualización con la app abierta espera la acción del usuario. El escritorio local usa directamente el servidor integrado.
+- El visor indica el tamaño recibido en píxeles. En la sincronización, las fotos propias y de permuta pueden reducirse a 1440 px por lado y las portadas de Facebook a 720 px. La ampliación conserva el detalle disponible.
+
 ## Pruebas
+
+### Verificación local sin servicios externos
+
+Con el entorno del proyecto, Node 24 y Chromium de Playwright ya disponibles, desde la raíz del repositorio se pueden ejecutar estas pruebas.
+
+```powershell
+.\.venv\Scripts\python.exe -B tests\verify_hub_offline.py
+node --test tests/service_worker.test.cjs tests/web_state.test.cjs
+.\.venv\Scripts\python.exe -B tests\ui_device_offline.py
+```
+
+El primer comando usa bases temporales y tipos de cambio simulados. El segundo prueba el Service Worker con una caché en memoria y las reglas del cliente. El tercero prueba IndexedDB y la interfaz en Chromium sin ventanas, con respuestas ficticias, dos orientaciones móviles y un tamaño de escritorio. También acepta como argumento la ruta a `_internal/hub/static` de una compilación. Safari en un iPhone físico requiere una comprobación aparte.
+
+### Suite Python habitual
 
 ```powershell
 .venv\Scripts\python -m unittest discover -s tests -p "test_hub_*.py" -v

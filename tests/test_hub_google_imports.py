@@ -13,6 +13,24 @@ from hub import config, db, imports, ranker  # noqa: E402
 
 
 class GoogleRoutingTest(unittest.TestCase):
+    def test_model_discovery_and_retry_window_with_a_local_response(self):
+        reply = mock.Mock(status_code=200)
+        reply.json.return_value = {"models": [
+            {"name": "models/gemini-demo", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-image", "supportedGenerationMethods": ["generateContent"]},
+        ]}
+        with (
+            mock.patch.object(ranker, "_gemini_discovered", (0, [])),
+            mock.patch.object(ranker, "_gemini_dead_models", {}),
+            mock.patch("httpx.get", return_value=reply) as get,
+        ):
+            self.assertEqual(ranker._gemini_discover_models("demo"), ["gemini-demo"])
+            self.assertEqual(ranker._gemini_discover_models("demo"), ["gemini-demo"])
+            get.assert_called_once()
+            first = ranker._gemini_api_models("standard")[0]
+            ranker._gemini_dead_models[first] = ranker.time.time()
+            self.assertNotIn(first, ranker._gemini_api_models("standard"))
+
     def test_legacy_aliases_map_to_google_models(self):
         self.assertEqual(ranker._normalize_model("haiku"), "gemini-4-hydrogen-low")
         self.assertEqual(ranker._normalize_model("sonnet"), "gemini-helium-medium")
@@ -803,6 +821,7 @@ class ImportsTest(unittest.TestCase):
 
         logs: list[str] = []
         with (
+            patch.object(jobs, "SCRAPERS", {}),  # Un refresh sin búsqueda explícita usa las fuentes por defecto.
             patch.object(jobs, "rank_pending", return_value={"ranked": 2, "cached": 0}),
             patch.object(jobs, "sync_freshness", return_value={"fb_checked": 0, "fb_sold": 1, "fb_price_changed": 1, "reverb_sold": 0, "reverb_price_changed": 0}),
             patch.object(jobs, "verify_top", return_value=1),

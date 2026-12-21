@@ -423,6 +423,27 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         self.assertIn("Supabase Postgres", str(ctx.exception))
         self.assertIn("tenant/user not found", str(ctx.exception))
 
+    def test_versioned_web_app_and_service_worker_use_the_same_assets(self) -> None:
+        client = TestClient(server.app)
+        root = server._UI_ROOT
+        page = client.get("/")
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.text, client.get(root + "index.html").text)
+        worker = client.get("/sw.js")
+        self.assertIn(server._UI_VERSION, worker.text)
+        self.assertNotIn("__APP_VERSION__", worker.text)
+        self.assertIn("no-cache", worker.headers["cache-control"])
+        for asset in ("app.js", "styles.css", "lightbox.css", "manifest.webmanifest"):
+            self.assertIn(root + asset, page.text)
+        for icon in client.get(root + "manifest.webmanifest").json()["icons"]:
+            self.assertTrue(icon["src"].startswith(root))
+        for asset in ("app.js", "device-cache.js", "ranking.js", "lightbox.js", "styles.css",
+                      "lightbox.css", "manifest.webmanifest", "apple-touch-icon.png", "icon-192.png", "icon-512.png"):
+            self.assertIn(f'"{asset}"', worker.text)
+            response = client.get(root + asset)
+            self.assertEqual(response.status_code, 200, asset)
+            self.assertNotIn("text/html", response.headers["content-type"])
+
     def test_etag_304_not_modified_and_photo_cache_headers(self) -> None:
         client = TestClient(server.app)
         r1 = client.get("/api/listings?scope=local")
@@ -433,6 +454,12 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         # Sin cambios en la BD → 304 Not Modified sin cuerpo
         r2 = client.get("/api/listings?scope=local", headers={"If-None-Match": etag1})
         self.assertEqual(r2.status_code, 304)
+
+        self.assertEqual(r2.content, b"")
+        for url in ("/api/listings?scope=local&q=ibanez", "/api/stats?scope=local"):
+            other = client.get(url, headers={"If-None-Match": etag1})
+            self.assertEqual(other.status_code, 200)
+            self.assertNotEqual(other.headers["etag"], etag1)
 
         # Tras una escritura en SQLite → ETag cambia y devuelve 200 con el nuevo aviso
         db.upsert_listing({

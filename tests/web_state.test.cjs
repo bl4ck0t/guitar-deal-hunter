@@ -1,0 +1,129 @@
+// Pruebas sin dependencias, sin datos de usuario y sin red.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createDeviceCache } = require("../hub/static/device-cache.js");
+const { TABS, applyClientFilters, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
+
+function fixture(request, onUnauthorized) {
+  const entries = new Map();
+  const store = {
+    get: async (key) => entries.get(key),
+    put: async (record) => entries.set(record.key, record),
+    clear: async () => entries.clear(),
+  };
+  return createDeviceCache({ store, request, onUnauthorized });
+}
+
+test("una revalidación 304 conserva el resultado y no repinta dos veces", async () => {
+  let calls = 0;
+  const seen = [];
+  const cache = fixture(async (_, options) => {
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.headers["If-None-Match"], calls ? 'W/"a"' : undefined);
+    if (calls++) return new Response(null, { status: 304 });
+    return Response.json([1], { headers: { ETag: 'W/"a"' } });
+  });
+  const render = { onCached: (x) => seen.push(x), onFresh: (x) => seen.push(x) };
+  await cache.load("local", "/list", render);
+  assert.equal((await cache.load("local", "/list", render)).notModified, true);
+  assert.deepEqual(seen, [[1], [1]]);
+});
+
+test("sin red, el refresco forzado usa los datos guardados solo si existen", async () => {
+  const cache = fixture(async () => { throw new Error("sin red"); });
+  await cache.save("stats", { total: 1 }, "v1");
+  const seen = [];
+  const res = await cache.load("stats", "/stats", { forceNetwork: true, onCached: (x) => seen.push(x) });
+  assert.equal(res.fromOfflineCache, true);
+  assert.deepEqual(seen, [{ total: 1 }]);
+  await assert.rejects(cache.load("otro", "/stats"), /sin red/);
+});
+
+test("separar el token de la copia local no modifica el formulario servido por la API", async () => {
+  const settings = { budget: 500, cloud_sync_token: "ejemplo" };
+  const cache = fixture(async () => Response.json(settings));
+  const result = await cache.load("settings", "/settings");
+  assert.deepEqual(result.data, settings);
+  assert.deepEqual((await cache.get("settings")).data, { budget: 500 });
+  await cache.save("settings", settings);
+  assert.deepEqual((await cache.get("settings")).data, { budget: 500 });
+  assert.equal(settings.cloud_sync_token, "ejemplo");
+});
+
+test("una respuesta 401 invalida la sesión incluso si había datos guardados", async () => {
+  const cache = fixture(async () => Response.json({ detail: "expiró" }, { status: 401 }), () => cache.clear());
+  await cache.save("setup", [1]);
+  await assert.rejects(cache.load("setup", "/setup"), /expiró/);
+  assert.equal(await cache.get("setup"), undefined);
+});
+
+for (const action of ["guardar", "borrar", "volver a consultar"]) {
+  test("una respuesta tardía no puede sobrescribir datos después de " + action, async () => {
+    const request = Promise.withResolvers(), started = Promise.withResolvers();
+    const cache = fixture(async (url) => {
+      if (url === "/actual") return Response.json("actual");
+      started.resolve();
+      return request.promise;
+    });
+    const first = cache.load("lista", "/vieja", { onFresh: () => assert.fail("respuesta obsoleta") });
+    await started.promise;
+    if (action === "guardar") await cache.save("lista", "actual");
+    if (action === "borrar") await cache.clear();
+    if (action === "volver a consultar") await cache.load("lista", "/actual");
+    request.resolve(Response.json("vieja"));
+    assert.equal((await first).superseded, true);
+    assert.equal((await cache.get("lista"))?.data, action === "borrar" ? undefined : "actual");
+  });
+}
+
+const listing = { id: "rg", ai_score: 80, title: "Ibanez RG", source: "facebook", price: 900000,
+  ai: { fair_price_clp: 1000000, verdict: "buena", decision: "ver", decided_rank: 1 } };
+const trade = { ...listing, id: "p", title: "Aristides 080S", source: "permuta", price: 980000,
+  ai_score: 94, ai: { fair_price_clp: 1000000, verdict: "buena" } };
+const ids = (rows) => rows.map((x) => x.id);
+
+test("la permuta va delante de las finalistas, sin saltarse Gangas, Nuevas ni las rebajas", () => {
+  const rows = [listing, trade];
+  assert.deepEqual(ids(rankedRows(rows, "para_mi", {}, true)), ["p", "rg"]);
+  assert.deepEqual(ids(rankedRows(rows, "para_mi", { sort: "price_asc" }, true)), ["rg", "p"]);
+  assert.deepEqual(ids(rowsInTab(rows, "permuta", true)), ["p"]);
+  assert.deepEqual(ids(rowsInTab(rows, "gangas", true)), ["rg"]); // incluye exactamente 10%
+  assert.deepEqual(rowsInTab(rows, "bajaron", true), []);
+  assert.deepEqual(rowsInTab(rows, "nuevas", true), []);
+});
+
+test("una favorita más cara no esconde una ganga duplicada", () => {
+  const rows = [{ ...listing, id: "fav", price: 995000, favorite: true, dup_group: "a" }, { ...listing, dup_group: "a" }];
+  for (const tab in TABS) {
+    for (const grouped of [true, false]) {
+      assert.equal(tabCount(rows, tab, grouped), rankedRows(rows, tab, {}, grouped).length);
+    }
+  }
+  assert.deepEqual(ids(rowsInTab(rows, "todas", true)), ["fav"]);
+  assert.deepEqual(ids(rowsInTab(rows, "gangas", true)), ["rg"]);
+  assert.deepEqual(ids(rankedRows(rows, "gangas", {}, true)), ["rg"]);
+});
+
+test("el conteo revisado manda sobre texto ambiguo y deseos de permuta", () => {
+  const rows = [
+    { ...listing, description: "Permuto por una de 7 cuerdas" },
+    { ...listing, title: "Guitarra 7 cuerdas", seen: { revisado: true, cuerdas: 6 } },
+    { ...trade, seen: { revisado: true, cuerdas: 8 } },
+  ];
+  assert.deepEqual(ids(rowsInTab(rows, "siete", true)), ["p"]);
+});
+
+test("la búsqueda tolera tildes y el orden por precio deja montos ficticios al final", () => {
+  const rows = [listing, { ...listing, id: "f", price: 1, location: "Viña del Mar" }, { ...trade, price: null }];
+  assert.deepEqual(ids(applyClientFilters(rows, { q: "vina RG" }, "local")), ["f"]);
+  assert.deepEqual(ids(applyClientFilters(rows, { sort: "price_asc" }, "local")), ["rg", "f", "p"]);
+  assert.deepEqual(ids(applyClientFilters(rows, { min_price: 50000 }, "local")), ["rg"]);
+});
+
+test("el filtro regional agrupa países del mismo modo que la consulta", () => {
+  const german = { ...listing, attributes: { "País vendedor": "de" } };
+  assert.equal(sellerRegion(german), "EU");
+  assert.equal(sellerRegion({ region: "NZ" }), "AU");
+  assert.equal(sellerRegion({ region: "UK" }), "GB");
+  assert.deepEqual(ids(applyClientFilters([german, trade], { region: "EU" }, "international")), ["rg"]);
+});

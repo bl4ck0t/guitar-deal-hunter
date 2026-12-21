@@ -12,6 +12,7 @@
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/lightbox.css">
 </head>
 <body>
   <div class="cosmos" aria-hidden="true">
@@ -127,6 +128,7 @@
         </div>
       </div>
 
+      <div class="hidden" id="deals-freshness" role="status"></div>
       <div class="stats" id="stats"></div>
 
       <!-- Compositor estilo Antigravity -->
@@ -258,7 +260,7 @@
 
       <div id="active-filters" class="active-filters hidden" aria-label="Filtros activos"></div>
 
-      <div id="grid" class="grid"></div>
+      <div id="grid" class="grid" role="tabpanel" aria-describedby="rank-hint" tabindex="0"></div>
       <div id="grid-more" class="grid-more hidden">
         <span id="grid-more-info" class="muted"></span>
         <button id="btn-grid-more" class="btn ghost sm" type="button">Cargar más</button>
@@ -773,22 +775,23 @@
   </div>
 
   <!-- ======================= VISOR FOTO FULL-RES ======================= -->
-  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Foto en resolución original">
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Visor de fotos" aria-describedby="lb-help">
     <div class="lb-bar">
-      <div class="lb-info">
+      <div class="lb-info" aria-live="polite" aria-atomic="true">
         <span id="lb-count" class="lb-count"></span>
         <span id="lb-res" class="lb-res"></span>
         <span id="lb-caption" class="lb-caption"></span>
       </div>
       <div class="lb-actions">
-        <button type="button" class="btn sm ghost" id="lb-zoom-btn" title="Acercar / ajustar (clic en la foto)">🔍 1×</button>
-        <a class="btn sm ghost" id="lb-orig-link" href="#" target="_blank" rel="noopener" title="Abrir archivo en resolución original">Original ↗</a>
+        <button type="button" class="btn sm ghost" id="lb-zoom-btn" title="Acercar o ajustar" aria-controls="lb-img" aria-pressed="false">1:1</button>
+        <a class="btn sm ghost" id="lb-orig-link" href="#" target="_blank" rel="noopener" title="Abrir la imagen disponible en otra pestaña">Abrir ↗</a>
         <button type="button" class="icon-btn lb-close" id="lb-close" title="Cerrar (Esc)" aria-label="Cerrar">✕</button>
       </div>
     </div>
     <div class="lb-stage" id="lb-stage">
-      <img id="lb-img" class="lb-img" alt="" decoding="async">
+      <img id="lb-img" class="lb-img" alt="" decoding="async" draggable="false">
     </div>
+    <p class="lb-help" id="lb-help"><span>Desliza para cambiar · Pellizca para ampliar</span><span>← → Cambiar · Clic para ampliar · Esc para cerrar</span></p>
     <button type="button" class="lb-nav prev hidden" id="lb-prev" aria-label="Anterior">‹</button>
     <button type="button" class="lb-nav next hidden" id="lb-next" aria-label="Siguiente">›</button>
   </div>

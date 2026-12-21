@@ -123,7 +123,10 @@ class MiSetupTests(unittest.TestCase):
                 "photos": [{"_links": {"large_crop": {"href": "https://images.reverb.com/image/upload/rgib6.jpg"}}}],
             }]
         }
-        with mock.patch("httpx.get", return_value=fake_reverb):
+        with (
+            mock.patch("httpx.get", return_value=fake_reverb),
+            mock.patch.object(misetup, "_ddg_photo_candidates", return_value=[]),
+        ):
             cands = self.client.get(f"/api/setup/{gid}/photo-candidates")
         self.assertEqual(cands.status_code, 200)
         rows = cands.json()["candidates"]
@@ -269,6 +272,7 @@ class MiSetupTests(unittest.TestCase):
             mock.patch.object(ranker, "resolve_redirect_url", side_effect=lambda u: u),
             mock.patch.object(misetup, "_ddg_photo_candidates", return_value=[]),
             mock.patch.object(misetup, "_reverb_photo_candidates", return_value=[]),
+            mock.patch("hub.scrapers.SCRAPERS", {"facebook": mock.Mock(search=mock.Mock(return_value=[]))}),
             mock.patch.object(ranker, "pick_setup_photo", return_value={
                 "url": wiki_img,
                 "de": "Ibanez GRG220DEX Black Night",

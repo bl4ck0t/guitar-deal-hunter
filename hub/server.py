@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -47,7 +48,9 @@ async def protect_api_and_auth(request: Request, call_next):
 
     async def _serve_with_etag() -> Response:
         if request.method == "GET" and path in _CACHEABLE_API_PATHS:
-            etag = f'W/"{config.APP_VERSION}-{db.data_revision()}"'
+            # El mismo estado de SQLite sirve consultas diferentes por mercado y filtro.
+            resource = hashlib.sha256(request.url.path.encode() + b"?" + request.scope["query_string"]).hexdigest()[:16]
+            etag = f'W/"{config.APP_VERSION}-{db.data_revision()}-{resource}"'
             if request.headers.get("if-none-match") == etag:
                 return Response(
                     status_code=304,
@@ -1313,21 +1316,43 @@ def img(u: str):
 
 
 # ------------------------------------------------------------------ PWA y UI
+def _frontend_version() -> str:
+    """La versión de la app puede repetirse en compilaciones de escritorio distintas."""
+    digest = hashlib.sha256()
+    for asset in sorted(STATIC_DIR.iterdir()):
+        if asset.suffix in {".css", ".js", ".html", ".webmanifest", ".png"}:
+            digest.update(asset.name.encode())
+            digest.update(asset.read_bytes())
+    version = re.sub(r"[^a-zA-Z0-9_.-]", "-", config.APP_VERSION)
+    return f"{version}-{digest.hexdigest()[:16]}"
+
+
+_UI_VERSION = _frontend_version()
+_UI_ROOT = f"/static/{_UI_VERSION}/"
+
+
 @app.get("/manifest.webmanifest")
+@app.get(f"{_UI_ROOT}manifest.webmanifest")
 def pwa_manifest():
-    return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
+    raw = (STATIC_DIR / "manifest.webmanifest").read_text(encoding="utf-8")
+    return Response(raw.replace("/static/", _UI_ROOT), media_type="application/manifest+json")
 
 
 @app.get("/sw.js")
 def pwa_sw():
     raw = (STATIC_DIR / "sw.js").read_text(encoding="utf-8")
-    body = raw.replace("__APP_VERSION__", config.APP_VERSION)
+    body = raw.replace("__APP_VERSION__", _UI_VERSION)
     return Response(body, media_type="application/javascript", headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
 
 @app.get("/")
+@app.get(f"{_UI_ROOT}index.html")
 def index():
-    return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    raw = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    body = raw.replace("/static/", _UI_ROOT).replace('"/manifest.webmanifest"', f'"{_UI_ROOT}manifest.webmanifest"')
+    return Response(body, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
 
+# Los imports relativos de app.js heredan la misma revisión que el documento y las hojas de estilo.
+app.mount(_UI_ROOT.rstrip("/"), StaticFiles(directory=STATIC_DIR), name="frontend")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

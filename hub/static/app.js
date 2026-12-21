@@ -1,3 +1,7 @@
+import { TABS, BAD, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { createDeviceCache } from "./device-cache.js";
+import { createLightbox } from "./lightbox.js";
+
 // Guitar Hub — interfaz (JS sin dependencias)
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -49,6 +53,7 @@ const state = {
   listings: [],
   baseListings: { local: null, international: null },
   detailCache: new Map(),
+  noteDrafts: new Map(),
   visibleRows: [],
   gridShown: 0,
   dedupe: localStorage.dedupe !== "0",
@@ -81,72 +86,51 @@ state.filters = state.filtersByMarket[state.market];
 
 let deferredInstallPrompt = null;
 let swWaiting = null;
+let updateRequested = false;
 
 // ------------------------------------------------------------------ caché local (IndexedDB + ETag/304 + fotos)
-const CACHE_DB_NAME = "guitar-hub-cache-v1";
-const CACHE_STORE = "kv";
-let _cacheDbPromise = null;
 const _prewarmedPhotos = new Set();
+let photoEpoch = 0;
+const { load: apiCached, save: cacheSet, clear: cacheClear } = createDeviceCache({
+  onUnauthorized: expireSession,
+});
 
-function _openCacheDb() {
-  if (_cacheDbPromise) return _cacheDbPromise;
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
-  _cacheDbPromise = new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(CACHE_DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(CACHE_STORE)) db.createObjectStore(CACHE_STORE, { keyPath: "key" });
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch { resolve(null); }
-  });
-  return _cacheDbPromise;
-}
-
-async function cacheGet(key) {
-  const db = await _openCacheDb();
-  if (!db) return null;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CACHE_STORE, "readonly");
-      const req = tx.objectStore(CACHE_STORE).get(key);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => resolve(null);
-    } catch { resolve(null); }
-  });
-}
-
-async function cacheSet(key, data, etag = "") {
-  const db = await _openCacheDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CACHE_STORE, "readwrite");
-      tx.objectStore(CACHE_STORE).put({ key, data, etag: etag || "", savedAt: Date.now() });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch { resolve(); }
-  });
-}
-
-async function cacheClear() {
-  const db = await _openCacheDb();
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(CACHE_STORE, "readwrite");
-      tx.objectStore(CACHE_STORE).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch { resolve(); }
-  });
+function expireSession(message) {
+  state.authenticated = false;
+  state.booted = false;
+  localStorage.removeItem("ghAuthHint");
+  clearAllDeviceCaches();
+  showAuthGate(true, message || "Tu sesión expiró. Inicia sesión de nuevo.");
 }
 
 async function clearAllDeviceCaches() {
+  state.loadSeq++;
+  statsSeq++;
+  detailSeq++;
+  if (!state.authenticated) {
+    lightbox.close();
+    closeModal();
+    closeSetupModal();
+    clearTimeout(pollTimer);
+    clearTimeout(tradeTimer);
+    state.listings = [];
+    state.visibleRows = [];
+    state.tradeId = null;
+    state.setup = [];
+    state.compare.clear();
+    state.noteDrafts.clear();
+    pending.length = 0;
+    $("#trade-input").value = "";
+    showPending();
+    state.money = null;
+    $("#settings-form")?.reset();
+    for (const id of ["grid", "podium", "stats", "setup-grid", "trade-chat", "trade-list", "trade-result", "modal-card", "setup-modal-card"]) {
+      document.getElementById(id)?.replaceChildren();
+    }
+  }
   state.baseListings = { local: null, international: null };
   state.detailCache.clear();
+  photoEpoch++;
   _prewarmedPhotos.clear();
   await cacheClear();
   try {
@@ -159,45 +143,9 @@ async function clearAllDeviceCaches() {
   } catch {}
 }
 
-async function apiCached(cacheKey, path, { onCached = null, onFresh = null, forceNetwork = false } = {}) {
-  const cached = await cacheGet(cacheKey);
-  if (cached && cached.data !== undefined && onCached) {
-    try { onCached(cached.data, cached); } catch {}
-  }
-  const headers = {};
-  if (cached?.etag && !forceNetwork) headers["If-None-Match"] = cached.etag;
-  try {
-    const res = await fetch(path, { headers, credentials: "same-origin" });
-    if (res.status === 304 && cached && cached.data !== undefined) {
-      return { data: cached.data, notModified: true };
-    }
-    if (!res.ok) {
-      let msg = res.statusText;
-      try { msg = (await res.json()).detail || msg; } catch {}
-      if (res.status === 401 && !path.startsWith("/api/auth/")) {
-        state.authenticated = false;
-        clearAllDeviceCaches();
-        showAuthGate(true, msg || "Tu sesión expiró. Inicia sesión de nuevo.");
-      }
-      throw new Error(msg);
-    }
-    const data = await res.json();
-    const etag = res.headers.get("ETag") || "";
-    cacheSet(cacheKey, data, etag);
-    if (onFresh) {
-      try { onFresh(data); } catch {}
-    }
-    return { data, notModified: false };
-  } catch (err) {
-    if (cached && cached.data !== undefined && state.authenticated) {
-      return { data: cached.data, fromOfflineCache: true };
-    }
-    throw err;
-  }
-}
-
 function prewarmTopPhotos(rows) {
-  if (!Array.isArray(rows) || !rows.length) return;
+  if (!Array.isArray(rows) || !rows.length || navigator.connection?.saveData || document.hidden) return;
+  const epoch = photoEpoch;
   const urls = [];
   for (const l of rows.slice(0, 32)) {
     const u = l?.photos?.[0];
@@ -206,13 +154,13 @@ function prewarmTopPhotos(rows) {
     if (!src || _prewarmedPhotos.has(src)) continue;
     _prewarmedPhotos.add(src);
     urls.push(src);
-    if (urls.length >= 24) break;
+    if (urls.length >= (state.cloud ? 8 : 24)) break;
   }
   if (!urls.length) return;
   const run = () => {
     let idx = 0;
     const worker = async () => {
-      while (idx < urls.length) {
+      while (epoch === photoEpoch && state.authenticated && idx < urls.length) {
         const src = urls[idx++];
         try { await fetch(src, { credentials: "same-origin" }); } catch {}
       }
@@ -226,7 +174,9 @@ function prewarmTopPhotos(rows) {
 
 function syncBaseListingPatch(updated, { removeIfHidden = false } = {}) {
   if (!updated?.id) return;
+  if (state.current?.id === updated.id) detailSeq++;
   const scope = isInternational(updated) ? "international" : "local";
+  if (scope === state.market) state.loadSeq++;
   const base = state.baseListings[scope];
   if (Array.isArray(base)) {
     const i = base.findIndex((x) => x.id === updated.id);
@@ -234,6 +184,8 @@ function syncBaseListingPatch(updated, { removeIfHidden = false } = {}) {
       if (i >= 0) base.splice(i, 1);
     } else if (i >= 0) {
       Object.assign(base[i], updated);
+    } else if (removeIfHidden && !updated.hidden && !updated.attributes?.Vendido) {
+      base.push(updated);
     }
     cacheSet(`listings:${scope}`, base, "");
   }
@@ -242,55 +194,6 @@ function syncBaseListingPatch(updated, { removeIfHidden = false } = {}) {
   if (state.detailCache.has(updated.id)) {
     Object.assign(state.detailCache.get(updated.id), updated);
   }
-}
-
-function applyClientFilters(rows, f, scope) {
-  const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const tokens = norm(f.q).split(/\s+/).filter(Boolean);
-  const minP = f.min_price !== "" && f.min_price != null ? Number(f.min_price) : null;
-  const maxP = f.max_price !== "" && f.max_price != null ? Number(f.max_price) : null;
-  const out = [];
-  for (const l of rows || []) {
-    if (l.hidden && !f.hidden) continue;
-    if (f.source) {
-      if (f.source === "other_intl") {
-        if (["reverb", "sweetwater", "guitarcenter", "thomann", "ebay", "facebook", "mercadolibre", "permuta"].includes(l.source)) continue;
-      } else if (l.source !== f.source) continue;
-    }
-    if (scope === "international" && f.region) {
-      const reg = String(l.attributes?.["Región"] || l.attributes?.["País vendedor"] || "").toUpperCase();
-      if (f.region === "OTHER") {
-        if (["JP", "EU", "US", "GB", "CA", "AU"].includes(reg)) continue;
-      } else if (reg !== f.region.toUpperCase()) continue;
-    }
-    if (f.verdict && (l.ai?.verdict || "") !== f.verdict) continue;
-    if (minP != null && Number.isFinite(minP) && (l.price == null || l.price < minP)) continue;
-    if (maxP != null && Number.isFinite(maxP) && (l.price == null || l.price > maxP)) continue;
-    if (f.favorites && !l.favorite) continue;
-    if (f.dropped && !(lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa")) continue;
-    if (f.stage) {
-      if (f.stage === "any") { if (!l.stage) continue; }
-      else if (l.stage !== f.stage) continue;
-    }
-    if (tokens.length) {
-      const hay = norm(`${l.title || ""} ${l.description || ""} ${l.location || ""} ${l.notes || ""} ${l.brand || ""} ${l.ai?.brand || ""} ${l.ai?.model || ""} ${l.ai?.std_name || ""} ${l.ai?.display_title || ""}`);
-      if (!tokens.every((t) => hay.includes(t))) continue;
-    }
-    out.push(l);
-  }
-  const sort = f.sort || "score";
-  if (sort === "price_asc") {
-    out.sort((a, b) => (a.price ?? 1e15) - (b.price ?? 1e15) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
-  } else if (sort === "price_desc") {
-    out.sort((a, b) => (b.price ?? -1) - (a.price ?? -1) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
-  } else if (sort === "new") {
-    out.sort((a, b) => String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
-  } else if (sort === "discount") {
-    out.sort((a, b) => discount(b) - discount(a) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
-  } else {
-    out.sort((a, b) => (b.ai_score ?? -1) - (a.ai_score ?? -1) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
-  }
-  return out;
 }
 
 function showAuthGate(show, errMsg = "") {
@@ -420,9 +323,7 @@ async function api(path, opts = {}) {
     let msg = res.statusText;
     try { msg = (await res.json()).detail || msg; } catch {}
     if (res.status === 401 && !path.startsWith("/api/auth/")) {
-      state.authenticated = false;
-      clearAllDeviceCaches();
-      showAuthGate(true, msg || "Tu sesión expiró. Inicia sesión de nuevo.");
+      expireSession(msg);
     }
     throw new Error(msg);
   }
@@ -475,7 +376,6 @@ function reachChip(l) {
   return `<span class="reach out">Fuera de presupuesto</span>`;
 }
 
-const realPrice = (l) => l.price >= 10000; // menos que eso es precio de relleno o abreviado (650 = 650 mil)
 const abbrPriceChip = (l, interactive = false) =>
   l.price > 0 && l.price < 10000
     ? (interactive
@@ -490,15 +390,6 @@ function delta(l) {
   if (Math.abs(pct) < 2) return `<span class="delta">≈ precio justo</span>`;
   return `<span class="delta ${pct < 0 ? "down" : "up"}">${pct > 0 ? "+" : ""}${pct}%</span>`;
 }
-
-const lastDrop = (l) => {
-  if (!realPrice(l) || l.source === "permuta") return 0;
-  const h = (l.price_history || []).filter((x) => x.price >= 10000);
-  const [a, b] = h.slice(-2);
-  return b && b.price < a.price ? Math.round((1 - b.price / a.price) * 100) : 0;
-};
-const isGuitar = (l) => (l.kind_user || (l.ai?.verdict === "no_es_guitarra" ? "otro" : l.kind)) === "guitarra";
-const isNew = (l) => Date.now() - new Date(l.first_seen).getTime() < 24 * 3600 * 1000;
 
 // ------------------------------------------------------------------ vistas
 const MARKET_META = {
@@ -597,7 +488,20 @@ function updateCsvHref() {
   if (el) el.href = `/api/export.csv?${qs}`;
 }
 
+let qTimer;
+
+function setQuickSearch(value) {
+  clearTimeout(qTimer);
+  const f = state.filters;
+  f.q = value.trim();
+  $("#f-q-clear")?.classList.toggle("hidden", !f.q);
+  qTimer = setTimeout(() => {
+    if (isDealsView() && state.filters === f) loadDeals();
+  }, 250);
+}
+
 function setView(v) {
+  clearTimeout(qTimer);
   if (v === "deals") v = state.market || "local";
   if (!state.internationalEnabled && (v === "international" || v === "imports")) v = "local";
   const prevMarket = state.market;
@@ -609,6 +513,17 @@ function setView(v) {
     state.tab = state.rankTabs[v] || "para_mi";
     if (prevMarket !== v) {
       state.listings = [];
+      state.visibleRows = [];
+      $("#stats").innerHTML = "";
+      $("#btn-rank").textContent = "Rankear pendientes";
+      $("#btn-rank").disabled = $("#btn-verify-top").disabled = true;
+      $("#dropped-label").textContent = "↓ Bajaron de precio";
+      $("#discarded-label").textContent = "Descartados";
+      $("#rank-tabs").innerHTML = "";
+      $("#rank-hint").textContent = "";
+      $("#empty").classList.add("hidden");
+      updateRankingStatus("stats", "");
+      updateRankingStatus("listings", "");
       $("#podium-wrap").classList.add("hidden");
       $("#podium").innerHTML = "";
       $("#grid").innerHTML = "";
@@ -620,7 +535,7 @@ function setView(v) {
   $$(".mobile-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === (deals ? "local" : v)));
   $$(".view").forEach((s) => s.classList.toggle("hidden", s.id !== (deals ? "view-deals" : `view-${v}`)));
   window.scrollTo(0, 0);
-  if (deals) { syncMarketChrome(); loadDeals(); }
+  if (deals) { syncMarketChrome(); loadDeals({ revalidate: true }); }
   if (v === "searches") loadSearches();
   if (v === "settings") loadSettings();
   if (v === "imports") loadImports();
@@ -629,43 +544,11 @@ function setView(v) {
 }
 
 // ------------------------------------------------------------------ pestañas del ranking
-const plain = (l) => `${l.title} ${l.ai?.model || ""} ${l.description || ""}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-const discount = (l) => (l.ai?.fair_price_clp && realPrice(l) ? 1 - l.price / l.ai.fair_price_clp : -9);
-const BAD = ["sospechosa", "sin_datos", "no_es_guitarra"];
-
-function acceptsTrade(l) {
-  const t = plain(l);
-  if (/\b(no|sin|ni)\s+(acepto\s+|hago\s+|se\s+)?(permut|cambio)|\bsol[oa]\s+(la\s+)?venta\b|\bno\s+trades?\b|\bnot\s+interested\s+in\s+trades?\b|\bcash\s+only\b/.test(t)) return false;
-  return /\bpermut|\bv\s?[o/]\s?p\b|\bvop\b|\bparte de pago\b|\bopen\s+to\s+trades?\b|\baccept(?:s|ing)?\s+trades?\b|\btrades?\s+(?:welcome|considered)\b|\bwill\s+trade\b|\bfs\/ft\b|\bft\/fs\b/.test(t);
-}
-function extendedRange(l) {
-  // Lo contado manda: tu corrección, y si no, las cuerdas que contaron los agentes en las fotos y la ficha.
-  const counted = (l.seen?.revisado && l.seen.cuerdas) || l.ai?.seen?.cuerdas;
-  if (counted) return counted >= 7;
-  // Sin conteo: el modelo en el título manda; "busco una de 7" en la descripción no convierte a una de 6 en una de 7.
-  const t = `${l.title} ${l.ai?.model || ""}`.toLowerCase();
-  const own = (l.description || "").toLowerCase().slice(0, 160);
-  const rx = /\b([789]|siete|ocho|nueve)[\s-]?(cuerdas|strings?)\b/;
-  return rx.test(t) || (rx.test(own) && !/(permut|cambi|busco|parte de pago)[^.\n]{0,60}([789]|siete|ocho)/.test(own))
-    || /\brg[a-z]*\d*7\d{2,3}[a-z]*\b(?=.*\b7\b)|\b(km-?7|c-?7|te-?7|sl7|ht\s?7|e-?8|c-?8|universe|uv\d{2,3}|rgaix7u?|rg1527|rg7\d{3}|rgd7\d{3}|az24027|m80m)\b/.test(t);
-}
-
-const TABS = {
-  para_mi: ["★ Mejores para mí", "Primero las ofertas recomendadas por la decisión final; después, el resto por puntaje.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
-  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las de mayor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.095 && !BAD.includes(l.ai?.verdict)],
-  bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
-  siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
-  permuta: ["Aceptan permuta", "El aviso menciona permuta, parte de pago o trades.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
-  nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
-  revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
-  todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
-};
-
 function tabHint(k) {
   if (k === "gangas") {
     return state.market === "international"
-      ? "Te sirven (60 puntos o más) y puestas en Chile quedan al menos 10% bajo lo que normalmente cuesta importar ese modelo. Primero las de mayor descuento."
-      : "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo en Chile. Primero las de mayor descuento.";
+      ? "Te sirven (60 puntos o más) y puestas en Chile quedan al menos 10% bajo lo que normalmente cuesta importar ese modelo. Primero las comprobadas, ordenadas por descuento."
+      : "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo en Chile. Primero las comprobadas, ordenadas por descuento.";
   }
   if (k === "revisar") {
     return state.market === "international"
@@ -680,12 +563,6 @@ function tabHint(k) {
   return TABS[k]?.[1] || "";
 }
 
-const turn = (l) => ({ ver: 0, preguntar: 1, pasar: 3 })[l.ai?.decision] ?? (l.ai?.verified ? 1 : 2);
-const rank = (l) => l.ai?.decided_rank ?? 99; // el orden en que la decisión final dejó a las finalistas
-
-// Las guitarras que te ofrecen en permuta salen en todas las pestañas de Local, arriba: son ofertas hechas a ti.
-const offered = (l) => l.source === "permuta";
-const inTab = (k) => (l) => offered(l) || TABS[k][2](l);
 const listingBrand = (l) => String(l?.brand || "").trim();
 
 function matchesReach(l, reach) {
@@ -737,57 +614,6 @@ function renderBrandSelect() {
   updateCsvHref();
 }
 
-function pickBestTwin(group) {
-  const rankRep = (l) => [
-    l.favorite || l.stage || (l.note_thread?.length > 0) ? 0 : 1,
-    l.source === "permuta" ? 0 : 1,
-    l.ai?.verified ? 0 : 1,
-    l.has_detail ? 0 : 1,
-    realPrice(l) ? l.price : 1e12,
-    -(l.ai_score ?? 0),
-    -(l.photos?.length || 0),
-  ];
-  // Si hay una copia significativamente más barata (≥3%) y sin interacción del usuario, gana la más barata.
-  const sorted = [...group].sort((a, b) => {
-    const ua = a.favorite || a.stage || (a.note_thread?.length > 0);
-    const ub = b.favorite || b.stage || (b.note_thread?.length > 0);
-    if (ua !== ub) return ua ? -1 : 1;
-    if (realPrice(a) && realPrice(b) && Math.abs(a.price - b.price) / Math.max(a.price, b.price) >= 0.03) {
-      return a.price - b.price;
-    }
-    const ra = rankRep(a), rb = rankRep(b);
-    for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] - rb[i];
-    return 0;
-  });
-  return sorted[0];
-}
-
-function dedupeRows(rows) {
-  const byGroup = new Map();
-  for (const l of rows) {
-    if (l.dup_group) {
-      if (!byGroup.has(l.dup_group)) byGroup.set(l.dup_group, []);
-      byGroup.get(l.dup_group).push(l);
-    }
-  }
-  const winners = new Set();
-  for (const grp of byGroup.values()) {
-    winners.add(pickBestTwin(grp).id);
-  }
-  return rows.filter((l) => !l.dup_group || winners.has(l.id));
-}
-
-function countHiddenDuplicates(rows) {
-  const seen = new Set();
-  let extra = 0;
-  for (const l of rows) {
-    if (!l.dup_group) continue;
-    if (seen.has(l.dup_group)) extra++;
-    else seen.add(l.dup_group);
-  }
-  return extra;
-}
-
 function renderActiveFilters() {
   const f = state.filters;
   const dedupeLabel = $("#dedupe-label");
@@ -826,32 +652,48 @@ function renderActiveFilters() {
   ).join("") + `<button type="button" class="af-clear" data-clear-all-filters>Limpiar todo</button>`;
 }
 
+function groupTwins() {
+  return state.dedupe && !state.filters.q;
+}
+
 function visible() {
-  const base = brandRows();
-  if (state.filters.discarded) return base; // los descartados se miran aparte
-  const raw = base.filter(inTab(state.tab));
-  const rows = (state.dedupe && !state.filters.q) ? dedupeRows(raw) : raw;
-  const top = (l) => (offered(l) ? 0 : 1);
-  if (state.filters.sort !== "score") return rows.sort((a, b) => top(a) - top(b));
-  if (state.tab === "gangas") {
-    const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
-    return rows.sort((a, b) => top(a) - top(b) || backed(a) - backed(b) || discount(b) - discount(a));
-  }
-  if (state.tab === "bajaron") return rows.sort((a, b) => top(a) - top(b) || lastDrop(b) - lastDrop(a) || (b.ai_score ?? 0) - (a.ai_score ?? 0));
-  // Primero las que te ofrecen en permuta; después las que recomienda la decisión final; el resto, por puntaje.
-  const first = (l) => (l.ai?.decision === "ver" ? rank(l) : 100);
-  return rows.sort((a, b) => top(a) - top(b) || (state.tab === "para_mi" ? first(a) - first(b) : 0) || (state.tab === "para_mi" ? (b.ai_score ?? 0) - (a.ai_score ?? 0) : 0));
+  return rankedRows(brandRows(), state.tab, state.filters, groupTwins());
 }
 
 function renderTabs() {
   if (!TABS[state.tab]) state.tab = "para_mi";
   const off = state.filters.discarded;
-  const rawBase = brandRows();
-  const base = (state.dedupe && !state.filters.q && !off) ? dedupeRows(rawBase) : rawBase;
-  $("#rank-tabs").innerHTML = Object.entries(TABS).map(([k, [name]]) => {
-    const on = !off && k === state.tab;
-    return `<button role="tab" aria-selected="${on}" class="${on ? "on" : ""}" data-tab="${k}">${name}<b>${off ? "" : base.filter(inTab(k)).length}</b></button>`;
-  }).join("");
+  const base = brandRows();
+  const nav = $("#rank-tabs");
+  if (!nav.childElementCount) {
+    for (const [key, [label]] of Object.entries(TABS)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.tab = key;
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-controls", "grid");
+      button.append(label, document.createElement("b"));
+      nav.append(button);
+    }
+  }
+  for (const button of nav.children) {
+    const key = button.dataset.tab;
+    const on = !off && key === state.tab;
+    button.tabIndex = on || (off && button === nav.firstElementChild) ? 0 : -1;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-selected", String(on));
+    const count = off ? "" : String(tabCount(base, key, groupTwins()));
+    if (button.lastElementChild.textContent !== count) button.lastElementChild.textContent = count;
+    if (on) $("#grid").setAttribute("aria-label", TABS[key][0]);
+  }
+  if (off) $("#grid").setAttribute("aria-label", "Descartados");
+  const selected = $(".on", nav);
+  if (selected) {
+    const rect = selected.getBoundingClientRect();
+    const bounds = nav.getBoundingClientRect();
+    if (rect.left < bounds.left) nav.scrollLeft += rect.left - bounds.left;
+    else if (rect.right > bounds.right) nav.scrollLeft += rect.right - bounds.right;
+  }
   const brandPrefix = state.filters.brand ? `Solo ${state.filters.brand} · ` : "";
   $("#rank-hint").textContent = off
     ? `${brandPrefix}Viendo los descartados por el filtro de guitarras eléctricas.`
@@ -892,55 +734,104 @@ function renderStatsData(s, scope = state.market) {
   $("#discarded-label").textContent = `Descartados (${s.discarded})`;
 }
 
+let statsSeq = 0;
+let rankingQuery = "";
+const rankingStatus = { listings: "", stats: "" };
+
+function updateRankingStatus(part, message) {
+  rankingStatus[part] = message;
+  const el = $("#deals-freshness");
+  if (!el) return;
+  el.textContent = [rankingStatus.listings, rankingStatus.stats].filter(Boolean).join(" ");
+  el.classList.toggle("hidden", !el.textContent);
+}
+
 async function loadStats(scope = state.market, { forceNetwork = false } = {}) {
-  await apiCached(`stats:${scope}`, `/api/stats?scope=${encodeURIComponent(scope)}`, {
-    forceNetwork,
-    onCached: (s) => renderStatsData(s, scope),
-    onFresh: (s) => renderStatsData(s, scope),
-  });
+  if (scope !== state.market) return;
+  const seq = ++statsSeq;
+  const isCurrent = () => seq === statsSeq && scope === state.market;
+  const warning = "No se pudieron actualizar los totales.";
+  try {
+    const result = await apiCached(`stats:${scope}`, `/api/stats?scope=${encodeURIComponent(scope)}`, {
+      forceNetwork, isCurrent,
+      onCached: (s) => { if (isCurrent() && !$("#stats").innerHTML) renderStatsData(s, scope); },
+    });
+    if (!isCurrent() || result.superseded) return;
+    if (!result.fromOfflineCache) renderStatsData(result.data, scope);
+    updateRankingStatus("stats", result.fromOfflineCache ? warning : "");
+  } catch {
+    if (isCurrent()) updateRankingStatus("stats", warning);
+  }
 }
 
 async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const scope = state.market;
   const f = state.filters;
-  const needsServerOnly = Boolean(f.hidden || f.discarded);
-  if (!needsServerOnly) {
-    // Si ya tenemos el listado base en RAM y no se pidió revalidar, filtra en <2 ms sin consultar al servidor.
-    if (!revalidate && !forceNetwork && Array.isArray(state.baseListings[scope])) {
-      state.listings = applyClientFilters(state.baseListings[scope], f, scope);
-      renderDeals();
-      return;
-    }
-    const seq = ++state.loadSeq;
-    const applyBase = (rows) => {
-      if (seq !== state.loadSeq || scope !== state.market) return;
-      state.baseListings[scope] = rows;
-      state.listings = applyClientFilters(rows, state.filters, scope);
-      renderDeals();
-      prewarmTopPhotos(state.listings);
-    };
-    await Promise.all([
-      apiCached(`listings:${scope}`, `/api/listings?scope=${encodeURIComponent(scope)}&sort=score`, {
-        forceNetwork,
-        onCached: applyBase,
-        onFresh: applyBase,
-      }),
-      loadStats(scope, { forceNetwork }),
-    ]);
-    return;
+  // Favoritos y seguimiento incluyen vendidos. La lista base de avisos vigentes no los contiene.
+  const special = Boolean(f.hidden || f.discarded || f.favorites || f.stage);
+  const qs = new URLSearchParams({ scope, sort: "score" });
+  for (const key of ["hidden", "discarded", "favorites", "stage"]) {
+    if (f[key]) qs.set(key, f[key]);
   }
-  const qs = new URLSearchParams();
-  qs.set("scope", scope);
-  for (const [k, v] of Object.entries(f)) {
-    if (k === "brand" || k === "reach") continue; // marca y presupuesto filtran al instante en cliente
-    if (k === "region" && scope !== "international") continue;
-    if (v !== "" && v !== false) qs.set(k, v);
+  const query = qs.toString();
+  const changed = query !== rankingQuery;
+  rankingQuery = query;
+  const paint = (rows) => {
+    state.listings = applyClientFilters(rows, state.filters, scope);
+    renderDeals();
+  };
+  const base = state.baseListings[scope];
+  if (!special && Array.isArray(base)) {
+    paint(base);
+    // Un filtro local puede aprovechar una actualización en curso de la misma lista.
+    // Al salir de Ocultos o Favoritos sí hay que descartar la respuesta anterior.
+    if (!revalidate && !forceNetwork && !changed) return;
+  } else if (changed) {
+    state.listings = [];
+    state.visibleRows = [];
+    $("#grid").innerHTML = "";
+    $("#podium-wrap").classList.add("hidden");
+    $("#empty").classList.add("hidden");
+    renderActiveFilters();
+    renderTabs();
   }
   const seq = ++state.loadSeq;
-  const [rows] = await Promise.all([api(`/api/listings?${qs}`), loadStats(scope, { forceNetwork })]);
-  if (seq !== state.loadSeq || scope !== state.market) return;
-  state.listings = rows;
-  renderDeals();
+  const isCurrent = () => seq === state.loadSeq && scope === state.market;
+  const stats = loadStats(scope, { forceNetwork });
+  const saved = "No se pudieron actualizar los avisos. Se muestran los datos guardados.";
+  try {
+    if (special) {
+      const rows = await api(`/api/listings?${query}`);
+      if (!isCurrent()) return;
+      paint(rows);
+      updateRankingStatus("listings", "");
+    } else {
+      const result = await apiCached(`listings:${scope}`, `/api/listings?${query}`, {
+        forceNetwork, isCurrent,
+        onCached: (rows) => {
+          if (!isCurrent() || Array.isArray(state.baseListings[scope])) return;
+          state.baseListings[scope] = rows;
+          paint(rows);
+        },
+      });
+      if (!isCurrent() || result.superseded) return;
+      if (!result.fromOfflineCache && !(result.notModified && Array.isArray(base)) && result.data !== state.baseListings[scope]) {
+        state.baseListings[scope] = result.data;
+        paint(result.data);
+        prewarmTopPhotos(state.listings);
+      }
+      updateRankingStatus("listings", result.fromOfflineCache ? saved : "");
+    }
+  } catch {
+    if (!isCurrent()) return;
+    const partial = special && !f.hidden && !f.discarded && Array.isArray(base);
+    if (partial) paint(base);
+    const message = partial ? "No se pudo consultar el historial. Solo se muestran avisos vigentes guardados."
+      : !special && Array.isArray(state.baseListings[scope]) ? saved : "No se pudieron cargar los avisos. Vuelve a intentarlo.";
+    updateRankingStatus("listings", message);
+  } finally {
+    await stats;
+  }
 }
 
 function importLinks() {
@@ -1166,39 +1057,29 @@ function fxChip(l) {
 function renderPodium() {
   const f = state.filters;
   const filtered = f.q || f.source || f.region || f.verdict || f.min_price || f.max_price || f.favorites || f.hidden || f.discarded || f.dropped || f.stage;
-  const rows = dedupeRows(visible());
-  const nonCara = rows.filter((l) => l.ai && ![...BAD, "cara"].includes(l.ai.verdict));
-  let top;
-  if (state.tab === "gangas") {
-    top = [...nonCara];
-  } else if (state.tab === "bajaron") {
-    top = [...rows].filter((l) => l.ai && !BAD.includes(l.ai.verdict)).sort((a, b) => lastDrop(b) - lastDrop(a) || (b.ai_score ?? 0) - (a.ai_score ?? 0));
-  } else {
-    const byPriority = (a, b) => turn(a) - turn(b) || rank(a) - rank(b) || (b.ai_score ?? 0) - (a.ai_score ?? 0);
-    top = [...nonCara].sort(byPriority);
-    // En Internacional (o al filtrar una marca puntual sin avisos bajo precio justo), completamos el podio con las mejor puntuadas.
-    if ((state.market === "international" && top.length < 3) || (f.brand && top.length === 0)) {
-      const seenIds = new Set(top.map((x) => x.id));
-      const extras = rows
-        .filter((l) => l.ai && !BAD.includes(l.ai.verdict) && (f.brand || (l.ai_score ?? 0) >= 60) && !seenIds.has(l.id))
-        .sort(byPriority);
-      top.push(...extras);
-    }
+  // El podio conserva el criterio de la pestaña aunque el usuario ordene la grilla por precio.
+  const rows = rankedRows(brandRows(), state.tab, { ...f, sort: "score" }, true)
+    .filter((l) => l.ai && !BAD.includes(l.ai.verdict));
+  const top = rows.filter((l) => state.tab === "bajaron" || l.ai.verdict !== "cara");
+  if ((state.market === "international" && top.length < 3) || (f.brand && top.length === 0)) {
+    top.push(...rows.filter((l) => l.ai.verdict === "cara" && (f.brand || l.ai_score >= 60)));
   }
   top.length = Math.min(3, top.length);
   const marketTag = state.market === "international" ? "Internacional" : "Chile";
   const scopeLabel = f.brand ? `${f.brand} · ${marketTag}` : marketTag;
   $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar");
   $("#podium-title").textContent = state.tab === "gangas"
-    ? `Los 3 mayores descuentos · ${scopeLabel}`
+    ? `Gangas destacadas · ${scopeLabel}`
     : state.tab === "bajaron"
       ? `Mayores rebajas recientes · ${scopeLabel}`
       : `Selección de Guitar Hub · ${scopeLabel}`;
   $("#podium-subtitle").textContent = state.tab === "gangas"
-    ? "Ordenados por descuento detectado"
+    ? "Primero las comprobadas, ordenadas por descuento"
     : state.tab === "bajaron"
       ? "Ordenadas por porcentaje de rebaja desde la última revisión"
-      : "Ordenada por decisión y prioridad del análisis; el puntaje es una referencia";
+      : state.tab === "para_mi" ? "Prioridad a tus permutas y a las recomendaciones finales"
+      : ["permuta", "todas"].includes(state.tab) ? "Primero tus permutas, luego las de mayor puntaje"
+      : "Ordenadas por puntaje";
   $("#podium").innerHTML = top.map((l, i) => podHTML(l, `#${i + 1}`)).join("");
 }
 
@@ -1376,7 +1257,11 @@ async function toggleListing(id, field) {
     state.listings = state.listings.filter((x) => x.id !== id);
     toast("Aviso oculto. Puedes verlo marcando «Ocultos».");
   }
-  renderDeals(); loadStats(state.market, { forceNetwork: true });
+  if (state.filters.favorites || state.filters.stage || state.filters.hidden) {
+    return loadDeals({ forceNetwork: true });
+  }
+  renderDeals();
+  loadStats(state.market, { forceNetwork: true });
 }
 
 async function setKind(l) {
@@ -1442,9 +1327,11 @@ async function sellerMessage(btn) {
 
 async function setStage(stage) {
   const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { stage } });
-  Object.assign(state.current, updated);
+  if (state.current?.id === updated.id) Object.assign(state.current, updated);
   syncBaseListingPatch(updated);
-  renderGrid(); loadStats(state.market, { forceNetwork: true });
+  if (state.filters.stage) return loadDeals({ forceNetwork: true });
+  renderGrid();
+  loadStats(state.market, { forceNetwork: true });
 }
 
 async function notifyDeals(since) {
@@ -1493,13 +1380,15 @@ function updateAiBadges(settings, balances) {
 }
 
 // ------------------------------------------------------------------ detalle
+let detailSeq = 0;
 async function openListing(id, tab = null) {
+  const seq = ++detailSeq;
   const same = state.current?.id === id;
   const inList = state.listings.find((x) => x.id === id)
     || (state.baseListings.local || []).find((x) => x.id === id)
     || (state.baseListings.international || []).find((x) => x.id === id);
   const cachedDetail = state.detailCache.get(id);
-  const instant = cachedDetail || inList;
+  const instant = cachedDetail && inList ? { ...cachedDetail, ...inList } : (cachedDetail || inList);
   if (!same) state.photoIdx = 0;
   state.modalTab = tab || (same && state.modalTab ? state.modalTab : "resumen");
   if (instant) {
@@ -1511,18 +1400,21 @@ async function openListing(id, tab = null) {
   // Trae ficha completa y datos frescos en segundo plano sin bloquear la apertura.
   try {
     const fresh = await api(`/api/listings/${encodeURIComponent(id)}`);
+    if (seq !== detailSeq) return;
     state.detailCache.set(id, fresh);
+    if (state.detailCache.size > 48) state.detailCache.delete(state.detailCache.keys().next().value);
     if (instant && (state.current?.id !== id || $("#modal").classList.contains("hidden"))) return;
     const merged = { ...fresh, twins: inList?.twins || fresh.twins || [], dup_group: inList?.dup_group || fresh.dup_group || null };
     state.current = merged;
-    const typingNote = document.activeElement?.id === "notes" || document.activeElement?.id === "price-edit-input";
-    if (!typingNote) renderModal();
+    const typingNote = instant && ($("#notes")?.value || document.activeElement?.id === "notes"
+      || $("#price-edit-form:not(.hidden)"));
+    if (!typingNote && !lightbox.isOpen()) renderModal();
     if (!instant) {
       $("#modal").classList.remove("hidden");
       document.body.style.overflow = "hidden";
     }
   } catch (err) {
-    if (!instant) toast(err.message || "No se pudo abrir el aviso.", true);
+    if (!instant && seq === detailSeq) toast(err.message || "No se pudo abrir el aviso.", true);
   }
 }
 
@@ -1544,7 +1436,9 @@ async function explain(id, retry = false) {
     const fresh = await api(`/api/listings/${encodeURIComponent(id)}/explain?force=true`, { method: "POST", body: {} });
     explaining.delete(id);
     // Al verificar puede cambiar la nota, el precio justo y los datos: se repinta todo.
-    for (const x of [state.current, state.listings.find((y) => y.id === id)]) if (x?.id === id) Object.assign(x, { ai: fresh.ai, ai_score: fresh.ai_score, ficha: fresh.ficha });
+    const change = { id, source: l.source, ai: fresh.ai, ai_score: fresh.ai_score, ficha: fresh.ficha };
+    if (state.current?.id === id) Object.assign(state.current, change);
+    syncBaseListingPatch(change);
     if (state.current?.id === id && document.activeElement?.id !== "notes") renderModal();
   } catch (e) { explaining.set(id, e.message); }
   clearInterval(live);
@@ -1582,6 +1476,7 @@ function paintAnalysis() {
 }
 
 function closeModal() {
+  detailSeq++;
   $("#modal").classList.add("hidden");
   document.body.style.overflow = "";
   state.current = null;
@@ -1801,7 +1696,7 @@ function notesForumHTML(l) {
   return `<div class="block notes">
     <div class="notes-head"><h4>Mis notas</h4>${countLabel}</div>
     ${thread.length ? `<div class="note-forum">${posts}</div>` : `<p class="note-empty">Sin notas todavía. Agrega datos del vendedor, detalles reales o tu opinión: quedará como hilo con la respuesta breve de Guitar Hub.</p>`}
-    <textarea id="notes" rows="2" placeholder="Escribe una nota (ej. no acepta permuta, bajó a 2M, trastes gastados)…"></textarea>
+    <textarea id="notes" rows="2" aria-label="Nueva nota" placeholder="Escribe una nota (ej. no acepta permuta, bajó a 2M, trastes gastados)…">${esc(state.noteDrafts.get(l.id))}</textarea>
     <div class="note-row">
       <button type="button" class="btn sm primary" data-act="rescore">✦ ${lastIsUser ? "Comentar o recalcular notas" : "Comentar y recalcular"}</button>
       <button type="button" class="btn sm ghost" data-act="note-only" title="Guarda la nota en el hilo sin gastar cuota IA">Solo anotar</button>
@@ -1836,6 +1731,7 @@ function renderModal() {
   if (!l) return;
   const ai = l.ai;
   const photos = l.photos || [];
+  if (state.photoIdx >= photos.length) state.photoIdx = 0;
   const [cls, name] = SRC[l.source] || ["in", l.source];
   const hiddenKeys = new Set(["Importación", "Precio USA USD", "Envío USA USD", "Tienda", "Origen importación", "País vendedor"]);
   const attrs = Object.entries(l.attributes || {}).filter(([k, v]) => !hiddenKeys.has(k) && v != null && typeof v !== "object");
@@ -1860,9 +1756,9 @@ function renderModal() {
       <button class="icon-btn modal-close" data-close title="Cerrar (Esc)">✕</button>
     </div>
     <div class="gallery">
-      <div class="gallery-main${photos.length ? " zoomable" : ""}"${photos.length ? ' data-zoom title="Clic para ver en resolución original"' : ""}>
+      <div class="gallery-main${photos.length ? " zoomable" : ""}"${photos.length ? ' data-zoom title="Clic para ampliar la foto"' : ""}>
         ${photos.length ? framed(photos[state.photoIdx], false) : `<div class="noimg" style="font-size:80px;opacity:.2">🎸</div>`}
-        ${photos.length ? `<button type="button" class="gal-zoom-btn" data-zoom title="Ver foto en resolución original">⤢ Full HD</button>` : ""}
+        ${photos.length ? `<button type="button" class="gal-zoom-btn" data-zoom title="Ampliar la foto">⤢ Ampliar</button>` : ""}
         ${photos.length > 1 ? `<button class="gal-nav prev" data-gal="-1">‹</button><button class="gal-nav next" data-gal="1">›</button>
           <span class="gal-count">${state.photoIdx + 1} / ${photos.length}</span>` : ""}
       </div>
@@ -2015,145 +1911,26 @@ function clearAllFilters(reload = true) {
   if (needsServer) loadDeals(); else renderDeals();
 }
 
+// Al navegar por una galería, conservar la ficha, el foco y los borradores de notas o edición.
+function paintGallery(root, picture, index, count) {
+  const main = $(".gallery-main", root);
+  if (!main) return;
+  $(".frame", main)?.remove();
+  main.insertAdjacentHTML("afterbegin", picture);
+  const label = $(".gal-count", main);
+  if (label) label.textContent = (index + 1) + " / " + count;
+  $$(".thumbs img", root).forEach((thumb, i) => thumb.classList.toggle("on", i === index));
+}
+
 function setPhoto(i) {
   const n = state.current?.photos?.length || 0;
   if (!n) return;
   state.photoIdx = (i + n) % n;
-  renderModal();
+  paintGallery($("#modal-card"), framed(state.current.photos[state.photoIdx], false), state.photoIdx, n);
 }
 
-// ------------------------------------------------------------------ visor full-res (Lightbox)
-const lbState = { items: [], idx: 0, zoomed: false, onStep: null };
-
-function isLightboxOpen() {
-  const el = $("#lightbox");
-  return Boolean(el && !el.classList.contains("hidden"));
-}
-
-function setLightboxZoom(zoomed) {
-  lbState.zoomed = !!zoomed;
-  const stage = $("#lb-stage");
-  const pic = $("#lb-img");
-  const btn = $("#lb-zoom-btn");
-  if (!stage || !pic) return;
-  stage.classList.toggle("is-zoomed", lbState.zoomed);
-  if (lbState.zoomed) {
-    const nw = pic.naturalWidth || 0;
-    const nh = pic.naturalHeight || 0;
-    const vw = stage.clientWidth || window.innerWidth;
-    const vh = stage.clientHeight || window.innerHeight;
-    // Si la foto original ya es más grande que la pantalla, muéstrala 1:1 nativa; si es más chica, amplía 2× para ver detalle.
-    if (nw > vw * 1.15 || nh > vh * 1.15) {
-      pic.style.width = `${nw}px`;
-      pic.style.height = `${nh}px`;
-    } else if (nw && nh) {
-      const targetW = Math.round(Math.min(vw * 2.2, Math.max(nw * 2, vw * 1.45)));
-      pic.style.width = `${targetW}px`;
-      pic.style.height = "auto";
-    }
-    if (btn) btn.textContent = "🔍 Ajustar";
-  } else {
-    pic.style.width = "";
-    pic.style.height = "";
-    stage.scrollTop = 0;
-    stage.scrollLeft = 0;
-    if (btn) btn.textContent = "🔍 1:1";
-  }
-}
-
-function renderLightbox() {
-  const item = lbState.items[lbState.idx];
-  if (!item) return;
-  const pic = $("#lb-img");
-  const cnt = $("#lb-count");
-  const res = $("#lb-res");
-  const cap = $("#lb-caption");
-  const orig = $("#lb-orig-link");
-  const prev = $("#lb-prev");
-  const next = $("#lb-next");
-  setLightboxZoom(false);
-  if (cnt) cnt.textContent = lbState.items.length > 1 ? `${lbState.idx + 1} / ${lbState.items.length}` : "";
-  if (res) res.textContent = "";
-  if (cap) cap.textContent = item.caption || "";
-  if (orig) orig.href = item.orig || item.src;
-  prev?.classList.toggle("hidden", lbState.items.length <= 1);
-  next?.classList.toggle("hidden", lbState.items.length <= 1);
-  if (pic) {
-    pic.style.opacity = "0.25";
-    pic.onload = () => {
-      pic.style.opacity = "1";
-      if (res && pic.naturalWidth && pic.naturalHeight) {
-        res.textContent = `${pic.naturalWidth} × ${pic.naturalHeight}`;
-      }
-    };
-    pic.onerror = () => { pic.style.opacity = "1"; };
-    pic.src = item.src;
-    if (pic.complete && pic.naturalWidth) pic.onload();
-  }
-}
-
-function openLightbox(items, idx = 0, onStep = null) {
-  const clean = (items || []).filter((x) => x && x.src);
-  if (!clean.length) return;
-  lbState.items = clean;
-  lbState.idx = ((idx % clean.length) + clean.length) % clean.length;
-  lbState.onStep = typeof onStep === "function" ? onStep : null;
-  renderLightbox();
-  $("#lightbox")?.classList.remove("hidden");
-  document.body.style.overflow = "hidden";
-}
-
-function stepLightbox(delta) {
-  if (lbState.items.length <= 1) return;
-  lbState.idx = (lbState.idx + delta + lbState.items.length) % lbState.items.length;
-  renderLightbox();
-  if (lbState.onStep) {
-    try { lbState.onStep(lbState.idx); } catch {}
-  }
-}
-
-function closeLightbox() {
-  const el = $("#lightbox");
-  if (!el || el.classList.contains("hidden")) return;
-  el.classList.add("hidden");
-  setLightboxZoom(false);
-  lbState.items = [];
-  lbState.onStep = null;
-  const modalHidden = $("#modal")?.classList.contains("hidden");
-  const setupHidden = $("#setup-modal")?.classList.contains("hidden");
-  if (modalHidden && setupHidden) document.body.style.overflow = "";
-}
-
-function bindLightbox() {
-  const box = $("#lightbox");
-  if (!box) return;
-  $("#lb-close")?.addEventListener("click", closeLightbox);
-  $("#lb-prev")?.addEventListener("click", () => stepLightbox(-1));
-  $("#lb-next")?.addEventListener("click", () => stepLightbox(1));
-  $("#lb-zoom-btn")?.addEventListener("click", () => setLightboxZoom(!lbState.zoomed));
-  $("#lb-img")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setLightboxZoom(!lbState.zoomed);
-  });
-  $("#lb-stage")?.addEventListener("click", (e) => {
-    if (e.target === $("#lb-stage")) closeLightbox();
-  });
-  let touchX = 0, touchY = 0;
-  box.addEventListener("touchstart", (e) => {
-    if (e.touches.length === 1) {
-      touchX = e.touches[0].clientX;
-      touchY = e.touches[0].clientY;
-    }
-  }, { passive: true });
-  box.addEventListener("touchend", (e) => {
-    if (lbState.zoomed || e.changedTouches.length !== 1 || lbState.items.length <= 1) return;
-    const dx = e.changedTouches[0].clientX - touchX;
-    const dy = e.changedTouches[0].clientY - touchY;
-    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      stepLightbox(dx < 0 ? 1 : -1);
-    }
-  }, { passive: true });
-}
+const lightbox = createLightbox($("#lightbox"));
+const openLightbox = lightbox.open;
 
 // ------------------------------------------------------------------ tareas
 let pollTimer = null;
@@ -2432,15 +2209,32 @@ function applySettingsForm(s) {
 }
 
 async function loadSettings() {
-  await apiCached("settings", "/api/settings", {
-    onCached: applySettingsForm,
-    onFresh: applySettingsForm,
-  });
+  const form = $("#settings-form");
+  const save = form.querySelector('[type="submit"]');
+  const status = $("#settings-saved");
+  save.disabled = true;
+  status.textContent = "Cargando ajustes…";
+  try {
+    // Solo la respuesta completa permite guardar. La copia local omite datos de sincronización.
+    const result = await apiCached("settings", "/api/settings", {
+      forceNetwork: true, onCached: applySettingsForm, onFresh: applySettingsForm,
+    });
+    if (result.superseded) return;
+    if (result.fromOfflineCache) {
+      status.textContent = "Ajustes guardados en este equipo. Vuelve a conectarte para editar.";
+      return;
+    }
+    save.disabled = false;
+    status.textContent = "";
+  } catch {
+    status.textContent = "No se pudieron cargar los ajustes. Vuelve a intentarlo.";
+    return;
+  }
   refreshAiStatus().catch(() => {});
   if (!state.cloud) loadProviderBalances().catch(() => {});
   loadMarketStudy().catch(() => {});
   loadModelLibrary().catch(() => {});
-  api("/api/app").then((info) => { cacheSet("app_info", info); applyRuntimeMode(info); }).catch(() => {});
+  loadRuntime().catch(() => {});
 }
 
 const REGIME_LABEL = {
@@ -2685,6 +2479,7 @@ function bind() {
     $("#app-download-banner")?.classList.add("hidden");
   });
   $("#btn-sw-reload")?.addEventListener("click", () => {
+    updateRequested = true;
     if (swWaiting) swWaiting.postMessage({ type: "SKIP_WAITING" });
     else location.reload();
   });
@@ -2839,14 +2634,9 @@ function bind() {
   });
 
   // filtros
-  let qTimer;
-  $("#f-q").addEventListener("input", (e) => {
-    const val = e.target.value.trim();
-    $("#f-q-clear")?.classList.toggle("hidden", !val);
-    clearTimeout(qTimer);
-    qTimer = setTimeout(() => { state.filters.q = val; loadDeals(); }, 250);
-  });
+  $("#f-q").addEventListener("input", (e) => setQuickSearch(e.target.value));
   $("#f-q-clear")?.addEventListener("click", () => {
+    clearTimeout(qTimer);
     $("#f-q").value = "";
     $("#f-q-clear").classList.add("hidden");
     state.filters.q = "";
@@ -2867,6 +2657,17 @@ function bind() {
   $("#f-region").addEventListener("change", (e) => { state.filters.region = e.target.value; loadDeals(); });
   for (const [id, key] of [["#f-verdict", "verdict"], ["#f-sort", "sort"], ["#f-min", "min_price"], ["#f-max", "max_price"]])
     $(id).addEventListener("change", (e) => { state.filters[key] = e.target.value; loadDeals(); });
+  $("#rank-tabs").addEventListener("keydown", (e) => {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    const tabs = [...e.currentTarget.children];
+    const index = tabs.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const step = e.key === "ArrowRight" ? 1 : -1;
+    const next = e.key === "Home" ? tabs[0] : e.key === "End" ? tabs.at(-1) : tabs[(index + step + tabs.length) % tabs.length];
+    next.focus({ preventScroll: true });
+    next.click();
+  });
   $("#rank-tabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
     if (!b) return;
@@ -2984,7 +2785,16 @@ function bind() {
     });
   }
 
-  // modal
+  // Los borradores solo viven en esta sesión y corresponden a un único aviso.
+  $("#modal").addEventListener("input", (e) => {
+    if (e.target.id !== "notes" || !state.current) return;
+    if (e.target.value) state.noteDrafts.set(state.current.id, e.target.value);
+    else state.noteDrafts.delete(state.current.id);
+  });
+  function discardSentDraft(id, text) {
+    if (state.noteDrafts.get(id)?.trim() === text) state.noteDrafts.delete(id);
+  }
+
   $("#modal").addEventListener("click", async (e) => {
     if (e.target.closest("[data-close]")) return closeModal();
     const mnav = e.target.closest("[data-mnav]");
@@ -3030,6 +2840,7 @@ function bind() {
         const l = text
           ? await api(`/api/listings/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, rescore: true } })
           : await api(`/api/listings/${encodeURIComponent(id)}/rescore`, { method: "POST", body: {} });
+        discardSentDraft(id, text);
         const scoreMsg = old != null && l.ai_score != null && Math.round(old) !== Math.round(l.ai_score)
           ? `Puntaje: ${Math.round(old)} → ${Math.round(l.ai_score)}`
           : `Nota aplicada · puntaje ${l.ai_score == null ? "—" : Math.round(l.ai_score)}`;
@@ -3047,7 +2858,17 @@ function bind() {
         toast(err.message, true);
         if (state.current?.id === id) {
           // Si la nota alcanzó a guardarse antes del error de IA, refresca el hilo para que no se pierda.
-          try { state.current = await api(`/api/listings/${encodeURIComponent(id)}`); renderModal(); } catch {}
+          try {
+            const refreshed = await api("/api/listings/" + encodeURIComponent(id));
+            if (state.current?.id === id) {
+              const last = (refreshed.note_thread || []).filter((n) => n.role === "user").at(-1);
+              if (text && last?.text === text && !state.current.note_thread?.some((n) => n.id === last.id)) {
+                discardSentDraft(id, text);
+              }
+              state.current = refreshed;
+              renderModal();
+            }
+          } catch {}
         }
         btn.disabled = false; btn.textContent = prevLabel;
       }
@@ -3061,6 +2882,7 @@ function bind() {
       btn.disabled = true;
       try {
         const l = await api(`/api/listings/${encodeURIComponent(id)}/notes`, { method: "POST", body: { text, rescore: false } });
+        discardSentDraft(id, text);
         syncBaseListingPatch(l);
         if (state.current?.id === id) { state.current = l; renderModal(); }
         toast("Nota guardada en el foro (sin cuota IA).");
@@ -3112,7 +2934,12 @@ function bind() {
     if (act === "fav") toggleListing(state.current.id, "favorite");
     if (act === "hide") { toggleListing(state.current.id, "hidden"); closeModal(); }
     if (act === "kind") setKind(state.current);
-    if (act === "trade") { closeModal(); setView("trades"); return loadTrades(Number(state.current.external_id)); }
+    if (act === "trade") {
+      state.tradeId = Number(state.current.external_id);
+      closeModal();
+      setView("trades");
+      return;
+    }
     if (act === "facts") {
       const body = {};
       for (const el of $$("[data-fact]")) if (el.value) body[el.dataset.fact] = el.dataset.fact === "cuerdas" ? Number(el.value) : el.value;
@@ -3124,7 +2951,7 @@ function bind() {
         await api(`/api/imports/${encodeURIComponent(state.current.id)}/origin`, { method: "PATCH", body: { origin: btn.dataset.origin } });
         toast("Origen actualizado y costo recalculado sin gastar cuota.");
         await openListing(state.current.id);
-        if (isDealsView()) loadDeals();
+        if (isDealsView()) loadDeals({ forceNetwork: true });
         if (state.view === "imports") loadImports();
       } catch (err) { toast(err.message, true); }
       return;
@@ -3189,9 +3016,8 @@ function bind() {
     try {
       const old = state.current.price;
       const updated = await api(`/api/listings/${encodeURIComponent(state.current.id)}`, { method: "PATCH", body: { price: Math.round(n) } });
-      state.current = updated;
       syncBaseListingPatch(updated);
-      renderModal();
+      if (state.current?.id === updated.id) { state.current = updated; renderModal(); }
       if (isDealsView()) loadDeals({ forceNetwork: true });
       if (state.view === "imports") loadImports();
       toast(old && old !== updated.price ? `Precio actualizado: ${clp(old)} → ${clp(updated.price)}` : `Precio guardado: ${clp(updated.price)}`);
@@ -3207,14 +3033,7 @@ function bind() {
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (isLightboxOpen()) {
-      if (e.key === "Escape") return closeLightbox();
-      if (e.key === "ArrowRight") return stepLightbox(1);
-      if (e.key === "ArrowLeft") return stepLightbox(-1);
-      if (e.key === "+" || e.key === "=") return setLightboxZoom(true);
-      if (e.key === "-" || e.key === "0") return setLightboxZoom(false);
-      return;
-    }
+    if (lightbox.isOpen()) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (!isDealsView()) setView(state.market || "local");
@@ -3277,12 +3096,14 @@ function bind() {
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target, body = {};
+    if (f.querySelector('[type="submit"]').disabled) return;
     for (const el of f.elements) {
       if (!el.name) continue;
       body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     }
     const before = await api("/api/settings");
     state.money = await api("/api/settings", { method: "PUT", body });
+    cacheSet("settings", state.money);
     api("/api/app").then(applyRuntimeMode).catch(() => {});
     $("#settings-saved").textContent = "Guardado ✓";
     setTimeout(() => ($("#settings-saved").textContent = ""), 2500);
@@ -3467,35 +3288,47 @@ function registerServiceWorker() {
   }).catch(() => {});
   let reloaded = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Una actualización aceptada en otra pestaña no debe interrumpir un borrador.
     if (!hadController || reloaded) return;
+    if (!updateRequested) {
+      swWaiting = null;
+      $("#update-banner")?.classList.remove("hidden");
+      return;
+    }
     reloaded = true;
     location.reload();
   });
 }
 
 let desktopPollStarted = false;
-async function hydrateInstantCache() {
-  const [cInfo, cSet, cStats, cList] = await Promise.all([
-    cacheGet("app_info"),
-    cacheGet("settings"),
-    cacheGet("stats:local"),
-    cacheGet("listings:local"),
-  ]);
-  if (cInfo?.data) applyRuntimeMode(cInfo.data);
-  if (cSet?.data) {
-    state.money = cSet.data;
-    updateAiBadges(cSet.data, state.balances);
-  }
-  if (cStats?.data) renderStatsData(cStats.data, "local");
-  if (Array.isArray(cList?.data) && cList.data.length) {
-    state.baseListings.local = cList.data;
-    state.listings = applyClientFilters(cList.data, state.filters, "local");
-    syncMarketChrome();
-    renderDeals();
-    prewarmTopPhotos(state.listings);
-    return true;
-  }
-  return false;
+function watchDesktopCaptures() {
+  if (!state.desktop || desktopPollStarted) return;
+  desktopPollStarted = true;
+  let reading = false;
+  setInterval(async () => {
+    if (reading || document.hidden || !state.desktop || !state.authenticated) return;
+    reading = true;
+    try {
+      const cur = await api("/api/app");
+      if (cur.ml_last_capture && cur.ml_last_capture !== state.mlLastCapture) {
+        state.mlLastCapture = cur.ml_last_capture;
+        if (isDealsView()) loadDeals({ forceNetwork: true });
+        if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea,input"))) {
+          openListing(state.current.id);
+        }
+      }
+    } catch {} finally { reading = false; }
+  }, 5000);
+}
+
+function loadRuntime() {
+  return apiCached("app_info", "/api/app", {
+    onCached: applyRuntimeMode,
+    onFresh(info) {
+      applyRuntimeMode(info);
+      watchDesktopCaptures();
+    },
+  });
 }
 
 async function startApp() {
@@ -3505,50 +3338,28 @@ async function startApp() {
     return;
   }
   state.booted = true;
-  // Pinta al instante desde caché local (IndexedDB) antes de esperar la red de Render.
-  await hydrateInstantCache();
-  api("/api/app").then((info) => { cacheSet("app_info", info); applyRuntimeMode(info); }).catch(() => {});
-  api("/api/app/apk/info").then((apk) => { state.apkInfo = apk; refreshAppDownloadUI(); }).catch(() => {});
-  apiCached("settings", "/api/settings", {
-    onCached: (s) => { state.money = s; updateAiBadges(s, state.balances); },
-    onFresh: (s) => { state.money = s; updateAiBadges(s, state.balances); if (isDealsView()) renderDeals(); },
+  loadRuntime().then((result) => {
+    if (!result.superseded && !state.cloud && state.authenticated) loadProviderBalances().catch(() => {});
   }).catch(() => {});
-  if (!state.cloud) {
-    api("/api/provider-balances").then((b) => { state.balances = b; updateAiBadges(state.money, b); }).catch(() => {});
-  }
-  if (state.desktop && !desktopPollStarted) {
-    desktopPollStarted = true;
-    setInterval(async () => {
-      if (document.hidden) return;
-      try {
-        const cur = await api("/api/app");
-        if (cur.ml_last_capture && cur.ml_last_capture !== state.mlLastCapture) {
-          state.mlLastCapture = cur.ml_last_capture;
-          if (isDealsView()) loadDeals({ forceNetwork: true });
-          if (state.current && !$("#modal").contains(document.activeElement?.closest("textarea,input"))) {
-            openListing(state.current.id);
-          }
-        }
-      } catch {}
-    }, 5000);
-  }
+  api("/api/app/apk/info").then((apk) => { state.apkInfo = apk; refreshAppDownloadUI(); }).catch(() => {});
+  const paintSettings = (s) => {
+    state.money = s;
+    updateAiBadges(s, state.balances);
+    if (isDealsView() && state.listings.length) renderDeals();
+  };
+  apiCached("settings", "/api/settings", { onCached: paintSettings, onFresh: paintSettings }).catch(() => {});
   syncMarketChrome();
   loadDeals({ revalidate: true }).catch(() => {});
   pollJob();
 }
 
 bind();
-bindLightbox();
 bindTrades();
 bindSetup();
 bindAuth();
 registerServiceWorker();
 
-// Si el dispositivo ya inició sesión antes (o es local), muestra caché al instante mientras valida sesión en paralelo.
-if (location.protocol !== "https:" || localStorage.ghAuthHint === "1") {
-  hydrateInstantCache().catch(() => {});
-}
-
+// Una sola lectura inicial de cada recurso. El modo nube valida la sesión antes de pintar.
 api("/api/auth/me").then((me) => {
   state.authRequired = !!me.auth_required;
   state.authenticated = !!me.authenticated;
@@ -3566,7 +3377,19 @@ api("/api/auth/me").then((me) => {
   if (me.authenticated) localStorage.ghAuthHint = "1";
   startApp();
 }).catch(() => {
+  if (location.protocol === "https:" && localStorage.ghAuthHint !== "1") {
+    state.authenticated = false;
+    showAuthGate(true, "Sin conexión. Vuelve a intentarlo cuando tengas red.");
+    return;
+  }
   startApp();
+});
+
+window.addEventListener("online", () => {
+  if (!state.booted || !state.authenticated) return;
+  if (isDealsView()) loadDeals({ revalidate: true });
+  else if (state.view === "settings" && $("#settings-form [type=submit]").disabled) loadSettings();
+  loadRuntime().catch(() => {});
 });
 
 
@@ -3574,42 +3397,49 @@ api("/api/auth/me").then((me) => {
 const VEREDICTO = { aceptar: ["Acepta", "good"], aceptar_si: ["Acepta con una condición", "ok"], contraofertar: ["Contraoferta", "ok"], rechazar: ["No te conviene", "bad"] };
 const money = (n) => (n == null ? "—" : `${n < 0 ? "−" : ""}${clp(Math.abs(n))}`);
 let tradeTimer = null;
+let tradeListSeq = 0;
 
 async function loadTrades(open) {
+  const seq = ++tradeListSeq;
   const paintList = (list) => {
     state.tradeId = open ?? state.tradeId ?? list[0]?.id ?? null;
     $("#trade-list").innerHTML = list.map((t) => `<button class="trade-item ${t.id === state.tradeId ? "on" : ""}" data-trade="${t.id}">
       <b>${esc(t.title || "Nueva permuta")}</b><span>${timeAgo(t.at)}${t.status === "trabajando" ? " · evaluando…" : ""}</span></button>`).join("")
       || `<p class="muted" style="font-size:13px">Todavía no evalúas ninguna.</p>`;
   };
-  let openedFromCache = false;
+  let openedFromCache = null;
   await apiCached("trades", "/api/trades", {
+    isCurrent: () => seq === tradeListSeq,
     onCached: (list) => {
       paintList(list);
-      if (state.tradeId && !openedFromCache) { openedFromCache = true; openTrade(state.tradeId); }
+      if (state.tradeId) { openedFromCache = state.tradeId; openTrade(state.tradeId); }
     },
     onFresh: (list) => {
       paintList(list);
-      if (state.tradeId) openTrade(state.tradeId); else renderTrade(null);
+      if (!state.tradeId) renderTrade(null);
+      else if (state.tradeId !== openedFromCache) openTrade(state.tradeId);
     },
   });
 }
 
 async function openTrade(id) {
   clearTimeout(tradeTimer);
+  state.tradeId = id;
   const paint = (t) => {
-    state.tradeId = id;
     renderTrade(t);
   };
   try {
     const res = await apiCached(`trade:${id}`, `/api/trades/${id}`, {
+      isCurrent: () => state.tradeId === id,
       onCached: paint,
       onFresh: paint,
     });
-    const t = res?.data;
+    if (res.superseded || state.tradeId !== id) return;
+    const t = res.data;
     if (t?.status === "trabajando") tradeTimer = setTimeout(() => state.view === "trades" && state.tradeId === id && openTrade(id), 1500);
     else if ($("#trade-list .on span")?.textContent.includes("evaluando")) loadTrades(id);
   } catch {
+    if (state.tradeId !== id) return;
     state.tradeId = null;
     return renderTrade(null);
   }
@@ -3626,7 +3456,7 @@ function tradeCard(c, label, tid) {
   const lbJson = esc(JSON.stringify(allPics));
   const cap = esc(f.nombre || `${c.marca} ${c.modelo}`);
   return `<article class="tcard">
-    <div class="tcard-photo${coverSrc ? " zoomable" : ""}"${coverSrc ? ` data-lb-list="${lbJson}" data-lb-idx="0" data-lb-cap="${cap}" title="Clic para ver en resolución original"` : ""}><div class="noimg">🎸</div>${own[0] ? `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${own[0]}" alt=""><img class="frame-img" src="${own[0]}" alt=""></div>` : c.foto ? framed(c.foto) : ""}</div>
+    <div class="tcard-photo${coverSrc ? " zoomable" : ""}"${coverSrc ? ` data-lb-list="${lbJson}" data-lb-idx="0" data-lb-cap="${cap}" title="Clic para ampliar la foto"` : ""}><div class="noimg">🎸</div>${own[0] ? `<div class="frame"><img class="frame-bg" aria-hidden="true" src="${own[0]}" alt=""><img class="frame-img" src="${own[0]}" alt=""></div>` : c.foto ? framed(c.foto) : ""}</div>
     ${own.length > 1 ? `<div class="tcard-thumbs">${own.map((u, idx) => `<a href="${u}" data-lb-list="${lbJson}" data-lb-idx="${idx}" data-lb-cap="${cap}" title="Ver foto ${idx + 1} en grande"><img src="${u}" alt="" loading="lazy"></a>`).join("")}</div>` : ""}
     <div class="tcard-body">
       <span class="tcard-label">${label}</span>
@@ -3712,7 +3542,7 @@ function bindTrades() {
   main.addEventListener("dragover", (e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); main.classList.add("drop"); } });
   main.addEventListener("dragleave", () => main.classList.remove("drop"));
   main.addEventListener("drop", (e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); main.classList.remove("drop"); addPhotos(e.dataTransfer.files); });
-  $("#trade-new").addEventListener("click", () => { clearTimeout(tradeTimer); state.tradeId = null; pending.length = 0; showPending(); renderTrade(null); $$(".trade-item").forEach((b) => b.classList.remove("on")); $("#trade-input").focus(); });
+  $("#trade-new").addEventListener("click", () => { tradeListSeq++; clearTimeout(tradeTimer); state.tradeId = null; pending.length = 0; showPending(); renderTrade(null); $$(".trade-item").forEach((b) => b.classList.remove("on")); $("#trade-input").focus(); });
   $("#trade-list").addEventListener("click", (e) => { const b = e.target.closest("[data-trade]"); if (b) loadTrades(Number(b.dataset.trade)); });
   const handleTradePhotoClick = (e) => {
     const lb = e.target.closest("[data-lb-list]");
@@ -3993,7 +3823,12 @@ function setSetupPhotoIdx(i) {
   const gal = g ? setupGallery(g) : [];
   if (!gal.length) return;
   state.setupPhotoIdx = (i + gal.length) % gal.length;
-  renderSetupModal();
+  const active = gal[state.setupPhotoIdx];
+  const root = $("#setup-modal-card");
+  paintGallery(root, setupFramed(active.src, false), state.setupPhotoIdx, gal.length);
+  const tag = $(".photo-tag", root);
+  if (tag) tag.textContent = active.tag + " · " + active.title;
+  $('[data-smact="make-cover"]', root)?.classList.toggle("hidden", state.setupPhotoIdx === 0);
 }
 
 async function loadSetupPhotoCandidates(gid, q = "") {
@@ -4192,9 +4027,9 @@ function renderSetupModal() {
   $("#setup-modal-card").innerHTML = `
     <button class="icon-btn modal-close" data-sclose title="Cerrar (Esc)">✕</button>
     <div class="gallery setup-gallery">
-      <div class="gallery-main${active ? " zoomable" : ""}"${active ? ' data-szoom title="Clic para ver en resolución original"' : ""}>
+      <div class="gallery-main${active ? " zoomable" : ""}"${active ? ' data-szoom title="Clic para ampliar la foto"' : ""}>
         ${active ? setupFramed(active.src, false) : `<div class="noimg" style="font-size:80px;opacity:.22">🎸</div>`}
-        ${active ? `<button type="button" class="gal-zoom-btn" data-szoom title="Ver foto en resolución original">⤢ Full HD</button>` : ""}
+        ${active ? `<button type="button" class="gal-zoom-btn" data-szoom title="Ampliar la foto">⤢ Ampliar</button>` : ""}
         ${gal.length > 1 ? `<button type="button" class="gal-nav prev" data-sgal="-1">‹</button><button type="button" class="gal-nav next" data-sgal="1">›</button>
           <span class="gal-count">${state.setupPhotoIdx + 1} / ${gal.length}</span>` : ""}
         ${active ? `<span class="photo-tag">${esc(active.tag)} · ${esc(active.title)}</span>` : ""}
@@ -4204,7 +4039,7 @@ function renderSetupModal() {
         <button type="button" class="btn sm primary" data-smact="ai-photo" ${state.jobRunning ? "disabled" : ""} title="El agente con visión busca en Web/Wiki, Reverb y tus avisos y elige la foto completa exacta de este modelo">✦ Buscar foto con IA</button>
         <label class="btn sm" title="También puedes pegar cualquier imagen con Ctrl+V">📷 Subir fotos<input id="setup-modal-upload" type="file" accept="image/*" multiple hidden></label>
         <button type="button" class="btn sm ${state.setupPickerOpen ? "primary" : "ghost"}" data-smact="picker-toggle">🔍 Elegir manual</button>
-        ${active && state.setupPhotoIdx > 0 ? `<button type="button" class="btn sm ghost" data-smact="make-cover">★ Usar de portada</button>` : ""}
+        ${active ? `<button type="button" class="btn sm ghost ${state.setupPhotoIdx === 0 ? "hidden" : ""}" data-smact="make-cover">★ Usar de portada</button>` : ""}
         ${active ? `<button type="button" class="btn sm ghost danger" data-smact="del-photo" title="Quitar esta foto">Quitar foto</button>` : ""}
       </div>
       ${pickerHTML}

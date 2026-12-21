@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import auth, cloud_store, config, db, imports, jobs, market_study, misetup, photos, provider_balances, ranker, sync, trade
+from . import ai_bridge, mobile, scout
 from .config import PORT, STATIC_DIR
 from .scrapers import parse_capture
 
@@ -30,7 +31,8 @@ app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(chrome-extension|moz-e
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/app/apk/info"}
-_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/app/apk"}
+_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/app/apk",
+                   "/api/sync/worker/poll", "/api/sync/worker/answer", "/api/sync/worker/report"}
 _CACHEABLE_API_PATHS = {"/api/listings", "/api/stats", "/api/setup", "/api/trades", "/api/searches", "/api/settings", "/api/models"}
 
 
@@ -49,16 +51,18 @@ async def protect_api_and_auth(request: Request, call_next):
     async def _serve_with_etag() -> Response:
         if request.method == "GET" and path in _CACHEABLE_API_PATHS:
             # El mismo estado de SQLite sirve consultas diferentes por mercado y filtro.
-            resource = hashlib.sha256(request.url.path.encode() + b"?" + request.scope["query_string"]).hexdigest()[:16]
-            etag = f'W/"{config.APP_VERSION}-{db.data_revision()}-{resource}"'
+            from . import radar_cache
+
+            etag = radar_cache.etag(radar_cache.resource_id(request), db.data_revision())
             if request.headers.get("if-none-match") == etag:
                 return Response(
                     status_code=304,
-                    headers={"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"},
+                    headers={"ETag": etag, "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding, X-Radar-Delta"},
                 )
             resp = await call_next(request)
             if resp.status_code == 200:
-                resp.headers["ETag"] = etag
+                if "no-store" not in resp.headers.get("Cache-Control", ""):
+                    resp.headers.setdefault("ETag", etag)
                 resp.headers.setdefault("Cache-Control", "private, no-cache")
                 resp.headers.setdefault("Vary", "Accept-Encoding")
             return resp
@@ -129,10 +133,12 @@ def _startup() -> None:
             except Exception as exc:
                 print("permuta a la búsqueda:", exc)
     jobs.start_scheduler()
+    mobile.start()
 
 
 @app.on_event("shutdown")
 def _shutdown() -> None:
+    mobile.stop()
     cloud_store.save_now()
 
 
@@ -326,9 +332,11 @@ def api_sync_now() -> dict:
 
 
 # ------------------------------------------------------------------ listings
-@app.get("/api/stats")
-def stats(scope: Literal["", "local", "international", "import"] = "") -> dict:
-    return db.stats(scope=scope)
+@app.get("/api/stats", response_model=dict)
+def stats(request: Request, scope: Literal["", "local", "international", "import"] = "") -> Response:
+    from . import radar_cache
+
+    return radar_cache.read_stats(request, scope)
 
 
 @app.get("/api/provider-balances")
@@ -336,14 +344,17 @@ def provider_balance_status(refresh: bool = False) -> dict:
     return provider_balances.get_provider_balances(force=refresh)
 
 
-@app.get("/api/listings")
-def listings(q: str = "", source: str = "", scope: Literal["", "local", "international", "import"] = "",
+@app.get("/api/listings", response_model=list[dict] | dict)
+def listings(request: Request, q: str = "", source: str = "", scope: Literal["", "local", "international", "import"] = "",
              region: str = "", brand: str = "", sort: str = "score", hidden: bool = False, favorites: bool = False,
              verdict: str = "", min_price: int | None = None, max_price: int | None = None,
-             discarded: bool = False, stage: str = "", dropped: bool = False, limit: int = Query(5000, ge=1, le=5000)) -> list[dict]:
-    return db.list_listings(q=q, source=source, scope=scope, region=region, brand=brand, sort=sort, show_hidden=hidden, favorites=favorites,
-                            verdict=verdict, min_price=min_price, max_price=max_price, limit=limit, discarded=discarded,
-                            stage=stage, dropped=dropped)
+             discarded: bool = False, stage: str = "", dropped: bool = False, limit: int = Query(5000, ge=1, le=5000)) -> Response:
+    from . import radar_cache
+
+    return radar_cache.read_listings(
+        request, q=q, source=source, scope=scope, region=region, brand=brand, sort=sort, show_hidden=hidden, favorites=favorites,
+        verdict=verdict, min_price=min_price, max_price=max_price, limit=limit, discarded=discarded, stage=stage, dropped=dropped,
+    )
 
 
 IMPORT_CONFIG_KEYS = (
@@ -757,6 +768,68 @@ def sync_freshness(body: FreshnessBody) -> dict:
     )
 
 
+@app.post("/api/scout")
+def identify_deals() -> dict:
+    if config.IS_CLOUD:
+        raise HTTPException(400, "Solicita la revisión desde el control móvil.")
+    return _start("identify", "Investigar oportunidades", lambda log: scout.investigate(log, 6))
+
+
+def _require_cloud() -> None:
+    if not config.IS_CLOUD:
+        raise HTTPException(404, "Solo disponible en el servidor móvil.")
+
+
+class MobileRequest(BaseModel):
+    kind: Literal["refresh", "recheck", "identify", "cancel"]
+
+
+@app.post("/api/mobile/request")
+def mobile_request(body: MobileRequest) -> dict:
+    _require_cloud()
+    try:
+        return mobile.cancel() if body.kind == "cancel" else mobile.enqueue(body.kind)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+
+
+class WorkerPoll(BaseModel):
+    ai: bool = False
+    search: bool = False
+    idle: bool = False
+
+
+class WorkerReport(BaseModel):
+    lease: str = Field(min_length=1, max_length=64)
+    state: Literal["running", "done", "error", "blocked", "partial"]
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+class WorkerAnswer(BaseModel):
+    job_id: str = Field(min_length=1, max_length=64)
+    text: str = Field("", max_length=200_000)
+    model: str = Field("", max_length=96)
+
+
+@app.post("/api/sync/worker/poll")
+def worker_poll(body: WorkerPoll) -> Response:
+    _require_cloud()
+    return JSONResponse(mobile.poll(search=body.search, ai=body.ai, idle=body.idle),
+                        headers={"Cache-Control": "no-store, private"})
+
+
+@app.post("/api/sync/worker/report")
+def worker_report(body: WorkerReport) -> dict:
+    _require_cloud()
+    return {"ok": mobile.report(body.lease, body.state, body.counts)}
+
+
+@app.post("/api/sync/worker/answer")
+def worker_answer(body: WorkerAnswer) -> dict:
+    _require_cloud()
+    return {"ok": ai_bridge.finish(body.job_id, body.text, body.model)}
+
+
 class RankBody(BaseModel):
     ids: list[str] | None = None
     all: bool = False  # re-analizar todo, no solo lo pendiente
@@ -771,7 +844,7 @@ def rank(body: RankBody) -> dict:
             fields = {"ai": {k: v for k, v in l["ai"].items() if k != "verified"}} if (l["ai"] or {}).get("verified") else {}
             db.update_listing(l["id"], ai_stale=True, **fields)
     tag = " (Local)" if sc == "local" else " (Internacional)" if sc == "international" else ""
-    return _start("rank", f"Rankear con Google IA{tag}", lambda log: jobs.rank_pending(log, body.ids, scope=sc))
+    return _start("rank", f"Rankear avisos{tag}", lambda log: jobs.rank_pending(log, body.ids, scope=sc))
 
 
 @app.get("/api/market-study")
@@ -790,7 +863,11 @@ def run_market_study() -> dict:
 
 @app.get("/api/job")
 def job() -> dict:
-    return {"current": jobs.current(), "history": jobs.history()}
+    result = {"current": jobs.current(), "history": jobs.history()}
+    if config.IS_CLOUD:
+        result["mobile"] = mobile.status()
+        result["ai_bridge_online"] = ai_bridge.online()
+    return result
 
 
 def _start(kind, label, fn) -> dict:
@@ -1100,7 +1177,7 @@ def get_settings() -> dict:
 def put_settings(values: dict[str, Any]) -> dict:
     clean = dict(values)
     if config.IS_CLOUD:
-        for k in ("cloud_url", "cloud_sync_token", "cloud_auto_sync", "headless"):
+        for k in sync._LOCAL_ONLY_SETTINGS:
             clean.pop(k, None)
     out = db.update_settings(clean)
     jobs.recompute()  # el presupuesto influye en la nota
@@ -1259,6 +1336,7 @@ def app_info() -> dict:
         "auth_required": auth.auth_required(),
         "version": config.APP_VERSION,
         "cloud_configured": bool(c_url and c_tok),
+        "ai_bridge_online": config.IS_CLOUD and ai_bridge.online(),
         "cloud_last_sync": s.get("cloud_last_sync") or "",
         "cloud_db": cloud_store.status(),
         "ml_last_capture": ml_window.last_capture_at,

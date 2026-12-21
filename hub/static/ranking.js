@@ -32,7 +32,8 @@ function extendedRange(l) {
 
 const TABS = {
   para_mi: ["★ Mejores para mí", "Primero tus permutas y las recomendaciones finales. Luego se ordenan por puntaje.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
-  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las comprobadas, ordenadas por descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && !BAD.includes(l.ai?.verdict)],
+  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las comprobadas, ordenadas por descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
+  descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
   siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
   permuta: ["Aceptan permuta", "El aviso menciona permuta, parte de pago o trades.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
@@ -191,6 +192,9 @@ function rankedRows(base, tab, filters, group) {
   const rows = rowsInTab(base, tab, group);
   const top = (l) => (offered(l) && ["para_mi", "permuta", "todas"].includes(tab) ? 0 : 1);
   if (filters.sort && filters.sort !== "score") return rows;
+  if (tab === "descubrir" || tab === "revisar") {
+    return rows.sort((a, b) => (b.scout?.priority || 0) - (a.scout?.priority || 0) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  }
   if (tab === "gangas") {
     const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
     return rows.sort((a, b) => top(a) - top(b) || backed(a) - backed(b) || discount(b) - discount(a));

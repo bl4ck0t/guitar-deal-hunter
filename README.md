@@ -34,7 +34,17 @@ En modo **Auto: Google + Claude vía Google** (por defecto):
 | Evaluador, análisis a fondo, contador de cuerdas y recomendaciones | `gemini-helium-high` | Análisis profundo con fotos y fichas |
 | Orquestador final y juez de permutas | `claude-opus-5-5-medium` (vía Google si cuota 3p ≥ 10 %) → respaldo automático `gemini-4-neon-high` | Usa lo mejor en decisiones clave y cae solo a Google si se agota la cuota 3p |
 
+En modo **Inteligente · ChatGPT + Google** (se elige en Ajustes), ChatGPT atiende primero las preguntas, el análisis a fondo, la identificación y la decisión final mediante la sesión de Codex de este PC. Gemini sigue con el volumen y las búsquedas web, y cada uno respalda al otro si falta cuota.
+
 En modo **Solo Google Gemini**, todas las tareas usan exclusivamente modelos Gemini. Ante cualquier error de cuota o límite (`429`, `RESOURCE_EXHAUSTED`), el enrutador cae en cascada a un modelo Google más liviano sin botar la tarea.
+
+### Por descubrir
+
+`scout.py` elige avisos sin tasar o con precios anómalos que tienen pistas de calidad (marca, código, fotos, puente, año) y caben en tu presupuesto. Cada pasada investiga hasta 4, repartidos entre modelos de buen nivel y posibles gangas. El agente contrasta fotos y descripción; si no puede probar el modelo lo deja como dudoso, anota qué foto pedir y no inventa un precio. No repite el mismo aviso en 14 días salvo que cambie.
+
+### Buscar desde el celular
+
+Con **Ajustes → Solicitudes desde el iPhone** activado en el PC, los botones **Buscar nuevas**, **Revisar vigentes** e **Investigar en PC** dejan una solicitud en el servidor. El PC la consulta cada 25 segundos aproximadamente, hace la búsqueda con tu sesión de Facebook y sincroniza el resultado. Si está apagado, la solicitud espera hasta 12 horas y sobrevive a reinicios del servidor.
 
 ### Importación EE. UU. → Chile
 
@@ -72,6 +82,10 @@ hub/
   fichas.py            fichas por modelo, dólar/euro observado (mindicador.cl) y precios
   trade.py             evaluador de permutas con chat y fotos
   misetup.py           tu colección, tasaciones y roles
+  scout.py             identificación de avisos sin tasar y posibles gangas
+  mobile.py            cola de solicitudes del celular que ejecuta el PC
+  ai_bridge.py         turno de IA del celular atendido por ChatGPT en el PC
+  radar_cache.py       caché del listado y envío de solo los avisos que cambiaron
   db.py                SQLite (hub-data/hub.db)
   static/
     app.js             vistas, eventos y estado de la sesión
@@ -101,7 +115,7 @@ Con el entorno del proyecto, Node 24 y Chromium de Playwright ya disponibles, de
 
 ```powershell
 .\.venv\Scripts\python.exe -B tests\verify_hub_offline.py
-node --test tests/service_worker.test.cjs tests/web_state.test.cjs
+node --test tests/service_worker.test.cjs tests/web_state.test.cjs tests/radar_delta.test.cjs
 .\.venv\Scripts\python.exe -B tests\ui_device_offline.py
 ```
 

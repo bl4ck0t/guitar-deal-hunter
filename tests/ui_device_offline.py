@@ -13,9 +13,10 @@ LISTING = {
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
     "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba"},
     "description": "De prueba", "attributes": {}, "url": "#",
+    "scout": {"priority": 50, "bargain": True, "reason": "Precio bajo y pistas en el aviso. Confirma el modelo."},
 }
 TRADE = {**LISTING, "id": "p-1", "source": "permuta", "external_id": "1", "title": "Aristides 080S",
-         "brand": "Aristides", "ai_score": 94, "price": 1050000}
+         "brand": "Aristides", "ai_score": 94, "price": 1050000, "scout": None}
 
 
 def exercise(browser, width, height):
@@ -41,10 +42,36 @@ def exercise(browser, width, height):
                                     "fotos_propias": ["a.jpg", "b.jpg"], "estado": 8}], "roles": []},
     }
     failing = set()
+    saved_settings, requests = [], []
+    if mobile:
+        api["/api/job"]["mobile"] = {"online": False, "job": None}
+    api["/api/app"].update(ai_bridge_online=mobile, cloud_configured=True)
+    api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
+                                buyer_profile="", trade_max_clp=3340000)
+    api["/api/models"] = {}
+    api["/api/market-study"] = {}
+    api["/api/ai/status"] = {"connected": True, "message": "Google simulado"}
+    api["/api/provider-balances"] = {
+        "gemini": {"provider": "Google Gemini", "status": "ok",
+                   "windows": [{"label": "5 horas", "remaining_percent": 74}]},
+        "claude_google": {"provider": "Claude vía Google", "status": "ok",
+                          "windows": [{"label": "Semana", "remaining_percent": 23}]},
+        "chatgpt": {"provider": "ChatGPT · Codex", "status": "unavailable", "message": "Sin datos recientes."},
+    }
 
     def serve(route):
         req = route.request
         path = urlsplit(req.url).path
+        if req.url == ORIGIN + "/api/settings" and req.method == "PUT":
+            saved_settings.append(req.post_data_json)
+            api[path].update(req.post_data_json)
+            return route.fulfill(json=api[path])
+        if mobile and req.url == ORIGIN + "/api/mobile/request" and req.method == "POST":
+            kind = req.post_data_json["kind"]
+            requests.append(kind)
+            api["/api/job"]["mobile"] = {"online": True, "job": {
+                "id": "1", "kind": "refresh", "status": "cancelled" if kind == "cancel" else "queued"}}
+            return route.fulfill(json=api["/api/job"]["mobile"])
         if not req.url.startswith(ORIGIN + "/") or req.method != "GET":
             outside.append((req.method, path))
             return route.abort()
@@ -84,6 +111,82 @@ def exercise(browser, width, height):
     def wait_for(selector):
         page.locator(selector).first.wait_for(state="visible")
 
+    def check_providers():
+        def select_mode(mode):
+            page.evaluate("""mode => {
+              const select = document.querySelector('[name=llm_provider]');
+              select.value = mode;
+              select.dispatchEvent(new Event('change', {bubbles: true}));
+            }""", mode)
+
+        def save():
+            with page.expect_response(lambda r: r.url == ORIGIN + "/api/settings" and r.request.method == "PUT"):
+                activate("#settings-form [type=submit]")
+            wait_for("#settings-form [type=submit]:enabled")
+            return saved_settings[-1]
+
+        activate(".tab[data-view=settings]")
+        wait_for("#settings-form [type=submit]:enabled")
+        check_width()
+        bridge = page.locator("[name=cloud_ai_bridge]")
+        mobile_search = page.locator("[name=mobile_refresh_enabled]")
+        if mobile:
+            assert bridge.is_hidden() and mobile_search.is_hidden()
+            assert page.locator("[name=llm_provider]").is_hidden()
+            assert page.locator("#balance-panel").is_hidden()
+            page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('ChatGPT vía PC disponible')")
+            data = save()
+            assert not {"chatgpt_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
+                        "cloud_url", "cloud_sync_token", "legacy_cli_fallback"}.intersection(data)
+            return
+        wait_for("#provider-balances [role=progressbar]")
+        assert bridge.is_disabled() and not bridge.is_checked() and not mobile_search.is_checked()
+        assert "Sin datos recientes." in page.locator("#provider-balances").inner_text()
+        assert page.locator("#provider-balances [role=progressbar]").count() == 2
+        select_mode("smart")
+        assert bridge.is_enabled() and not bridge.is_checked()
+        activate("[name=cloud_ai_bridge]")
+        activate("[name=mobile_refresh_enabled]")
+        api["/api/provider-balances"]["chatgpt"] = {
+            "provider": "ChatGPT · Codex", "status": "ok", "updated_at": "2026-01-01T12:00:00Z",
+            "windows": [{"label": "5 horas", "remaining_percent": 61}, {"label": "Semana", "remaining_percent": None}],
+        }
+        data = save()
+        assert data["llm_provider"] == "smart" and data["chatgpt_enabled"] is True
+        assert data["trade_max_clp"] == 3340000
+        assert data["cloud_ai_bridge"] is True and data["mobile_refresh_enabled"] is True
+        wait_for("#provider-balances [aria-valuenow='61']")
+        assert page.locator("#provider-balances [role=progressbar]").count() == 3
+        assert "39% usado" in page.locator("#provider-balances .balance-window").first.get_attribute("title")
+        assert page.locator("#top-ai-label").text_content() == "ChatGPT 61%"
+        select_mode("google")
+        assert bridge.is_disabled() and not bridge.is_checked()
+        data = save()
+        assert data["chatgpt_enabled"] is False and data["cloud_ai_bridge"] is False
+        assert data["mobile_refresh_enabled"] is True
+
+    def check_mobile_search():
+        panel = page.locator("#mobile-radar")
+        if not mobile:
+            assert panel.is_hidden()
+            return
+        wait_for("#mobile-radar")
+        assert "Abre la versión actualizada" in page.locator("#pc-status").inner_text()
+        activate("[data-mobile=refresh]")
+        page.wait_for_function("document.querySelector('#pc-status').textContent.includes('en cola')")
+        assert page.locator("[data-mobile=recheck]").is_disabled()
+        activate("[data-mobile=cancel]")
+        page.wait_for_function("!document.querySelector('[data-mobile=recheck]').disabled")
+        assert requests == ["refresh", "cancel"]
+        check_width()
+
+    def check_scout():
+        activate("[data-tab=descubrir]")
+        assert page.locator("#grid .card").count() == 1 and page.locator("#scout-run").is_visible()
+        assert "Confirma el modelo" in page.locator("#grid .scout-badge").text_content()
+        check_width()
+        activate("[data-tab=para_mi]")
+
     try:
         page.goto(ORIGIN)
         wait_for("#grid .card")
@@ -91,6 +194,8 @@ def exercise(browser, width, height):
         assert page.locator("#podium .pod").first.get_attribute("data-id") == "p-1"
         assert page.locator(".tab[data-view=international]").is_hidden()
         check_width()
+        check_mobile_search()
+        check_scout()
         page.evaluate("document.querySelector('[data-tab=para_mi]').focus()")
         key("End")
         assert page.evaluate("document.activeElement.dataset.tab") == "todas"
@@ -167,8 +272,9 @@ def exercise(browser, width, height):
         failing.clear()
         page.evaluate("window.dispatchEvent(new Event('online'))")
         page.locator("#deals-freshness").wait_for(state="hidden")
+        check_providers()
         assert not errors and not outside, (errors, outside)
-        print(f"OK {width}x{height} · ranking, ofertas, permutas, setup, gestos, teclado, IndexedDB/304, sin red y reconexión")
+        print(f"OK {width}x{height} · ranking, ofertas, permutas, setup, gestos, teclado, IndexedDB/304, sin red y reconexión, IA y cuotas")
     except Exception:
         print(width, "errores", errors, "rutas inesperadas", outside)
         print(page.evaluate("""() => [document.querySelector('.view:not(.hidden)')?.id,

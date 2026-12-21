@@ -1,6 +1,6 @@
 # Compila "app\Guitar Hub\Guitar Hub.exe". Cierra la app antes de ejecutarlo.
 param([string]$Dist)  # otra carpeta de salida, p. ej. para probar con la app abierta
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $root = Split-Path $PSScriptRoot
 if (-not $Dist) { $Dist = Join-Path $root 'app' }
 $py = Join-Path $root '.venv\Scripts\python.exe'

@@ -156,6 +156,8 @@ def _save_ai(listing: dict, res: dict) -> None:
         # Si el título no nombra ninguna («2025 Ford Ranger»), Claude tiene razón y se descarta al tiro.
         res = {**res, "verdict": "sin_datos", "score": 25, "dijo_no_guitarra": True}
     old = listing.get("ai") or {}
+    if old.get("identification") and not res.get("identification"):
+        res = {**res, "identification": old["identification"]}
     if old.get("analysis"):
         res = {**res, "analysis": old["analysis"], "analysis_old": True}
     if old.get("revisiones"):  # dudas que el orquestador ya mandó a resolver
@@ -395,14 +397,14 @@ def _intl_model_values(
     }
 
 
-def verify_listings(log, rows: list[dict]) -> int:
+def verify_listings(log, rows: list[dict], *, read_missing: bool = True) -> int:
     """Contrasta avisos con la ficha investigada de su modelo, los precios reales y sus fotos."""
     settings = db.get_settings()
     if not rows:
         return 0
     # La búsqueda solo trae una miniatura: antes de opinar se abre el aviso (descripción y fotos grandes). No gasta cuota.
     closed = [l for l in rows if l["source"] == "facebook" and not (l.get("has_detail") and l["photos"] and fetch_cached(l["photos"][0]))]
-    if closed:
+    if closed and read_missing:
         log(f"Abriendo {len(closed)} avisos para ver sus fotos grandes…")
         read_details(log, "facebook", closed)
         rows = [db.get_listing(l["id"]) for l in rows]
@@ -1013,7 +1015,7 @@ def _needs_deep(last_run: str | None) -> bool:
     return not last_run or (datetime.now(timezone.utc) - datetime.fromisoformat(last_run)).total_seconds() > 86400
 
 
-def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) -> dict:
+def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, auto_sync: bool = True) -> dict:
     """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
     settings = db.get_settings()
     searches = [s for s in db.list_searches() if s["enabled"] and (not search_ids or s["id"] in search_ids)]
@@ -1072,6 +1074,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) 
                 log(f"  {label}: {exc}")
             except Exception as exc:
                 res["by_source"][src] = {"error": str(exc)}
+                totals["search_errors"] = totals.get("search_errors", 0) + 1
                 log(f"  {label}: falló ({exc})")
             progress(step_i, total_steps, f"{label} · {s['query'][:24]}")
             time.sleep(1)  # ritmo amable entre consultas
@@ -1108,12 +1111,16 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None) 
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
     try_claude(lambda: verify_top(log, int(settings.get("auto_verify") or 0), scope="local"), "verified")
+    from . import scout
+    quota = min(4, max(0, int(settings.get("auto_verify") or 0)))
+    if quota:
+        try_claude(lambda: scout.investigate(log, quota, read_missing="facebook" not in totals["blocked"])["reviewed"], "investigated")
     try_claude(lambda: equipo.price_top(log, scope="local"), "priced")
     try_claude(lambda: equipo.covers_top(log, scope="local"), "covers")
     try_claude(lambda: equipo.confirm_rejections(log, scope="local"), "rejected")
     try_claude(lambda: equipo.decide_top(log, auto=True, scope="local"), "decided")
     recompute()  # precios que cambiaron
-    if not config.IS_CLOUD and settings.get("cloud_auto_sync", True):
+    if auto_sync and not config.IS_CLOUD and settings.get("cloud_auto_sync", True):
         c_url, c_tok = sync.cloud_configured(settings)
         if c_url and c_tok:
             try:

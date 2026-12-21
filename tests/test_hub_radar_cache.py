@@ -1,0 +1,133 @@
+"""Radar con FastAPI en memoria y SQLite temporal. Sin perfiles, servicios ni datos reales."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from hub import auth, cloud_store, db, radar_cache, scout, server
+
+LIST = "/api/listings?scope=local&sort=score"
+STATS = "/api/stats?scope=local"
+
+
+def delta(tag):
+    return {"If-None-Match": tag, "X-Radar-Delta": "1"}
+
+
+class RadarCacheTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(db, DATA_DIR=root, DB_PATH=root / "temp.db", _conn=None))
+        self.enterContext(patch.object(cloud_store, "enabled", return_value=False))
+        self.enterContext(patch.object(cloud_store, "schedule_save"))
+        self.enterContext(patch.object(auth, "auth_required", return_value=False))
+        self.enterContext(patch.multiple(
+            radar_cache, _rows=radar_cache._Cache(max_bytes=1024 * 1024),
+            _totals=radar_cache._Cache(max_bytes=64 * 1024),
+        ))
+        self.addCleanup(db.conn().close)
+        self.client = TestClient(server.app)
+        self.addCleanup(self.client.close)
+
+    def add(self, item, score):
+        row, _ = db.upsert_listing({
+            "source": "facebook", "external_id": str(item), "url": f"https://example.invalid/{item}",
+            "title": f"ESP SE-185MS guitarra eléctrica {item}", "price": 350000 + item,
+            "description": "Envío a Ñuñoa. 🎸 Cuerpo de caoba. " * 12,
+        })
+        db.update_listing(row["id"], kind_user="guitarra", ai_score=score)
+
+    def test_requests_reuse_results_until_a_change_including_scout_and_stats(self):
+        self.add(1, 60)
+        with (
+            patch.object(db, "list_listings", wraps=db.list_listings) as rows,
+            patch.object(db, "stats", wraps=db.stats) as stats,
+            patch.object(scout, "annotate", wraps=scout.annotate) as annotate,
+        ):
+            first = self.client.get(LIST)
+            self.assertIn("scout", first.json()[0])
+            self.assertEqual(first.json(), self.client.get(LIST).json())
+            self.assertEqual(self.client.get(STATS).json()["total"], 1)
+            self.assertEqual(self.client.get(STATS).json()["total"], 1)
+            self.assertEqual(self.client.get(LIST, headers=delta(first.headers["etag"])).status_code, 304)
+            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (1, 1, 1))
+            self.add(2, 95)
+            self.assertEqual(len(self.client.get(LIST).json()), 2)
+            self.assertEqual(self.client.get(STATS).json()["total"], 2)
+            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (2, 2, 2))
+
+    def test_added_changed_removed_and_reordered_match_full_response(self):
+        for i in range(1, 5):
+            self.add(i, 50 + i)
+        first = self.client.get(LIST)
+        old = first.headers["etag"]
+        db.update_listing("facebook:1", ai_score=74, favorite=True)
+        db.update_listing("facebook:3", hidden=True)
+        self.add(5, 90)
+        changed = self.client.get(LIST, headers=delta(old))
+        self.assertEqual(changed.status_code, 200)
+        self.assertEqual(changed.headers.get("x-radar-delta"), "1")
+        self.assertIn("no-store", changed.headers["cache-control"])
+        patch_data = changed.json()
+        self.assertEqual(patch_data["base"], old)
+        self.assertEqual([r["id"] for r in patch_data["upserts"]], ["facebook:5", "facebook:1"])
+        self.assertNotIn("facebook:3", patch_data["order"])
+        by_id = {r["id"]: r for r in first.json() + patch_data["upserts"]}
+        complete = self.client.get(LIST, headers={"If-None-Match": old})
+        self.assertLess(len(changed.content), len(complete.content))
+        self.assertEqual([by_id[k] for k in patch_data["order"]], complete.json())
+        self.assertEqual(changed.headers["etag"], complete.headers["etag"])
+        self.assertEqual(self.client.get(LIST, headers=delta(changed.headers["etag"])).status_code, 304)
+
+    def test_previous_query_and_session_are_not_interchangeable(self):
+        self.add(1, 90)
+        tag = self.client.get(LIST).headers["etag"]
+        for url in [LIST + "&q=guitarra", "/api/listings?scope=international", STATS]:
+            response = self.client.get(url, headers=delta(tag))
+            self.assertNotIn("x-radar-delta", response.headers)
+            self.assertNotEqual(tag, response.headers["etag"])
+            self.assertEqual(response.status_code, 200)
+        with patch.object(auth, "auth_required", return_value=True):
+            self.assertEqual(self.client.get(LIST, headers=delta(tag)).status_code, 401)
+            self.assertEqual(self.client.get(STATS).status_code, 401)
+
+    def test_small_cache_evicts_old_queries_and_falls_back_to_full_lists(self):
+        self.add(1, 70)
+        cache = radar_cache._Cache(max_bytes=1024 * 1024, max_entries=1, max_history=1)
+        with patch.object(radar_cache, "_rows", cache), patch.object(db, "list_listings", wraps=db.list_listings) as read:
+            old = self.client.get(LIST).headers["etag"]
+            self.client.get(LIST + "&favorites=true")
+            db.update_listing("facebook:1", favorite=True)
+            value = self.client.get(LIST, headers=delta(old))
+            self.assertIsInstance(value.json(), list)
+            self.assertTrue(value.json()[0]["favorite"])
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual((len(cache._entries), len(cache._history)), (1, 1))
+
+        tiny = radar_cache._Cache(max_bytes=32)
+        with patch.object(radar_cache, "_rows", tiny):
+            self.assertEqual(len(self.client.get(LIST).json()), 1)
+            self.assertFalse(tiny._entries)
+            self.assertFalse(tiny._history)
+
+    def test_writes_during_read_never_seed_a_stale_snapshot(self):
+        self.add(1, 70)
+        with patch.object(scout, "annotate", side_effect=lambda _: db.update_listing("facebook:1", hidden=True)):
+            first = self.client.get(LIST)
+        self.assertNotIn("etag", first.headers)
+        self.assertIn("no-store", first.headers["cache-control"])
+        self.assertEqual(self.client.get(LIST).json(), [])
+
+    def test_no_changes_and_all_changes_choose_the_smaller_representation(self):
+        self.add(1, 75)
+        first = self.client.get(LIST)
+        db.bump_revision()
+        changed = self.client.get(LIST, headers=delta(first.headers["etag"]))
+        self.assertEqual(changed.json()["upserts"], [])
+        self.assertEqual(changed.json()["order"], ["facebook:1"])
+        db.update_listing("facebook:1", favorite=True)
+        complete = self.client.get(LIST, headers=delta(changed.headers["etag"]))
+        self.assertIsInstance(complete.json(), list)
+        self.assertTrue(complete.json()[0]["favorite"])

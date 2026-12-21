@@ -1,13 +1,17 @@
-"""Lee saldos de cuota de Google Antigravity CLI (`agy usage --json`) sin gastar tokens."""
+"""Saldos de Google Antigravity y metadatos locales de cuota de Codex."""
 from __future__ import annotations
 
 import copy
 import json
 import math
+import mmap
+import os
+import re
 import subprocess
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import ranker
 
@@ -138,6 +142,141 @@ def _agy_usage() -> dict:
     return {"status": "ok", "message": "", "gemini": gemini, "claude_google": claude_google}
 
 
+_CODEX_MAX_AGE = 6 * 3600
+_CODEX_EVENT = re.compile(
+    rb'\s*\{\s*"timestamp"\s*:\s*"([0-9TtZz:+.-]{10,40})"\s*,\s*'
+    rb'"type"\s*:\s*"event_msg"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"token_count"\s*,'
+)
+_CODEX_LIMITS = re.compile(rb'"rate_limits"\s*:\s*(\{(?:[^{}\n]|\{[^{}\n]*\})*\})')
+_codex_lock = threading.Lock()
+_codex_saved: tuple[Path, float, tuple[float, dict] | None] | None = None
+
+
+def _codex_enabled() -> bool:
+    try:
+        from . import config, db
+        if config.IS_CLOUD:
+            return False
+        settings = db.get_settings()
+        return settings.get("llm_provider") == "smart" and settings.get("chatgpt_enabled") is True
+    except Exception:
+        return False
+
+
+def _codex_sample(home: Path, now: float) -> tuple[float, dict] | None:
+    """Solo extrae fecha y rate_limits de eventos token_count. Nunca carga el texto de una conversación."""
+    recent = []
+    for path in (home / "sessions").glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]/rollout-*.jsonl"):
+        try:
+            modified = path.stat().st_mtime
+            if modified >= now - _CODEX_MAX_AGE and not path.is_symlink() and path.is_file():
+                recent.append((modified, path))
+        except OSError:
+            continue
+    newest = None
+    for _, path in sorted(recent, reverse=True)[:12]:
+        try:
+            with path.open("rb") as stream:
+                size = os.fstat(stream.fileno()).st_size
+                if not size:
+                    continue
+                step = mmap.ALLOCATIONGRANULARITY
+                offset = max(0, size - 512 * 1024) // step * step
+                # Buscar en bytes evita decodificar mensajes. Solo se deserializa el objeto de cuota.
+                with mmap.mmap(stream.fileno(), size - offset, access=mmap.ACCESS_READ, offset=offset) as data:
+                    end = len(data)
+                    while end > 0:
+                        start = data.rfind(b"\n", 0, end) + 1
+                        stop, end = end, start - 1
+                        if (offset and start == 0) or stop - start > 8192:
+                            continue
+                        stamp = _CODEX_EVENT.match(data, start, stop)
+                        if not stamp:
+                            continue
+                        quota = _CODEX_LIMITS.search(data, stamp.end(), stop)
+                        if not quota:
+                            continue
+                        try:
+                            dt = datetime.fromisoformat(stamp[1].decode("ascii").replace("Z", "+00:00"))
+                            if dt.tzinfo is None or not 0 <= now - dt.timestamp() < _CODEX_MAX_AGE:
+                                continue
+                            limits = json.loads(quota[1])
+                        except (ValueError, OverflowError):
+                            continue
+                        if limits.get("limit_id") not in (None, "codex"):
+                            continue
+                        if newest is None or dt.timestamp() > newest[0]:
+                            newest = dt.timestamp(), limits
+                        break
+        except (OSError, ValueError):
+            continue
+    return newest
+
+
+def _codex_window(key: str, data: dict, now: float) -> dict | None:
+    if not isinstance(data, dict):
+        return None
+    used = data.get("used_percent")
+    end = data.get("resets_at")
+    minutes = data.get("window_minutes")
+    if type(used) not in (int, float) or not 0 <= used <= 100:
+        return None
+    if type(end) not in (int, float) or not now < end < 253402300800:
+        return None
+    if type(minutes) is not int or minutes <= 0:
+        return None
+    suffix, label = {
+        300: ("5h", "Sesión · 5 horas"),
+        10080: ("weekly", "Semana"),
+    }.get(minutes, (key, f"{minutes} minutos"))
+    # El redondeo de 99,9 % no debe bloquear las tareas antes de agotar la cuota.
+    used_pct = 100 if used == 100 else min(99, round(used))
+    return {
+        "id": "codex_" + suffix, "label": label,
+        "used_percent": used_pct, "remaining_percent": 100 - used_pct,
+        "resets_at": datetime.fromtimestamp(end, timezone.utc).isoformat(timespec="seconds"),
+        "window_minutes": minutes,
+    }
+
+
+def _codex_usage(force: bool = False) -> dict:
+    """Muestra la última cuota local de la suscripción sin ejecutar ninguna CLI."""
+    global _codex_saved
+    group = {"provider": "ChatGPT · Codex", "plan": "Suscripción ChatGPT", "status": "unavailable",
+             "message": "Sin datos recientes de cuota de Codex.", "windows": []}
+    with _codex_lock:
+        if not _codex_enabled():
+            _codex_saved = None
+            group["message"] = "ChatGPT no está habilitado en este dispositivo."
+            return group
+        try:
+            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+            now = time.time()
+            if force or not _codex_saved or _codex_saved[0] != home or not 0 <= now - _codex_saved[1] < _MIN_REFRESH_SECONDS:
+                _codex_saved = home, now, _codex_sample(home, now)
+            sample = _codex_saved[2]
+        except (OSError, ValueError, RuntimeError):
+            return group
+    if not sample or not 0 <= now - sample[0] < _CODEX_MAX_AGE:
+        return group
+    stamp, limits = sample
+    for field in ("primary", "secondary"):
+        window = _codex_window(field, limits.get(field), now)
+        if window:
+            group["windows"].append(window)
+    if group["windows"]:
+        plan = limits.get("plan_type")
+        if plan in ("plus", "pro", "team", "business", "enterprise", "edu"):
+            group["plan"] = f"ChatGPT {plan.title()}"
+        group.update(status="ok", message="", updated_at=datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec="seconds"))
+    return group
+
+
+def codex_quota_exhausted() -> bool:
+    """Solo bloquea Codex con una ventana agotada confirmada, reciente y aún vigente."""
+    return any(w["remaining_percent"] == 0 for w in _codex_usage()["windows"])
+
+
 def _legacy_status() -> list[dict]:
     """Solo se consulta si el usuario activa el respaldo heredado (fuera del plan Google)."""
     out = []
@@ -158,30 +297,31 @@ def _legacy_status() -> list[dict]:
 
 
 def get_provider_balances(force: bool = False) -> dict:
-    """Devuelve cuotas normalizadas de Google Gemini y Claude vía Google; nunca expone credenciales."""
+    """La lectura de Codex tiene su propia caché y comprueba la activación en cada consulta."""
     global _cache, _cache_at
     with _cache_lock:
         age = time.monotonic() - _cache_at
-        if _cache is not None and (age < _CACHE_SECONDS and (not force or age < _MIN_REFRESH_SECONDS)):
-            return copy.deepcopy(_cache)
-        usage = _agy_usage()
-        _cache = {
-            "updated_at": _now(),
-            "status": usage["status"],
-            "message": usage["message"],
-            "gemini": usage["gemini"],
-            "claude_google": usage["claude_google"],
-            # Mantenemos claves para clientes antiguos.
-            "chatgpt": usage["gemini"],
-            "claude": usage["claude_google"],
-            "legacy": _legacy_status(),
-        }
-        _cache_at = time.monotonic()
-        return copy.deepcopy(_cache)
+        if _cache is None or age >= _CACHE_SECONDS or (force and age >= _MIN_REFRESH_SECONDS):
+            usage = _agy_usage()
+            _cache = {
+                "updated_at": _now(),
+                "status": usage["status"],
+                "message": usage["message"],
+                "gemini": usage["gemini"],
+                "claude_google": usage["claude_google"],
+                "claude": usage["claude_google"],
+                "legacy": _legacy_status(),
+            }
+            _cache_at = time.monotonic()
+        result = copy.deepcopy(_cache)
+    result["chatgpt"] = _codex_usage(force=force)
+    return result
 
 
 def min_remaining(group_key: str, *, allow_stale: bool = True) -> int | None:
-    """Porcentaje mínimo restante en las ventanas de `gemini` o `claude_google`. None si no se pudo leer."""
+    """Porcentaje mínimo restante. None si no se pudo leer."""
+    if group_key == "chatgpt":
+        return min((w["remaining_percent"] for w in _codex_usage()["windows"]), default=None)
     with _cache_lock:
         snap = copy.deepcopy(_cache) if _cache is not None and (allow_stale or time.monotonic() - _cache_at < _CACHE_SECONDS) else None
     if snap is None:

@@ -292,7 +292,7 @@ def priced(ficha: dict | None) -> bool:
     return bool(at) and datetime.now(timezone.utc) - datetime.fromisoformat(at) < timedelta(days=45)
 
 
-def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False) -> None:
+def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False, *, retry_failed: bool = False) -> None:
     """Primero se identifica cada modelo; recién entonces se busca el precio de esa versión. Lo que no se pudo identificar no se tasa."""
     from .equipo import guarded
 
@@ -301,7 +301,7 @@ def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False)
         if key := scoring.model_key(l.get("ai")):
             groups.setdefault(key, []).append(l)
     known = db.get_fichas(list(groups))
-    todo = [(k, g) for k, g in groups.items() if not fresh(known.get(k))]
+    todo = [(k, g) for k, g in groups.items() if not fresh(known.get(k)) or (retry_failed and not known[k].get("ok"))]
     if todo and not only_prices:
         from . import jobs
         log(f"Investigador: identificando {len(todo)} modelos en internet…")

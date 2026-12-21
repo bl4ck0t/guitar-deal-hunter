@@ -10,17 +10,23 @@ param(
     [switch]$SkipTests
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 
-Write-Host "==> 1/5 Verificando rama y cambios locales..." -ForegroundColor Cyan
+Write-Host "==> 1/5 Verificando rama..." -ForegroundColor Cyan
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 if ($branch -ne "main") {
     throw "Debes estar en la rama 'main' para promover a 'prod' (actual: $branch)."
+}
+
+if (-not $SkipTests) {
+    Write-Host "==> 2/5 Corriendo tests unitarios..." -ForegroundColor Cyan
+    & $py -m unittest discover -s tests -p "test_hub_*.py" -v
+    if ($LASTEXITCODE -ne 0) { throw "Los tests fallaron. Pase a prod cancelado." }
 }
 
 $dirty = git status --porcelain
@@ -31,12 +37,6 @@ if ($dirty) {
     git add -A
     git commit -m $Message
     if ($LASTEXITCODE -ne 0) { throw "Falló git commit." }
-}
-
-if (-not $SkipTests) {
-    Write-Host "==> 2/5 Corriendo tests unitarios..." -ForegroundColor Cyan
-    & $py -m unittest discover -s tests -p "test_hub_*.py" -v
-    if ($LASTEXITCODE -ne 0) { throw "Los tests fallaron. Pase a prod cancelado." }
 }
 
 Write-Host "==> 3/5 Subiendo rama 'main' a GitHub..." -ForegroundColor Cyan

@@ -176,6 +176,9 @@ def main() -> None:
     webview.settings["ALLOW_DOWNLOADS"] = True  # botón Exportar
     window = webview.create_window(TITLE, html=PAGE.replace("__MSG__", "Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
                                    background_color="#05060a", text_select=True)
+    from .ml_window import center
+
+    window.events.before_show += center
     window.events.closed += _quit
     profile = DATA_DIR / "webview" if os.environ.get("GUITAR_HUB_DATA") else LOCAL / "Guitar Hub" / "webview"
     webview.start(_boot, window, gui="edgechromium", private_mode=False, storage_path=str(profile))

@@ -32,7 +32,7 @@
       </span>
       <div>
         <div class="brand-name">Guitar Hub</div>
-        <div class="brand-sub" id="brand-sub">Chile · Google IA</div>
+        <div class="brand-sub" id="brand-sub">Chile</div>
       </div>
     </div>
 
@@ -54,9 +54,9 @@
         <span class="act-spin hidden" id="act-spin"></span>
         <span id="act-text">Registro</span>
       </button>
-      <button class="ai-pill" data-goto="settings" id="top-ai-pill" title="Estado de tu suscripción y cuota Google">
+      <button class="ai-pill" data-goto="settings" id="top-ai-pill" title="Ver proveedores de IA y cuotas">
         <span class="pulse-dot" id="top-ai-dot"></span>
-        <span id="top-ai-label">Google IA</span>
+        <span id="top-ai-label">Proveedores de IA</span>
       </button>
       <button id="btn-refresh" class="btn primary"><span class="ico">↻</span> Buscar ahora</button>
       <button id="btn-logout" class="btn ghost sm hidden" type="button" title="Cerrar sesión">Salir</button>
@@ -128,6 +128,15 @@
         </div>
       </div>
 
+      <section id="mobile-radar" class="mobile-radar hidden" aria-label="Actualizar ofertas desde el teléfono">
+        <div class="mobile-radar-actions">
+          <button type="button" class="btn primary" data-mobile="refresh">Buscar nuevas</button>
+          <button type="button" class="btn" data-mobile="recheck">Revisar vigentes</button>
+          <button type="button" class="btn ghost" id="reload-radar" title="Cargar los últimos datos sincronizados">Actualizar lista</button>
+        </div>
+        <div class="mobile-status"><span id="pc-status" role="status"></span>
+          <button type="button" class="btn ghost sm hidden" data-mobile="cancel">Cancelar solicitud</button></div>
+      </section>
       <div class="hidden" id="deals-freshness" role="status"></div>
       <div class="stats" id="stats"></div>
 
@@ -138,9 +147,9 @@
             <input id="ask-q" maxlength="1000" placeholder="Pregunta por tus avisos, compara modelos o pide consejo… (Ctrl+K)" autocomplete="off">
             <div class="composer-bar">
               <div class="composer-left">
-                <button type="button" class="composer-model" data-goto="settings" id="ask-model-pill" title="Configurar modelos Google en Ajustes">
+                <button type="button" class="composer-model" data-goto="settings" id="ask-model-pill" title="Ver proveedores de IA en Ajustes">
                   <span class="spark-icon">✦</span>
-                  <span id="ask-model-label">Google IA · Auto</span>
+                  <span id="ask-model-label">IA · Auto</span>
                   <span class="chev">⌄</span>
                 </button>
               </div>
@@ -175,6 +184,11 @@
         </div>
       </div>
       <p id="rank-hint" class="rank-hint"></p>
+      <aside id="scout-bar" class="scout-bar hidden" aria-label="Oportunidades pendientes">
+        <div><b id="scout-title"></b><p id="scout-preview"></p></div>
+        <button type="button" class="btn sm ghost" id="scout-open">Ver candidatas</button>
+        <button type="button" class="btn sm" id="scout-run">Investigar</button>
+      </aside>
 
       <div id="podium-wrap" class="podium-wrap hidden">
         <h2 class="section-title"><span id="podium-title">Selección de Guitar Hub</span> <span id="podium-subtitle" class="muted">Ordenada por decisión y prioridad del análisis</span></h2>
@@ -446,7 +460,7 @@
         <div>
           <span class="eyebrow">✦ TU COLECCIÓN</span>
           <h1>Mi setup</h1>
-          <p>Organiza tus guitarras, define tus roles y deja que Google IA conozca exactamente lo que buscas.</p>
+          <p>Organiza tus guitarras y define qué buscas para cada rol.</p>
         </div>
       </div>
       <div class="setup-head">
@@ -495,7 +509,7 @@
         <aside class="trade-side">
           <button id="trade-new" class="btn primary">＋ Nueva permuta</button>
           <div id="trade-list" class="trade-list"></div>
-          <p class="muted" style="font-size:12px">Google Gemini ordena cada mensaje y las decisiones finales usan el mejor modelo disponible en tu plan Google (Claude vía Google si hay cuota, o Neon).</p>
+          <p class="muted" style="font-size:12px">El análisis usa el modo elegido en Ajustes. Cada evaluación indica qué modelo tomó la decisión.</p>
         </aside>
         <div class="trade-main">
           <div id="trade-result"></div>
@@ -510,7 +524,7 @@
                     ＋ Fotos
                     <input id="trade-files" type="file" accept="image/*" multiple hidden>
                   </label>
-                  <span class="composer-model static" id="trade-model-pill"><span class="spark-icon">✦</span> <span id="trade-model-label">Auto · Google IA</span></span>
+                  <span class="composer-model static" id="trade-model-pill"><span class="spark-icon">✦</span> <span id="trade-model-label">IA · Auto</span></span>
                 </div>
                 <div class="composer-right">
                   <button id="trade-send" class="composer-send" type="submit" title="Evaluar permuta" aria-label="Evaluar">
@@ -576,7 +590,7 @@
         <div>
           <span class="eyebrow">✦ PREFERENCIAS</span>
           <h1>Ajustes</h1>
-          <p>Tu perfil de comprador, enrutamiento inteligente de Google IA y cuota en vivo.</p>
+          <p>Tu perfil de comprador, proveedores de IA y sincronización.</p>
         </div>
       </div>
       <div class="two-col">
@@ -585,69 +599,76 @@
           <p class="muted">Esto define qué es una buena oferta <em>para ti</em>. Sé específico con tus estilos, marcas y preferencias.</p>
           <label>Perfil<textarea name="buyer_profile" rows="12"></textarea></label>
           <div class="row">
-            <label>Efectivo máx. (CLP)<input name="budget_max_clp" type="number" step="50000"></label>
-            <label>Tope con permuta (CLP, 0 = no permuto)<input name="trade_max_clp" type="number" step="50000" min="0"></label>
+            <label>Efectivo máx. (CLP)<input name="budget_max_clp" type="number" step="1" min="0"></label>
+            <label>Tope con permuta (CLP, 0 = no permuto)<input name="trade_max_clp" type="number" step="1" min="0"></label>
             <label>Ciudad Facebook<input name="fb_city" placeholder="santiago, vinadelmar, concepcion…"></label>
           </div>
 
-          <h3>Google IA · Enrutamiento eficiente</h3>
-          <p class="muted" style="margin:0;font-size:12px">Usa tu suscripción de Google vía Antigravity CLI (<code>agy</code>), sin API keys aparte. Cada agente usa el modelo más eficiente para su tarea.</p>
-          <div class="row">
-            <label>Modo de proveedores
-              <select name="llm_provider">
-                <option value="google_hybrid">Auto: Google + Claude vía Google (recomendado)</option>
+          <section class="provider-settings hidden" data-pc-preferences>
+            <h3>Proveedores de IA</h3>
+            <label>Modo de análisis
+              <select name="llm_provider" aria-describedby="provider-mode-hint">
+                <option value="google_hybrid">Google + Claude vía Google</option>
+                <option value="smart">Inteligente · ChatGPT + Google</option>
                 <option value="google">Solo Google Gemini</option>
               </select>
             </label>
-          </div>
-          <label class="chk"><input type="checkbox" name="prefer_claude_via_google"> Usar Claude Opus/Sonnet vía mi suscripción Google en decisiones clave cuando haya cuota (&gt;10 %); si se agota, pasa solo a Google Gemini</label>
-
-          <div class="row">
-            <label>Filtro rápido y portadas (volumen)
-              <select name="quick_model">
-                <option value="gemini-4-hydrogen-low">Gemini Hydrogen Low (más rápido y eficiente)</option>
-                <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium</option>
-                <option value="gemini-helium-low">Gemini Helium Low</option>
-              </select>
-            </label>
-            <label>Observador de fotos
-              <select name="observer_model">
-                <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium (recomendado)</option>
-                <option value="gemini-helium-low">Gemini Helium Low</option>
-                <option value="gemini-helium-medium">Gemini Helium Medium</option>
-              </select>
-            </label>
-          </div>
-          <div class="row">
-            <label>Investigador y tasador web
-              <select name="research_model">
-                <option value="gemini-helium-medium">Gemini Helium Medium (recomendado)</option>
-                <option value="gemini-helium-high">Gemini Helium High</option>
-                <option value="gemini-4-hydrogen-high">Gemini Hydrogen High</option>
-              </select>
-            </label>
-            <label>Evaluador y análisis a fondo
-              <select name="claude_model">
-                <option value="gemini-helium-high">Gemini Helium High (recomendado)</option>
-                <option value="gemini-4-neon-medium">Gemini Neon Medium (más profundo)</option>
-                <option value="gemini-helium-medium">Gemini Helium Medium (más liviano)</option>
-              </select>
-            </label>
-          </div>
-          <div class="row">
-            <label>Orquestador final / Permutas (fallback Google)
-              <select name="final_model">
-                <option value="gemini-4-neon-high">Gemini Neon High (recomendado)</option>
-                <option value="gemini-4-neon-medium">Gemini Neon Medium</option>
-                <option value="gemini-4-carbon-high">Gemini Carbon High</option>
-                <option value="gemini-helium-high">Gemini Helium High</option>
-                <option value="">Sin decisión final</option>
-              </select>
-            </label>
-            <label>Avisos por lote<input name="batch_size" type="number" min="1" max="25"></label>
-            <label>Lotes a la vez<input name="parallel" type="number" min="1" max="6"></label>
-          </div>
-          <label class="chk"><input type="checkbox" name="auto_rank"> Rankear automáticamente después de cada búsqueda</label>
+            <p id="provider-mode-hint" class="muted" aria-live="polite"></p>
+            <label class="chk"><input type="checkbox" name="prefer_claude_via_google"> Permitir Claude vía Google en decisiones clave cuando tenga cuota</label>
+            <details class="token-box">
+              <summary>Modelos de Google y tamaño de los lotes</summary>
+              <div class="row">
+                <label>Filtro rápido y portadas (volumen)
+                  <select name="quick_model">
+                    <option value="gemini-4-hydrogen-low">Gemini Hydrogen Low (más rápido y eficiente)</option>
+                    <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium</option>
+                    <option value="gemini-helium-low">Gemini Helium Low</option>
+                  </select>
+                </label>
+                <label>Observador de fotos
+                  <select name="observer_model">
+                    <option value="gemini-4-hydrogen-medium">Gemini Hydrogen Medium (recomendado)</option>
+                    <option value="gemini-helium-low">Gemini Helium Low</option>
+                    <option value="gemini-helium-medium">Gemini Helium Medium</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row">
+                <label>Investigador y tasador web
+                  <select name="research_model">
+                    <option value="gemini-helium-medium">Gemini Helium Medium (recomendado)</option>
+                    <option value="gemini-helium-high">Gemini Helium High</option>
+                    <option value="gemini-4-hydrogen-high">Gemini Hydrogen High</option>
+                  </select>
+                </label>
+                <label>Evaluador y análisis a fondo
+                  <select name="claude_model">
+                    <option value="gemini-helium-high">Gemini Helium High (recomendado)</option>
+                    <option value="gemini-4-neon-medium">Gemini Neon Medium (más profundo)</option>
+                    <option value="gemini-helium-medium">Gemini Helium Medium (más liviano)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row">
+                <label>Decisión final y permutas en Google
+                  <select name="final_model">
+                    <option value="gemini-4-neon-high">Gemini Neon High (recomendado)</option>
+                    <option value="gemini-4-neon-medium">Gemini Neon Medium</option>
+                    <option value="gemini-4-carbon-high">Gemini Carbon High</option>
+                    <option value="gemini-helium-high">Gemini Helium High</option>
+                    <option value="">Sin decisión final</option>
+                  </select>
+                </label>
+                <label>Avisos por lote<input name="batch_size" type="number" min="1" max="25"></label>
+                <label>Lotes a la vez<input name="parallel" type="number" min="1" max="6"></label>
+              </div>
+            </details>
+            <label class="chk"><input type="checkbox" name="auto_rank"> Rankear automáticamente después de cada búsqueda</label>
+            <details class="token-box">
+              <summary>Respaldo adicional</summary>
+              <label class="chk"><input type="checkbox" name="legacy_cli_fallback"> Permitir Claude CLI independiente si se agotan las alternativas</label>
+            </details>
+          </section>
 
           <h3>Piloto automático</h3>
           <p class="muted">Con el Hub abierto: busca, filtra, rankea, lee los mejores avisos, investiga modelos en internet y revisa sus fotos sin que hagas nada.</p>
@@ -667,45 +688,47 @@
           </div>
           <label class="chk"><input type="checkbox" name="headless"> Navegador invisible al buscar</label>
 
-          <div id="settings-cloud-fields">
-            <h3>Sincronización Nube (App móvil)</h3>
-            <p class="muted" style="margin:0 0 8px;font-size:12px">Conecta este PC con tu servidor en Render + Supabase para ver tus ofertas desde el celular y sincronizar tus notas y favoritos en ambos sentidos.</p>
+          <section id="settings-cloud-fields" class="provider-settings hidden" data-pc-preferences>
+            <h3>Sincronización con el celular</h3>
+            <p class="muted">Configura la conexión entre este PC y tu servidor para compartir avisos, notas y favoritos.</p>
             <div class="row">
               <label><span>URL de producción (Render)</span><input name="cloud_url" type="url" placeholder="https://guitar-hub.onrender.com"></label>
               <label><span>Sync Token (<code>GUITAR_HUB_SYNC_TOKEN</code>)</span><input name="cloud_sync_token" type="password" autocomplete="off" placeholder="Pega el token secreto"></label>
             </div>
             <label class="chk"><input type="checkbox" name="cloud_auto_sync"> Sincronizar automáticamente con la nube al terminar cada búsqueda</label>
-          </div>
+            <div class="remote-options">
+              <h4>Solicitudes desde el iPhone</h4>
+              <p class="muted">Requieren la sincronización configurada y Guitar Hub abierto en el PC.</p>
+              <label class="chk"><input type="checkbox" name="mobile_refresh_enabled"> Buscar avisos nuevos y actualizar los resultados desde este PC</label>
+              <label class="chk"><input type="checkbox" name="cloud_ai_bridge" disabled aria-describedby="bridge-hint"> Atender consultas de IA con ChatGPT desde este PC</label>
+              <p class="muted" id="bridge-hint">Selecciona el modo Inteligente para habilitar ChatGPT.</p>
+            </div>
+          </section>
 
-          <details class="token-box">
-            <summary>Opciones avanzadas / respaldo heredado</summary>
-            <label class="chk" style="margin-top:10px"><input type="checkbox" name="legacy_cli_fallback"> Permitir respaldo con Claude CLI independiente si Google no responde (desactivado por defecto)</label>
-          </details>
-
-          <div class="row"><button class="btn primary" type="submit">Guardar ajustes</button><span id="settings-saved" class="muted"></span></div>
+          <div class="row"><button class="btn primary" type="submit">Guardar ajustes</button><span id="settings-saved" class="muted" role="status"></span></div>
         </form>
 
         <div>
           <section class="panel balance-panel" id="balance-panel">
             <div class="balance-heading">
               <div>
-                <h3>Cuota de tu plan Google</h3>
-                <p class="muted">Ventanas de 5 horas y semanal leídas desde <code>agy</code></p>
+                <h3>Cuota disponible</h3>
+                <p class="muted">Últimos porcentajes comunicados por cada proveedor</p>
               </div>
               <button id="btn-refresh-balances" class="btn ghost sm" type="button">↻ Actualizar</button>
             </div>
-            <div id="provider-balances">
+            <div id="provider-balances" aria-live="polite">
               <div class="balance-empty">Consultando cuotas…</div>
             </div>
-            <p class="balance-note">Si la cuota de Claude vía Google baja del 10 %, Guitar Hub cambia automáticamente a Google Gemini sin interrumpir tus tareas.</p>
+            <p class="balance-note">Pasa el cursor sobre cada barra para ver el uso y la próxima renovación. Codex y Antigravity informan la cuota por periodo.</p>
           </section>
 
           <div class="panel" id="ai-conn-panel">
             <h3 id="ai-conn-title">Conexión con Google (Antigravity CLI)</h3>
-            <p class="muted" id="ai-conn-desc">Usa tu sesión de Google iniciada en <code>agy</code>. No necesitas pagar API keys ni mantener suscripciones separadas de Claude o OpenAI.</p>
+            <p class="muted" id="ai-conn-desc">Esta comprobación usa la sesión de Google de Antigravity en tu PC.</p>
             <div id="ai-status" class="claude-status">Sin comprobar</div>
             <div class="actions">
-              <button id="btn-ai-check" class="btn primary" type="button">Probar conexión</button>
+              <button id="btn-ai-check" class="btn primary" type="button">Probar Google</button>
               <button class="btn" data-ai-login type="button">Iniciar sesión en Google</button>
             </div>
             <div class="re-rank">

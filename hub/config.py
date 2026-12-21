@@ -63,10 +63,13 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "my_guitars": None,
     "my_roles": None,  # roles que buscas, en orden: cada uno con las guitarras que ya lo cubren y recomendaciones por nivel
     "fb_city": "santiago",
-    # Enrutamiento inteligente de modelos vía suscripción Google (Antigravity CLI `agy`).
+    # "smart" usa Codex con la sesión de ChatGPT para análisis profundos, si lo activas en el PC.
     # "google_hybrid" = Google Gemini eficiente para volumen/web/fotos + Claude vía Google para decisiones clave cuando hay cuota.
     # "google"        = 100 % modelos Google Gemini.
     "llm_provider": "google_hybrid",
+    "chatgpt_enabled": False,
+    "cloud_ai_bridge": False,
+    "mobile_refresh_enabled": False,
     "prefer_claude_via_google": True,
     "legacy_cli_fallback": False,  # desactivado: ya no se depende de planes pagados aparte de Claude/Codex
     "quick_model": "gemini-4-hydrogen-low",  # filtro rápido (texto en lotes) y portadas (miniaturas)
@@ -96,8 +99,6 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "cloud_sync_token": "",
     "cloud_auto_sync": True,
     "cloud_last_sync": "",
-    # Clave heredada mantenida en lectura para no romper configuraciones existentes.
-    "chatgpt_enabled": False,
 }
 
 DEFAULT_SEARCHES = [

@@ -32,6 +32,8 @@ _LOCAL_ONLY_SETTINGS = {
     "cloud_sync_token",
     "cloud_auto_sync",
     "cloud_last_sync",
+    "cloud_ai_bridge", "mobile_refresh_enabled", "chatgpt_enabled", "llm_provider",
+    "prefer_claude_via_google", "legacy_cli_fallback",
     "headless",
 }
 
@@ -294,12 +296,15 @@ def cloud_configured(settings: dict | None = None) -> tuple[str, str]:
     return url, token
 
 
-def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
+def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
+                    radar_only: bool = False, destination: tuple[str, str] | None = None) -> dict:
     """Sincroniza en 2 vías este PC con el servidor nube (Render + Supabase)."""
     if config.IS_CLOUD:
         raise RuntimeError("Este servidor ya es la instancia nube.")
     settings = db.get_settings()
     url, token = cloud_configured(settings)
+    if destination is not None and (url, token) != destination:
+        raise RuntimeError("Cambió el destino de sincronización. Repite la solicitud.")
     if not url or not token:
         raise ValueError("Configura la URL de producción y el Sync Token en Ajustes → Sincronización Nube.")
     if not url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
@@ -333,17 +338,19 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
         scope = "" if config.INTERNATIONAL_ENABLED else "local"
         listings = db.list_listings(scope=scope, limit=5000, show_hidden=True)
         fichas_map = db.get_fichas()
-        models_list = db.list_models(limit=2000)
-        searches_list = db.list_searches()
-        trades_rows = [{"id": t["id"], "at": t["at"], "data": db.get_trade(t["id"])} for t in db.list_trades()]
-        send_settings = {k: v for k, v in db.get_settings().items() if k not in _LOCAL_ONLY_SETTINGS}
+        if radar_only:
+            listings = [l for l in listings if l["source"] in ("facebook", "mercadolibre")]
+        models_list = [] if radar_only else db.list_models(limit=2000)
+        searches_list = [] if radar_only else db.list_searches()
+        trades_rows = [] if radar_only else [{"id": t["id"], "at": t["at"], "data": db.get_trade(t["id"])} for t in db.list_trades()]
+        send_settings = {} if radar_only else {k: v for k, v in db.get_settings().items() if k not in _LOCAL_ONLY_SETTINGS}
 
         # Exporta primero fotos locales de «Mi setup» (nunca se pierden en la nube / celular)
         from . import misetup
 
         photos_payload = []
-        setup_dir = misetup._photo_dir()
-        if setup_dir.is_dir():
+        setup_dir = None if radar_only else misetup._photo_dir()
+        if setup_dir and setup_dir.is_dir():
             for g in send_settings.get("my_guitars") or []:
                 for fname in misetup._own_photo_names(g):
                     skey = f"setup:{fname}"
@@ -369,7 +376,7 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None) -> dict:
 
         # Exporta también fotos locales de Permutas (`hub-data/permutas/<tid>/*`) para verlas en la nube/celular.
         trades_dir = config.DATA_DIR / "permutas"
-        if trades_dir.is_dir():
+        if not radar_only and trades_dir.is_dir():
             for td in sorted(trades_dir.iterdir()):
                 if not td.is_dir() or not td.name.isdigit():
                     continue

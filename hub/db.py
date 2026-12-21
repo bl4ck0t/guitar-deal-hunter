@@ -284,8 +284,10 @@ def get_settings() -> dict[str, Any]:
         val = out.get(key)
         if isinstance(val, str) and val in LEGACY_MODEL_MAP:
             out[key] = LEGACY_MODEL_MAP[val]
-    if out.get("llm_provider") not in ("google", "google_hybrid"):
+    if out.get("llm_provider") not in ("google", "google_hybrid", "smart"):
         out["llm_provider"] = "google_hybrid"
+    for flag in ("chatgpt_enabled", "cloud_ai_bridge", "mobile_refresh_enabled"):
+        out[flag] = out.get(flag) is True
     offer = [
         int(g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual") or 0)
         for g in out.get("my_guitars") or []

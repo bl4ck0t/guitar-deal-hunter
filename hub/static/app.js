@@ -116,6 +116,7 @@ async function clearAllDeviceCaches() {
     state.listings = [];
     state.visibleRows = [];
     state.tradeId = null;
+    state.mobile = null;
     state.setup = [];
     state.compare.clear();
     state.noteDrafts.clear();
@@ -220,6 +221,8 @@ function applyRuntimeMode(info) {
   state.cloudConfigured = !!info.cloud_configured;
   state.cloudLastSync = info.cloud_last_sync || "";
   state.cloudDb = info.cloud_db || null;
+  state.aiBridgeOnline = info.ai_bridge_online === true;
+  paintMobile(state.mobile);
   state.version = info.version || "";
   state.mlLastCapture = info.ml_last_capture || state.mlLastCapture || null;
 
@@ -237,8 +240,8 @@ function applyRuntimeMode(info) {
     sub.textContent = state.cloud
       ? `Chile · Nube${state.version ? ` · ${state.version.slice(0, 7)}` : ""}`
       : state.internationalEnabled
-        ? "Chile + Internacional · Google IA"
-        : "Chile · Google IA";
+        ? "Chile + Internacional"
+        : "Chile";
   }
 
   // Botón de cerrar sesión cuando hay autenticación activa.
@@ -255,8 +258,10 @@ function applyRuntimeMode(info) {
     $$("[data-ai-login]").forEach((el) => el.classList.add("hidden"));
     const aiTitle = $("#ai-conn-title");
     const aiDesc = $("#ai-conn-desc");
-    if (aiTitle) aiTitle.textContent = "Google Gemini API (modo nube)";
-    if (aiDesc) aiDesc.textContent = "En el celular las preguntas, notas con IA y mensajes usan tu clave gratuita GEMINI_API_KEY configurada en Render.";
+    if (aiTitle) aiTitle.textContent = "IA en el celular";
+    if (aiDesc) aiDesc.textContent = state.aiBridgeOnline
+      ? "ChatGPT vía PC disponible. Gemini puede atender otras tareas y servir de respaldo."
+      : "Gemini en la nube. Para usar ChatGPT, habilita las consultas desde el iPhone en Ajustes del PC.";
     const db = state.cloudDb || {};
     const dbErr = db.last_error || "";
     const dbBroken = !db.enabled || !db.ok;
@@ -311,6 +316,8 @@ function applyRuntimeMode(info) {
         : "Sin configurar todavía. Ingresa tu URL de Render y Sync Token en el formulario y guarda para sincronizar tus avisos con tu celular.";
     }
   }
+  updateProviderControls();
+  updateAiBadges(state.money, state.balances);
 }
 
 async function api(path, opts = {}) {
@@ -438,6 +445,7 @@ function syncMarketChrome() {
   const m = state.market;
   const meta = MARKET_META[m];
   const f = state.filters;
+  paintMobile(state.mobile);
   $("#deals-eyebrow").textContent = meta.eyebrow;
   $("#deals-title").textContent = meta.title;
   $("#deals-sub").textContent = meta.sub;
@@ -553,7 +561,7 @@ function tabHint(k) {
   if (k === "revisar") {
     return state.market === "international"
       ? "Sin descripción o sin analizar todavía. Pulsa «Rankear pendientes» para evaluarlas."
-      : "Sin descripción o sin analizar todavía. El Hub va leyendo las de Facebook en cada pasada; las de Mercado Libre, ábrelas tú.";
+      : "Primero las candidatas a investigar. Los avisos fuera de alcance quedan visibles sin gastar cuota en identificarlos.";
   }
   if (k === "todas") {
     return state.market === "international"
@@ -661,7 +669,7 @@ function visible() {
 }
 
 function renderTabs() {
-  if (!TABS[state.tab]) state.tab = "para_mi";
+  if (!TABS[state.tab] || (state.tab === "descubrir" && state.market !== "local")) state.tab = "para_mi";
   const off = state.filters.discarded;
   const base = brandRows();
   const nav = $("#rank-tabs");
@@ -678,6 +686,7 @@ function renderTabs() {
   }
   for (const button of nav.children) {
     const key = button.dataset.tab;
+    button.hidden = key === "descubrir" && state.market !== "local";
     const on = !off && key === state.tab;
     button.tabIndex = on || (off && button === nav.firstElementChild) ? 0 : -1;
     button.classList.toggle("on", on);
@@ -700,7 +709,33 @@ function renderTabs() {
     : `${brandPrefix}${tabHint(state.tab)}`;
 }
 
-function renderDeals() { renderBrandSelect(); renderActiveFilters(); renderTabs(); renderPodium(); renderGrid(); }
+function renderScout() {
+  const rows = rankedRows(brandRows(), "descubrir", {}, true);
+  const active = state.tab === "descubrir" || state.tab === "revisar";
+  const show = state.market === "local" && !state.filters.discarded && rows.length && (active || state.tab === "para_mi");
+  $("#scout-bar").classList.toggle("hidden", !show);
+  if (!show) return;
+  const low = rows.filter((l) => l.scout.bargain).length;
+  $("#scout-title").textContent = "Por descubrir · " + rows.length + (low ? " · " + low + " con precio bajo" : "");
+  $("#scout-preview").textContent = rows.slice(0, 3).map((l) => displayTitle(l)).join("   ·   ");
+  $("#scout-open").classList.toggle("hidden", state.tab === "descubrir");
+  $("#scout-run").classList.toggle("hidden", !active);
+  $("#scout-run").textContent = state.cloud ? "Investigar en PC" : "Investigar candidatas";
+  $("#scout-run").title = "Revisa una tanda del radar local según tu presupuesto y las pistas disponibles. Puede usar cuota de IA.";
+}
+
+function identificationHTML(ai) {
+  const r = ai?.identification;
+  if (!r) return "";
+  const label = r.matched ? "Modelo con ficha" : "Identidad por confirmar";
+  const model = [r.marca, r.modelo].filter(Boolean).join(" ");
+  const lines = [r.evidencia, r.duda, r.pregunta].filter(Boolean);
+  return '<section class="scout-report"><b>' + esc(label + (model ? " · " + model : "")) + "</b>"
+    + lines.map((text) => "<p>" + esc(text) + "</p>").join("")
+    + "<small>" + esc(r.llm) + " · " + Number(r.photos || 0) + " fotos nítidas · certeza " + esc(r.certeza) + "</small></section>";
+}
+
+function renderDeals() { renderBrandSelect(); renderActiveFilters(); renderTabs(); renderScout(); renderPodium(); renderGrid(); }
 
 // ------------------------------------------------------------------ ofertas
 function renderStatsData(s, scope = state.market) {
@@ -1067,7 +1102,7 @@ function renderPodium() {
   top.length = Math.min(3, top.length);
   const marketTag = state.market === "international" ? "Internacional" : "Chile";
   const scopeLabel = f.brand ? `${f.brand} · ${marketTag}` : marketTag;
-  $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar");
+  $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar" || state.tab === "descubrir");
   $("#podium-title").textContent = state.tab === "gangas"
     ? `Gangas destacadas · ${scopeLabel}`
     : state.tab === "bajaron"
@@ -1102,7 +1137,7 @@ const framed = (url, lazy = true) => {
 };
 
 const DECISION = { ver: ["Vale la pena verla"], preguntar: ["Pregunta antes"], pasar: ["Mejor pasar"] };
-const llmName = (ai) => (ai.decided_by || "Google IA").replace(/^./, (c) => c.toUpperCase());
+const llmName = (ai) => (ai.decided_by || ai.llm || "Guitar Hub").replace(/^./, (c) => c.toUpperCase());
 
 function twinBadge(l) {
   const twins = l.twins || [];
@@ -1149,6 +1184,7 @@ function cardHTML(l) {
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
       ${ai ? verdictChip(ai.verdict) : `<span class="pending">Pendiente de análisis</span>`}
+      ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
         <span class="price">${clp(l.price)}</span>${abbrPriceChip(l)}${fxChip(l)}${delta(l)}${reachChip(l)}
@@ -1360,23 +1396,49 @@ async function aiLogin() {
   } catch (e) { toast(e.message, true); }
 }
 
+function updateProviderControls() {
+  const fields = $("#settings-form").elements;
+  $$("[data-pc-preferences]").forEach((section) => section.classList.toggle("hidden", state.cloud));
+  if (state.cloud) return;
+  const mode = fields.llm_provider.value;
+  const smart = mode === "smart";
+  fields.prefer_claude_via_google.closest("label").classList.toggle("hidden", mode === "google");
+  $("#provider-mode-hint").textContent = smart
+    ? "Gemini filtra avisos y revisa fotos. Para análisis a fondo y permutas, Guitar Hub puede enviar datos del aviso y tus preferencias a ChatGPT mediante tu sesión de Codex en este PC. Si falta cuota, prueba con Google."
+    : mode === "google" ? "Usa Gemini a través de Antigravity en este PC."
+    : "Gemini filtra avisos y analiza fotos. Puedes incluir Claude en las decisiones finales con la cuota de tu plan Google.";
+  fields.cloud_ai_bridge.disabled = !smart;
+  if (!smart) fields.cloud_ai_bridge.checked = false;
+  $("#bridge-hint").textContent = smart
+    ? "Las consultas compatibles pasan por tu servidor y este PC antes de llegar a ChatGPT. La sesión de Codex se queda en el PC."
+    : "Selecciona el modo Inteligente para habilitar ChatGPT.";
+}
+
+// Servidores anteriores devolvían la cuota de Gemini en el campo chatgpt.
+function codexBalance(data) {
+  return /chatgpt|codex/i.test(data?.chatgpt?.provider || "") ? data.chatgpt : null;
+}
+
+function quotaWindows(provider) {
+  if (provider?.status !== "ok" || !Array.isArray(provider.windows)) return [];
+  return provider.windows.filter((w) => Number.isFinite(w?.remaining_percent)
+    && w.remaining_percent >= 0 && w.remaining_percent <= 100);
+}
+
 function updateAiBadges(settings, balances) {
-  const mode = settings?.llm_provider || "google_hybrid";
-  const claudeWin = balances?.claude_google?.windows || [];
-  const claudeOk = balances?.claude_google?.status === "ok" && claudeWin.every((w) => (w.remaining_percent ?? 0) >= 10);
-  const gemWin = balances?.gemini?.windows || [];
-  const gemMin = gemWin.length ? Math.min(...gemWin.map((w) => w.remaining_percent ?? 100)) : null;
-  const label = mode === "google_hybrid" && claudeOk ? "Google + Claude vía Google" : "Google Gemini · Auto";
-  const askEl = $("#ask-model-label");
-  if (askEl) askEl.textContent = label;
-  const trEl = $("#trade-model-label");
-  if (trEl) trEl.textContent = mode === "google_hybrid" && claudeOk ? "Auto · Opus vía Google / Neon" : "Auto · Google Neon High";
-  const topEl = $("#top-ai-label");
-  if (topEl) topEl.textContent = gemMin != null ? `Google ${gemMin}%` : "Google IA";
-  const dot = $("#top-ai-dot");
-  if (dot) {
-    dot.className = "pulse-dot" + (balances?.status === "not_connected" ? " bad" : gemMin != null && gemMin <= 15 ? " warn" : "");
-  }
+  const smart = settings?.llm_provider === "smart" && settings.chatgpt_enabled === true;
+  const cloud = state.cloud;
+  const claude = settings?.llm_provider === "google_hybrid" && settings.prefer_claude_via_google;
+  const label = cloud ? (state.aiBridgeOnline ? "ChatGPT vía PC disponible" : "Gemini · Nube")
+    : smart ? "Auto · ChatGPT + Google" : claude ? "Auto · Google + Claude" : "Gemini · Auto";
+  $("#ask-model-label").textContent = label;
+  $("#trade-model-label").textContent = label;
+  const windows = quotaWindows(smart ? codexBalance(balances) : balances?.gemini);
+  const remaining = windows.length && !cloud ? Math.min(...windows.map((w) => w.remaining_percent)) : null;
+  const title = smart ? "ChatGPT" : "Gemini";
+  $("#top-ai-label").textContent = cloud ? label : remaining == null ? title : `${title} ${remaining}%`;
+  $("#top-ai-dot").className = "pulse-dot" + (remaining != null && remaining <= 15 ? " warn"
+    : !smart && !cloud && balances?.status === "not_connected" ? " bad" : "");
 }
 
 // ------------------------------------------------------------------ detalle
@@ -1852,6 +1914,7 @@ function renderModal() {
               : `<p class="muted" style="margin:0;font-size:13px">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p>`;
           tabBody = `<div class="mtab-pane">
             ${identRow}
+            ${identificationHTML(ai)}
             ${decisionBox}
             ${buyPlanCompactHTML(l)}
             ${ai ? `<div class="lists">${list("A favor", (ai.pros || []).slice(0, 4), "pros")}${list("En contra", (ai.cons || []).slice(0, 4), "cons")}</div>` : ""}
@@ -2056,17 +2119,68 @@ function renderJobDrawer(data) {
   }
 }
 
+function paintMobile(info) {
+  const panel = $("#mobile-radar");
+  panel.classList.toggle("hidden", !state.cloud || state.market !== "local");
+  if (!state.cloud) return;
+  const job = info?.job;
+  const { status, kind, result } = job || {};
+  const waiting = status === "queued" || status === "reserved";
+  const busy = waiting || status === "running";
+  const title = { refresh: "Buscar nuevas", recheck: "Revisar vigentes", identify: "Investigar" }[kind] || "";
+  const detail = kind === "identify" ? (result?.reviewed || 0) + " revisadas"
+    : kind === "recheck" ? (result?.fb_checked || 0) + " revisadas" : (result?.new || 0) + " nuevas";
+  const pc = info?.online ? "PC disponible" : "Abre la versión actualizada en tu PC y activa la búsqueda móvil en Ajustes.";
+  const texts = {
+    queued: title + " en cola hasta 12 h. " + pc, reserved: "El PC está tomando la solicitud…",
+    running: title + " en curso en el PC…", done: title + " · " + detail + " · lista sincronizada.",
+    error: "La tarea no se completó. Revisa la actividad en el PC.",
+    expired: "La solicitud venció. Revisa la conexión del PC y vuelve a intentarlo.",
+    blocked: "Facebook bloqueó la búsqueda. Revisa la sesión en tu PC.",
+    partial: "Actualización parcial · " + detail + ". Revisa la actividad en el PC.",
+  };
+  $("#pc-status").textContent = texts[status] || pc;
+  $$("[data-mobile]").forEach((b) => {
+    if (b.dataset.mobile === "cancel") b.classList.toggle("hidden", !waiting);
+    else b.disabled = busy;
+  });
+  $("#scout-run").disabled = busy || state.jobRunning;
+}
+
+async function mobileRequest(kind) {
+  try {
+    state.mobile = await api("/api/mobile/request", { method: "POST", body: { kind } });
+    paintMobile(state.mobile);
+    if (kind === "identify") toast("Revisión solicitada al PC.");
+  } catch (e) { toast(e.message, true); }
+}
+
 async function pollJob() {
   clearTimeout(pollTimer);
   if (!state.authenticated) return;
   let data;
   try { data = await api("/api/job"); } catch { if (state.authenticated) pollTimer = setTimeout(pollJob, 4000); return; }
+  if (!state.authenticated) return;
+  if (state.cloud && data.mobile) {
+    const job = data.mobile.job;
+    const finished = job && ["done", "partial", "blocked"].includes(job.status)
+      && (!state.mobile || state.mobile.job?.id !== job.id || state.mobile.job?.status !== job.status);
+    const hadState = Boolean(state.mobile);
+    state.mobile = data.mobile;
+    paintMobile(state.mobile);
+    if (state.aiBridgeOnline !== !!data.ai_bridge_online) {
+      state.aiBridgeOnline = !!data.ai_bridge_online;
+      updateAiBadges(state.money, state.balances);
+    }
+    if (hadState && finished && isDealsView()) loadDeals({ revalidate: true });
+  }
   state.lastJobData = data;
   const job = data.current;
   const wasRunning = state.jobRunning;
   state.jobRunning = job?.status === "running";
   if (state.jobRunning && !wasRunning) state.jobViewIdx = -1;
   $("#btn-refresh").disabled = state.jobRunning;
+  if (!state.cloud) $("#scout-run").disabled = state.jobRunning;
   const syncBtn = $("#btn-sync-freshness");
   if (syncBtn) syncBtn.disabled = state.jobRunning;
   renderJobDrawer(data);
@@ -2081,7 +2195,7 @@ async function pollJob() {
     if (isDealsView() && Date.now() - (pollJob._lastReload || 0) > 4000) {
       pollJob._lastReload = Date.now();
       const modalOpen = !$("#modal")?.classList.contains("hidden");
-      if (!modalOpen && window.scrollY < 450) loadDeals({ forceNetwork: true });
+      if (!modalOpen && window.scrollY < 450) loadDeals({ revalidate: true });
       else loadStats(state.market, { forceNetwork: true }).catch(() => {});
     }
     if (state.view === "imports" && Date.now() - (pollJob._lastImportReload || 0) > 3000) {
@@ -2091,7 +2205,7 @@ async function pollJob() {
     pollTimer = setTimeout(pollJob, 1500);
   } else {
     if (wasRunning) {
-      if (isDealsView()) loadDeals({ forceNetwork: true });
+      if (isDealsView()) loadDeals({ revalidate: true });
       if (state.view === "searches") loadSearches();
       if (state.view === "setup") loadSetup();
       if (state.view === "imports") loadImports();
@@ -2103,6 +2217,7 @@ async function pollJob() {
       const r = job?.result || {};
       if (job?.status === "error") toast(r.error || "La tarea falló", true);
       else if (r.claude_error) toast(`${r.found ?? 0} avisos encontrados (${r.new ?? 0} nuevos), pero la IA no pudo analizarlos.`, true);
+      else if (job?.kind === "identify") toast((r.reviewed || 0) + " revisadas · " + (r.identified || 0) + " identificadas · " + (r.priced || 0) + " tasadas");
       else if (job?.kind === "sync") toast(`☁ Sincronizado con la nube (${r.pushed_listings ?? 0} avisos, ${r.pushed_photos ?? 0} fotos).`);
       else if (job?.kind === "market_study") toast(`📊 Estudio de mercado actualizado (${r.updated_segments ?? 0} segmentos calibrados) y precios recalculados ✓`);
       else if (job?.kind === "reprice") toast(r.fair_price_clp ? `💼 Economista: precio justo actualizado a ${clp(r.fair_price_clp)} ✓` : "💼 Economista terminó la re-tasación ✓");
@@ -2198,6 +2313,10 @@ function applySettingsForm(s) {
       if (!el) continue;
       if (el.type === "checkbox") el.checked = !!v; else el.value = v;
     }
+    if (s.llm_provider === "smart" && s.chatgpt_enabled !== true) f.elements.llm_provider.value = "google_hybrid";
+    f.elements.mobile_refresh_enabled.checked = s.mobile_refresh_enabled === true;
+    f.elements.cloud_ai_bridge.checked = s.cloud_ai_bridge === true;
+    updateProviderControls();
     const t = f.elements.trade_max_clp;
     if (t) {
       t.readOnly = !!s.trade_auto;
@@ -2402,44 +2521,54 @@ async function loadModelLibrary() {
   }
 }
 
+let balancesSeq = 0;
 async function loadProviderBalances(refresh = false) {
+  if (state.cloud) return;
+  const seq = ++balancesSeq;
   const box = $("#provider-balances");
   const button = $("#btn-refresh-balances");
   if (refresh && button) button.disabled = true;
-  if (box) box.innerHTML = '<div class="balance-empty">Consultando cuota de Google…</div>';
+  if (box && !state.balances) box.innerHTML = '<div class="balance-empty">Consultando cuotas…</div>';
   try {
     const data = await api("/api/provider-balances" + (refresh ? "?refresh=true" : ""));
+    if (seq !== balancesSeq || state.cloud || !state.authenticated) return;
     state.balances = data;
     updateAiBadges(state.money, data);
     if (!box) return;
-    const providers = [data.gemini, data.claude_google, ...(data.legacy || [])].filter(Boolean);
+    const codex = codexBalance(data) || { provider: "ChatGPT · Codex", status: "unavailable" };
+    const providers = [codex, data.gemini, data.claude_google, ...(data.legacy || [])].filter(Boolean);
     box.innerHTML = providers.map((provider) => {
-      const windows = (provider.windows || []).map((window) => {
-        const remaining = Math.max(0, Math.min(100, Number(window.remaining_percent) || 0));
-        const used = Math.max(0, Math.min(100, Number(window.used_percent) || 0));
+      const windows = quotaWindows(provider).map((window) => {
+        const remaining = window.remaining_percent;
+        const used = 100 - remaining;
         const reset = window.resets_at ? new Date(window.resets_at) : null;
         const resetText = reset && !Number.isNaN(reset.getTime())
           ? "Se renueva " + reset.toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" })
           : "Renovación no informada";
-        const tip = `${window.label}: ${remaining}% disponible · ${used}% usado. ${resetText}.`;
+        const tip = `${window.label} · ${remaining}% disponible · ${used}% usado. ${resetText}.`;
         const low = remaining <= 12 ? " low" : "";
-        return `<div class="balance-window" title="${esc(tip)}">
+        return `<div class="balance-window" title="${esc(tip)}" tabindex="0">
           <div class="balance-window-head"><span>${esc(window.label)}</span><b>${remaining}% disponible</b></div>
-          <div class="balance-track" role="progressbar" aria-label="${esc(window.label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${remaining}"><div class="balance-fill${low}" style="width:${remaining}%"></div></div>
+          <div class="balance-track" role="progressbar" aria-label="${esc(provider.provider)} · ${esc(window.label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${remaining}" aria-valuetext="${esc(tip)}"><div class="balance-fill${low}" style="width:${remaining}%"></div></div>
           <div class="balance-reset">${esc(resetText)}</div>
         </div>`;
       }).join("");
       const plan = provider.plan ? `<span class="balance-plan">${esc(provider.plan)}</span>` : "";
-      const stateText = provider.status === "ok"
-        ? windows || '<div class="balance-empty">Sin ventanas de cuota reportadas.</div>'
-        : `<div class="balance-empty">${esc(provider.message || "Cuota no disponible.")}</div>`;
-      return `<article class="balance-provider"><header><b>${esc(provider.provider)}</b>${plan}</header>${stateText}</article>`;
-    }).join("") + `<div class="balance-updated">Actualizado ${new Date(data.updated_at).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" })}</div>`;
+      const stateText = windows || `<div class="balance-empty">${esc(provider.message || "Cuota no disponible.")}</div>`;
+      const stamp = provider.updated_at || (provider === codex ? null : data.updated_at);
+      const lastRead = windows && stamp && Number.isFinite(Date.parse(stamp))
+        ? `<div class="balance-updated">Última lectura · ${new Date(stamp).toLocaleString("es-CL", { dateStyle: "short", timeStyle: "short" })}</div>`
+        : "";
+      return `<article class="balance-provider"><header><b>${esc(provider.provider)}</b>${plan}</header>${stateText}${lastRead}</article>`;
+    }).join("");
   } catch (error) {
-    if (box) box.innerHTML = `<div class="balance-empty">No pude leer la cuota. ${esc(error.message || "Revisa Antigravity CLI.")}</div>`;
+    if (seq !== balancesSeq) return;
+    state.balances = null;
+    updateAiBadges(state.money, null);
+    if (box) box.innerHTML = '<div class="balance-empty">No se pudieron consultar las cuotas.</div>';
     if (refresh) throw error;
   } finally {
-    if (refresh && button) button.disabled = false;
+    if (seq === balancesSeq && button) button.disabled = false;
   }
 }
 
@@ -2447,7 +2576,7 @@ async function refreshAiStatus() {
   const box = $("#ai-status");
   if (!box) return;
   box.className = "claude-status";
-  box.textContent = "Comprobando sesión de Google…";
+  box.textContent = state.cloud ? "Comprobando Gemini…" : "Comprobando sesión de Google…";
   const r = await api("/api/ai/status");
   box.className = "claude-status " + (r.connected ? "ok" : "err");
   box.textContent = (r.connected ? "✓ " : "✕ ") + r.message;
@@ -2613,6 +2742,21 @@ function bind() {
     }
   });
 
+  $("#scout-open").addEventListener("click", () => $('#rank-tabs [data-tab="descubrir"]').click());
+  $("#scout-run").addEventListener("click", () => state.cloud ? mobileRequest("identify") : startJob("/api/scout"));
+  $$("[data-mobile]").forEach((button) => button.addEventListener("click", () => mobileRequest(button.dataset.mobile)));
+  $("#reload-radar").addEventListener("click", async (e) => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    button.textContent = "Actualizando…";
+    try { await loadDeals({ revalidate: true }); }
+    finally { button.disabled = false; button.textContent = "Actualizar lista"; }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !state.authenticated || !state.booted || !state.cloud) return;
+    loadRuntime().catch(() => {});
+    if (isDealsView()) loadDeals({ revalidate: true });
+  });
   $("#btn-refresh").addEventListener("click", () => startJob("/api/refresh"));
   $("#btn-rank").addEventListener("click", () => startJob("/api/rank", { scope: state.market }));
   $("#btn-activity")?.addEventListener("click", () => toggleActivityDrawer());
@@ -2659,7 +2803,7 @@ function bind() {
     $(id).addEventListener("change", (e) => { state.filters[key] = e.target.value; loadDeals(); });
   $("#rank-tabs").addEventListener("keydown", (e) => {
     if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
-    const tabs = [...e.currentTarget.children];
+    const tabs = [...e.currentTarget.children].filter((b) => !b.hidden);
     const index = tabs.indexOf(e.target);
     if (index < 0) return;
     e.preventDefault();
@@ -3093,27 +3237,44 @@ function bind() {
   $("#search-cancel").addEventListener("click", () => fillSearchForm(null));
 
   // ajustes
+  $("#settings-form").elements.llm_provider.addEventListener("change", updateProviderControls);
   $("#settings-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target, body = {};
-    if (f.querySelector('[type="submit"]').disabled) return;
+    const save = f.querySelector('[type="submit"]');
+    if (save.disabled) return;
     for (const el of f.elements) {
-      if (!el.name) continue;
+      if (!el.name || (state.cloud && el.closest("[data-pc-preferences]"))) continue;
       body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     }
-    const before = await api("/api/settings");
-    state.money = await api("/api/settings", { method: "PUT", body });
+    if (!state.cloud) {
+      body.chatgpt_enabled = body.llm_provider === "smart";
+      body.cloud_ai_bridge = body.chatgpt_enabled && body.cloud_ai_bridge;
+    }
+    const before = state.money || {};
+    save.disabled = true;
+    try {
+      state.money = await api("/api/settings", { method: "PUT", body });
+    } catch (err) {
+      $("#settings-saved").textContent = "No se guardaron los ajustes.";
+      toast(err.message, true);
+      return;
+    } finally {
+      save.disabled = false;
+    }
     cacheSet("settings", state.money);
+    updateAiBadges(state.money, state.balances);
+    if (!state.cloud) loadProviderBalances(true).catch(() => {});
     api("/api/app").then(applyRuntimeMode).catch(() => {});
     $("#settings-saved").textContent = "Guardado ✓";
     setTimeout(() => ($("#settings-saved").textContent = ""), 2500);
-    if (!state.cloud && before.buyer_profile.trim() !== body.buyer_profile.trim()
+    if (!state.cloud && (before.buyer_profile || "").trim() !== body.buyer_profile.trim()
       && confirm("Cambiaste tu perfil. ¿Vuelvo a puntuar todos los avisos con IA? Usa cuota de tus planes. Si dices que no, el perfil nuevo se aplica solo a los avisos que lleguen."))
       startJob("/api/rank", { all: true });
   });
   $("#btn-ai-check").addEventListener("click", async () => {
     const box = $("#ai-status");
-    box.className = "claude-status"; box.textContent = "Probando Google Antigravity CLI…";
+    box.className = "claude-status"; box.textContent = state.cloud ? "Probando Gemini…" : "Probando Google Antigravity CLI…";
     try {
       const r = await api("/api/ai/check");
       box.className = "claude-status " + (r.ok ? "ok" : "err");
@@ -3141,7 +3302,7 @@ function bind() {
   $("#btn-market-study")?.addEventListener("click", () => startJob("/api/market-study/run"));
   $("#btn-market-report")?.addEventListener("click", () => openMarketStudyModal());
   $("#btn-rerank-all").addEventListener("click", () => {
-    if (confirm("Esto vuelve a analizar todos los avisos visibles con tu plan Google. ¿Seguir?"))
+    if (confirm("Esto vuelve a analizar todos los avisos visibles con los proveedores de IA configurados. ¿Seguir?"))
       startJob("/api/rank", { all: true });
   });
 }
@@ -3321,14 +3482,16 @@ function watchDesktopCaptures() {
   }, 5000);
 }
 
-function loadRuntime() {
-  return apiCached("app_info", "/api/app", {
-    onCached: applyRuntimeMode,
-    onFresh(info) {
-      applyRuntimeMode(info);
-      watchDesktopCaptures();
-    },
+async function loadRuntime() {
+  const result = await apiCached("app_info", "/api/app", {
+    onCached: (info) => applyRuntimeMode({ ...info, ai_bridge_online: false }),
   });
+  // Una copia antigua no acredita que el PC siga disponible. Un 304 sí la revalida.
+  if (!result.superseded && !result.fromOfflineCache) {
+    applyRuntimeMode(result.data);
+    watchDesktopCaptures();
+  }
+  return result;
 }
 
 async function startApp() {
@@ -3734,7 +3897,7 @@ function roleHTML(r, i, n, gs) {
             ${m.publicadas?.length ? `<div class="reco-ads">${m.publicadas.map((a) => `<button class="reco-ad" data-open="${esc(a.id)}">● Publicada: ${clp(a.price)}${a.score != null ? ` · ${Math.round(a.score)} pts` : ""}</button>`).join("")}</div>`
               : `<a class="reco-search" href="https://www.facebook.com/marketplace/${esc(state.money?.fb_city || "santiago")}/search/?query=${encodeURIComponent(m.buscar || `${m.marca} ${m.modelo}`)}" target="_blank" rel="noopener">Buscar en Marketplace ↗</a>`}
           </div>`).join("")}</div>`).join("")}</div>
-        ${rec.nota ? `<p class="muted role-note">💡 ${esc(rec.nota)}</p>` : ""}` : `<p class="muted" style="font-size:13px">Pulsa «Recomendar»: Google IA arma una lista por nivel según tu perfil y tu setup. Los precios los corrige el Hub con datos reales.</p>`}
+        ${rec.nota ? `<p class="muted role-note">💡 ${esc(rec.nota)}</p>` : ""}` : `<p class="muted" style="font-size:13px">Pulsa «Recomendar» para ver opciones por nivel según tu perfil y tus guitarras. El Hub ajusta los precios con datos reales.</p>`}
     </div>
   </section>`;
 }

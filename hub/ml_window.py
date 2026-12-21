@@ -197,9 +197,24 @@ def open_window(url: str | None = None) -> None:
             _window.load_url(url)
             return
         win = webview.create_window(TITLE, url, width=1240, height=860, min_size=(800, 600))
+        win.events.before_show += center
         win.events.loaded += _on_loaded
         win.events.closed += _on_closed
         _window = win
+
+
+def center(window) -> None:
+    """pywebview pide centrar cuando Windows ya ubicó la ventana y queda a la izquierda. Se centra justo antes de mostrarla."""
+    try:
+        from System.Drawing import Point, Size
+        from System.Windows.Forms import Cursor, Screen
+
+        form, area = window.native, Screen.FromPoint(Cursor.Position).WorkingArea
+        width, height = min(form.Width, area.Width), min(form.Height, area.Height)
+        form.Size = Size(width, height)
+        form.Location = Point(area.X + (area.Width - width) // 2, area.Y + (area.Height - height) // 2)
+    except Exception as exc:  # sin centrar la ventana sirve igual
+        print(f"No se pudo centrar la ventana: {exc!r}")
 
 
 def close() -> None:

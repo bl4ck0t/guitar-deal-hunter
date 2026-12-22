@@ -1374,7 +1374,10 @@ def ml_open(body: MlBody, request: Request) -> dict:
         target = "https://listado.mercadolibre.cl/instrumentos/guitarras/electricas/usado/"
     elif not ml_window.allowed(target):
         raise HTTPException(400, "Solo se abre Mercado Libre Chile.")
-    webbrowser.open(target)
+    if open_ml is not None:  # la ventana de la app guarda sola cada página; Chrome necesita la extensión
+        open_ml(target)
+    else:
+        webbrowser.open(target)
     return {"ok": True, "url": target}
 
 

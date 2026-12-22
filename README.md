@@ -77,7 +77,7 @@ La pestaña **Importación** reúne guitarras usadas de **Reverb**, **Sweetwater
 
 ### Mercado Libre
 
-Mercado Libre pide iniciar sesión a las visitas automáticas, así que el Hub no lo busca solo: navegas tú desde **Búsquedas → Abrir ML** (o con la extensión de Chrome) y el Hub guarda lo que ves y lo puntúa mientras navegas.
+Mercado Libre pide iniciar sesión a las visitas automáticas, así que el Hub no lo busca solo: navegas tú con el botón **↻ Mercado Libre** de la portada o desde **Búsquedas** (o con la extensión de Chrome) y el Hub guarda lo que ves y lo puntúa mientras navegas.
 
 ## Estructura
 

@@ -40,14 +40,18 @@ def item_url(item_id: str) -> str:
     return f"https://www.facebook.com/marketplace/item/{item_id}/"
 
 
-def search_url(query: str, city: str, min_price: int | None, max_price: int | None) -> str:
-    params = {"query": query, "exact": "false", "sortBy": "creation_time_descend",
-              "itemCondition": "used_like_new,used_good,used_fair"}
+def search_url(query: str, city: str, min_price: int | None, max_price: int | None, *, used: bool = True) -> str:
+    """Sin query, la categoría de instrumentos. used=False incluye avisos sin estado o marcados como nuevos."""
+    params = {"sortBy": "creation_time_descend"}
+    if query:
+        params.update(query=query, exact="false")
+    if used and query:
+        params["itemCondition"] = "used_like_new,used_good,used_fair"
     if min_price:
         params["minPrice"] = str(min_price)
     if max_price:
         params["maxPrice"] = str(max_price)
-    return f"https://www.facebook.com/marketplace/{city}/search/?" + urlencode(params)
+    return f"https://www.facebook.com/marketplace/{city}/{'search' if query else 'instruments'}/?" + urlencode(params)
 
 
 # ------------------------------------------------------------------ parsers
@@ -217,24 +221,45 @@ def search(query: str, *, settings: dict, deep: bool = False) -> list[dict]:
         found = await _read_results(page, search_url(query, city, None, None))
         if not found:
             return []
-        if deep and len(found) >= PAGE_CAP:
-            queue = list(PRICE_BANDS)
-
-            async def tab(p):
-                while queue:
-                    url = search_url(query, city, *queue.pop(0))
-                    try:
-                        found.update(await _read_results(p, url))
-                    except SourceBlocked:
-                        raise
-                    except Exception:  # un tramo que no carga no bota lo demás
-                        continue
-
-            pages = [page] + [await page.context.new_page() for _ in range(TABS - 1)]
-            await asyncio.gather(*(tab(p) for p in pages))
+        if len(found) < PAGE_CAP:  # hay espacio: sumar los que no indican estado, que el filtro de usados esconde
+            urls = [search_url(query, city, None, None, used=False)]
+        else:
+            urls = [search_url(query, city, *band) for band in PRICE_BANDS] if deep else []
+        await _read_all(page, urls, found)
         return list(found.values())
 
     return run_in_browser_thread(lambda: _with_page(settings.get("headless", True), work))
+
+
+def recent(*, settings: dict) -> list[dict]:
+    """Lo último de la categoría de instrumentos, con cualquier título: atrapa lo que las búsquedas por nombre no devuelven.
+    Los tramos parten donde hay guitarras de interés; el primero, sin precio, trae lo recién publicado."""
+    city = settings.get("fb_city") or "santiago"
+
+    async def work(page):
+        found: dict[str, dict] = {}
+        bands = [(None, None)] + [b for b in PRICE_BANDS if (b[0] or 0) >= 350_000]
+        await _read_all(page, [search_url("", city, *b) for b in bands], found)
+        return list(found.values())
+
+    return run_in_browser_thread(lambda: _with_page(settings.get("headless", True), work))
+
+
+async def _read_all(page, urls: list[str], found: dict[str, dict]) -> None:
+    queue = list(urls)
+
+    async def tab(p):
+        while queue:
+            url = queue.pop(0)
+            try:
+                found.update(await _read_results(p, url))
+            except SourceBlocked:
+                raise
+            except Exception:  # un tramo que no carga no bota lo demás
+                continue
+
+    pages = [page] + [await page.context.new_page() for _ in range(min(TABS, len(urls)) - 1)]
+    await asyncio.gather(*(tab(p) for p in pages))
 
 
 async def _read_results(page, url: str, scrolls: int = 4) -> dict[str, dict]:

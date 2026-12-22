@@ -454,6 +454,7 @@ function syncMarketChrome() {
     b.classList.toggle("on", on);
     b.setAttribute("aria-selected", String(on));
   });
+  $("#btn-ml-top").classList.toggle("hidden", !state.desktop || m === "international");
   $("#btn-goto-imports").classList.toggle("hidden", !state.internationalEnabled || m !== "international");
   const syncBtn = $("#btn-sync-freshness");
   if (syncBtn) {
@@ -1280,7 +1281,7 @@ function renderGrid() {
        pegar un enlace de cualquier tienda extranjera o capturar páginas con la extensión.</p>
        <p><button type="button" class="btn primary" data-goto="imports">＋ Buscar o importar guitarras</button></p>`
     : `<div class="big">🎸</div><h3>Aún no hay avisos locales</h3>
-       <p>Pulsa <b>Buscar ahora</b> para revisar Facebook Marketplace y Mercado Libre en Chile.</p>`;
+       <p>Pulsa <b>Buscar ahora</b> para revisar Facebook Marketplace. Mercado Libre se actualiza con su propio botón, porque pide tu sesión.</p>`;
 }
 
 async function toggleListing(id, field) {
@@ -2247,11 +2248,18 @@ async function startJob(path, body = {}) {
   } catch (e) { toast(e.message, true); }
 }
 
-// ------------------------------------------------------------------ Mercado Libre (abre en Chrome como Facebook)
+// ------------------------------------------------------------------ Mercado Libre (ventana propia en la app; pestaña fuera de ella)
 const ML_DEFAULT_URL = "https://listado.mercadolibre.cl/instrumentos/guitarras/electricas/usado/";
 
 async function openMl(url) {
   let target = url || ML_DEFAULT_URL;
+  if (state.desktop) {
+    try {
+      await api("/api/ml/open", { method: "POST", body: { url: target } });
+      toast("Recorre Mercado Libre en la ventana que se abrió: cada página se guarda y se puntúa sola.");
+    } catch (e) { toast(e.message, true); }
+    return;
+  }
   if (target === "__stale__") {
     try {
       const next = await api("/api/ml/next-stale");
@@ -2619,6 +2627,13 @@ function bind() {
     if (b) setView(b.dataset.market);
   });
   $("#btn-ml").addEventListener("click", () => openMl());
+  $("#btn-ml-top").addEventListener("click", () => openMl());
+  $("#search-list").addEventListener("click", (e) => {
+    const link = e.target.closest('a[href^="https://listado.mercadolibre.cl/"]');
+    if (!link || !state.desktop) return;
+    e.preventDefault();
+    openMl(link.href);
+  });
   $("#btn-ml-stale")?.addEventListener("click", () => openMl("__stale__"));
   $("#import-custom-q").addEventListener("input", importLinks);
   for (const id of ["#import-min", "#import-max", "#import-region"]) {

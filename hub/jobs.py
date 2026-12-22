@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from typing import Callable
 
-from . import config, db, fichas, imports, market_study, model_cache, ranker, scoring, sync
+from . import config, db, fichas, imports, market_study, model_cache, ranker, relevance, scoring, sync
 from .photos import fetch_cached
 from .scrapers import SCRAPERS, SourceBlocked
 from .scrapers.common import Cancelled
@@ -1015,10 +1015,12 @@ def _needs_deep(last_run: str | None) -> bool:
     return not last_run or (datetime.now(timezone.utc) - datetime.fromisoformat(last_run)).total_seconds() > 86400
 
 
-def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, auto_sync: bool = True) -> dict:
+def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, auto_sync: bool = True,
+            recent: bool | None = None) -> dict:
     """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
     settings = db.get_settings()
     searches = [s for s in db.list_searches() if s["enabled"] and (not search_ids or s["id"] in search_ids)]
+    searches.sort(key=lambda s: s["last_run"] or "")  # primero las atrasadas: si la pasada se corta, ninguna queda siempre al final
     totals = {
         "found": 0,
         "new": 0,
@@ -1080,6 +1082,26 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
             time.sleep(1)  # ritmo amable entre consultas
         db.mark_search_run(s["id"], res)
 
+    fb = SCRAPERS.get("facebook")
+    if (recent if recent is not None else not search_ids) and fb and "facebook" not in totals["blocked"] \
+            and any("facebook" in s["sources"] for s in searches):
+        log("Revisando lo último publicado en Instrumentos…")
+        try:
+            # Solo entra lo que por el título es guitarra: pianos y baterías no llegan ni a la base ni a la IA.
+            items = [i for i in fb.recent(settings=settings) if relevance.classify(i["title"]) == relevance.GUITAR]
+            new = sum(1 for i in items if db.upsert_listing(i)[1])
+            totals["found"] += len(items)
+            totals["new"] += new
+            log(f"  Instrumentos: {len(items)} guitarras ({new} nuevas).")
+        except SourceBlocked as exc:
+            totals["blocked"]["facebook"] = str(exc)
+            log(f"  Facebook: {exc}")
+        except Cancelled:
+            raise
+        except Exception as exc:
+            totals["search_errors"] = totals.get("search_errors", 0) + 1
+            log(f"  Instrumentos: falló ({exc})")
+
     def try_claude(step: Callable[[], int], key: str) -> None:
         if not do_rank or "claude_error" in totals:
             return
@@ -1132,15 +1154,24 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
 
 
 # ---------------------------------------------------------------- auto-refresh
+def _older_than(search: dict, hours: float) -> bool:
+    last = search["last_run"]
+    return not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= hours * 3600
+
+
+def overdue_searches() -> list[int]:
+    """Lo que toca buscar: si la pasada anterior se cortó, solo lo que faltó. Media ventana de margen para no partirla."""
+    hours = float(db.get_settings().get("auto_refresh_hours") or 0)
+    return [s["id"] for s in db.list_searches() if s["enabled"] and _older_than(s, hours / 2)]
+
+
 def autopilot_due() -> bool:
     s = db.get_settings()
     hours = float(s.get("auto_refresh_hours") or 0)
     if not s.get("autopilot") or hours <= 0 or not any(x["enabled"] for x in db.list_searches()):
         return False
-    if any(x["enabled"] and not x["last_run"] for x in db.list_searches()):  # búsqueda nueva o modificada
-        return True
-    last = db.stats()["last_run"]
-    return not last or (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() >= hours * 3600
+    # Cada búsqueda por separado: una pasada cortada a la mitad no cuenta como hecha.
+    return any(x["enabled"] and _older_than(x, hours) for x in db.list_searches())
 
 
 def scheduler_loop() -> None:
@@ -1156,7 +1187,7 @@ def scheduler_loop() -> None:
                 if autopilot_due() and time.time() - last_try > 900:
                     last_try = time.time()
                     last_freshness = time.time()
-                    start("refresh", "Piloto automático", lambda log: refresh(log))
+                    start("refresh", "Piloto automático", lambda log: refresh(log, overdue_searches(), recent=True))
                 elif time.time() - last_freshness > 5400 and db.get_settings().get("autopilot") and (
                         db.listings_to_recheck("facebook", limit=1)
                         or (config.INTERNATIONAL_ENABLED and db.stale_reverb_listings(max_age_hours=6, limit=1))):

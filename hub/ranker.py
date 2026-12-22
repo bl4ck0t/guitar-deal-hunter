@@ -32,6 +32,7 @@ from . import scoring
 from .config import LEGACY_MODEL_MAP
 from .photos import size as photo_size
 
+VERIFY_SIDE = 768  # el evaluador mira conjunto y construcción; quien cuenta cuerdas o resuelve una duda recibe las fotos completas
 MAX_PHOTOS = 10  # la espalda, el clavijero y la hoja de especificaciones suelen venir al final
 VERDICTS = ["ganga", "muy_buena", "buena", "precio_justo", "cara", "sospechosa", "sin_datos", "no_es_guitarra"]
 
@@ -762,7 +763,7 @@ def _call_codex(stdin: str, *, model: str, system: str, schema: dict | None = No
         timed_out = threading.Event()
         timer = threading.Timer(timeout, lambda: (timed_out.set(), proc.kill()))
         timer.start()
-        quota_error = False
+        quota_error, usage = False, {}
         try:
             try:
                 proc.stdin.write(full_prompt)
@@ -778,6 +779,7 @@ def _call_codex(stdin: str, *, model: str, system: str, schema: dict | None = No
                 except json.JSONDecodeError:
                     continue
                 if isinstance(event, dict) and event.get("type") in ("thread.started", "turn.started", "turn.completed"):
+                    usage = event.get("usage") or usage
                     actual = event.get("model")
                     if isinstance(actual, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", actual):
                         codex_model = actual
@@ -795,7 +797,7 @@ def _call_codex(stdin: str, *, model: str, system: str, schema: dict | None = No
             if quota_error:
                 raise ClaudeError("Cuota de ChatGPT agotada temporalmente.")
             raise ClaudeError(f"Codex CLI terminó sin respuesta (código {proc.returncode}).")
-        result = {"type": "result", "result": output, "_provider": "chatgpt", "_model": codex_model or "Codex automático"}
+        result = {"type": "result", "result": output, "_provider": "chatgpt", "_model": codex_model or "Codex automático", "usage": usage}
         if schema:
             result["structured_output"] = _structured(result)
             if not isinstance(result["structured_output"], dict) or not all(
@@ -1068,12 +1070,13 @@ def _call_gemini_api(
 # Lo masivo parte por lo más barato. Quien evalúa y quien decide son de proveedores distintos, así uno revisa al otro.
 _BULK = (("gemini", ""), ("claude", "haiku"), ("gpt", ""))
 _EYES = (("gemini", ""), ("claude", "sonnet"), ("gpt", ""))
+_WEB = (("gemini", ""), ("claude", "haiku"))  # la búsqueda manda y el programa comprueba cada cifra: el modelo grande halló lo mismo al doble de costo
 _CRITIC = (("claude", "sonnet"), ("gpt", ""), ("gemini", ""))
 _JUDGE = (("gpt", ""), ("claude", "opus"), ("gemini", ""))
 _ADVISOR = (("gpt", ""), ("claude", "sonnet"), ("gemini", ""))
 PLAN = {
     "quick": _BULK, "cover": _BULK, "observe": _BULK, "seller_msg": _BULK, "parse": _BULK,
-    "research": _EYES, "price": _EYES, "observer": _EYES, "count": _EYES,
+    "research": _WEB, "price": _WEB, "observer": _EYES, "count": _EYES,
     "verify": _CRITIC, "look": _CRITIC, "explain": _CRITIC,
     "final": _JUDGE, "identify": _ADVISOR, "ask": _ADVISOR, "reco": _ADVISOR,
     "ping": (("gemini", ""),),
@@ -1107,6 +1110,34 @@ def _steps(task: str, cfg: dict, tools: str, only: tuple[str, ...] = ()) -> list
     if _claude_low():
         steps.sort(key=lambda s: s[0] == "claude")
     return steps
+
+
+def web_quota(cfg: dict) -> str:
+    """Quién paga hoy las búsquedas en internet, que es lo más caro: "ok" Google, "scarce" tu plan de Claude, "none" nadie."""
+    if cfg.get("llm_provider") != "smart":
+        return "ok"
+    from . import provider_balances
+    if time.monotonic() >= _gemini_retry_at and provider_balances.min_remaining("gemini") != 0:
+        return "ok"
+    return "scarce" if cfg.get("claude_enabled") is True and claude_available() and not _claude_low() else "none"
+
+
+def _note_use(task: str, provider: str, result: dict) -> None:
+    """Anota cuánto usó cada agente. Es solo informativo: si falla, la respuesta vale igual."""
+    use = result.get("usage")
+    # Claude resume cada búsqueda en internet con consultas propias: solo aparecen en el detalle por modelo.
+    parts = list((result.get("modelUsage") or {}).values()) or [use]
+
+    def total(*keys: str) -> int:
+        return sum(int(p[k]) for p in parts if isinstance(p, dict) for k in keys if type(p.get(k)) in (int, float))
+
+    try:
+        from . import db
+        db.note_ai_use(task, provider, total("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "prompt_tokens",
+                             "inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens"),
+                       total("output_tokens", "completion_tokens", "outputTokens"))
+    except Exception:
+        pass
 
 
 def codex_available() -> bool:
@@ -1241,6 +1272,7 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
         if stopping.is_set():
             raise ClaudeError("Detenido.")
         if (result := ask[who](alias)) is not None:
+            _note_use(task, who, result)
             return result
     _call_context.label = None
     raise ClaudeError(f"Todos los modelos disponibles fallaron o agotaron cuota. Detalle: {' | '.join(errors[-2:]) or 'en pausa hasta que se renueve la cuota'}")
@@ -1268,6 +1300,9 @@ def _call_claude(stdin: str, *, model: str, system: str, schema: dict | None = N
         cmd += ["--include-partial-messages"]
     env = _clean_env()
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    # Guardar la consulta en caché se cobra hasta el doble y solo sirve si se vuelve a leer. Una consulta suelta no se relee nunca;
+    # la que busca en internet sí, pero en segundos: le basta la caché corta.
+    env["FORCE_PROMPT_CACHING_5M" if tools else "DISABLE_PROMPT_CACHING"] = "1"
     if not thinking:
         env["MAX_THINKING_TOKENS"] = "0"  # tasar un aviso no necesita razonamiento largo: era lo que más demoraba
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -1526,7 +1561,7 @@ PRICE_SYSTEM = """Eres el tasador internacional y de mercado chileno de una app 
 y ojo=con qué versiones se confunde), titulos=cómo la llaman los vendedores, y pregunta=duda puntual, si viene. Tu trabajo es hallar:
 A) a cuánto se vende USADA esa versión exacta en USD; y
 B) cuánto cuesta NUEVA en tienda (en Chile en CLP si existe en stock/catálogo, y/o en EE. UU./Europa en USD como Sweetwater, Thomann, Guitar Center, Musician's Friend) para fijar el techo máximo real del mercado.
-Cómo buscar con WebSearch (2 a 4 búsquedas):
+Cómo buscar con WebSearch: una búsqueda por cada punto, y hasta 2 más solo si aún tienes menos de 3 precios usados de esa versión. Nunca más de 5 en total.
 1) nombre exacto + "used price reverb sold" (incluye también Reverb Price Guide o nombres alternativos mencionados en titulos/ojo, ej. GRG220DEX / GRG220DX);
 2) nombre exacto + "used for sale" + el año actual en Reverb, eBay, Guitar Center Used o Sweetwater Used;
 3) nombre exacto + "precio chile" O "audiomusica" O "sweetwater" para comprobar el precio NUEVA en tienda (CLP en Chile y/o USD afuera). Si el modelo está descontinuado, marca "descontinuada": true.
@@ -1857,7 +1892,7 @@ calculado con avisos reales e internet (puede faltar), y sus fotos, precedidas p
 - base: si valor es un solo número, úsalo tal cual, salvo que este aviso sea claramente otra versión (año, serie u origen) que valga distinto.
 - No pongas como punto en contra la falta de algo que el perfil no exige. El acabado, las pastillas o el estado de la foto mandan al evaluar est.
 - est: según lo que se ve en las fotos y lo que cuenta el aviso.
-Después de "i" agrega "ve":{"cuerdas":6,"puente":"fijo","mastil":"apernado","pastillas":"2 humbuckers tipo EMG"} (cada dato puede ser null).
+Después de "i" agrega "portada":n, el número de la foto que mejor muestra la guitarra ENTERA de frente (nunca la funda, un detalle, la espalda ni un papel), y "ve":{"cuerdas":6,"puente":"fijo","mastil":"apernado","pastillas":"2 humbuckers tipo EMG"} (cada dato puede ser null).
 Agrega al final de cada línea "q":["..."]: 2 o 3 preguntas cortas y concretas para el vendedor sobre lo que falta confirmar."""
 
 
@@ -1894,13 +1929,13 @@ Responde SOLO una línea JSON por aviso (NDJSON, sin markdown), así: {"i":0,"fo
 IS_KINDS = ("guitarra_electrica", "bajo", "acustica", "parte", "equipo", "otro")
 
 
-def pick_covers(batch: list[dict], settings: dict, model: str = "", side: int = 512) -> dict[int, dict]:
+def pick_covers(batch: list[dict], settings: dict, model: str = "", side: int = 512, limit: int = 12) -> dict[int, dict]:
     """Por aviso: número de la mejor foto de portada (1 = la primera) y qué se vende según las fotos. Mira miniaturas: es barato."""
     from .photos import thumb
     content, counts = [], {}
     for i, l in enumerate(batch):
         n = 0
-        for k, url in enumerate((l.get("photos") or [])[:12], 1):
+        for k, url in enumerate((l.get("photos") or [])[:limit], 1):
             data = thumb(url, side)
             if not data:
                 continue
@@ -2264,7 +2299,7 @@ def verify(batch: list[dict], fichas: dict[str, dict], values: dict[str, int | N
     for i, l in enumerate(batch):
         ficha = ficha_text(fichas.get(l["id"]))
         rows.append({**_compact(i, l, 1500), **({"ficha": ficha} if ficha else {}), **({"valor": values[l["id"]]} if values.get(l["id"]) else {})})
-        blocks, good[l["id"]] = _photo_blocks(l, MAX_PHOTOS, f"Aviso i={i}")
+        blocks, good[l["id"]] = _photo_blocks(l, MAX_PHOTOS, f"Aviso i={i}", VERIFY_SIDE)
         content += blocks
 
     def on_row(row: dict) -> None:
@@ -2283,6 +2318,9 @@ def verify(batch: list[dict], fichas: dict[str, dict], values: dict[str, int | N
             drop_unsupported(res, f"{l['title']} {l.get('description') or ''} {l.get('notes') or ''} {json.dumps([rows[i].get('ficha'), seen], ensure_ascii=False)}")
             drop_contradicted(res, seen)
             from . import imports
+            n = row.get("portada")
+            if type(n) is int and 1 <= n <= min(MAX_PHOTOS, len(l.get("photos") or [])):
+                res["portada"] = n
             on_result(l, {**_stamp(imports.apply_scoring(res, l, settings), settings), "verified": 1, "n_photos": good[l["id"]], "seen": seen})
 
     payload = {"perfil": profile(settings), "presupuesto": _budget(settings), "avisos": rows}
@@ -2317,7 +2355,7 @@ def rank_all(listings: list[dict], settings: dict, on_result: Callable[[dict, di
     todo, error = listings, None
     for attempt in range(2):  # segunda vuelta solo para los que faltaron
         batches = [todo[i:i + size] for i in range(0, len(todo), size)]
-        log(f"IA (Google): {len(todo)} avisos en {len(batches)} lotes, {min(workers, len(batches))} a la vez."
+        log(f"IA: {len(todo)} avisos en {len(batches)} lotes, {min(workers, len(batches))} a la vez."
             if attempt == 0 else f"Reintentando {len(todo)} avisos que faltaron…")
         with ThreadPoolExecutor(workers) as pool:
             futures = [pool.submit(_rank_batch, b, settings, on_result) for b in batches]
@@ -2567,14 +2605,17 @@ def rescore_note(listing: dict, thread: list[dict], settings: dict, candidates: 
 SMALL_PHOTO = 400  # lado menor, en píxeles: bajo esto no se distingue un puente ni una pastilla
 
 
-def _photo_blocks(listing: dict, limit: int, label: str) -> tuple[list[dict], int]:
-    """Fotos del aviso listas para Claude, y cuántas tienen tamaño suficiente para juzgar detalles."""
+def _photo_blocks(listing: dict, limit: int, label: str, side: int = 0) -> tuple[list[dict], int]:
+    """Fotos del aviso listas para Claude, y cuántas tienen tamaño suficiente para juzgar detalles. `side` las achica: pagan por superficie."""
+    from .photos import thumb
     blocks, good = [], 0
     for n, url in enumerate((listing.get("photos") or [])[:limit], 1):
         if not (img := _download_image(url)):
             continue
         small = 0 < min(photo_size(base64.b64decode(img[1]))) < SMALL_PHOTO
         good += not small
+        if side and not small and (mini := thumb(url, side)):
+            img = ("image/jpeg", base64.b64encode(mini).decode())
         note = " MINIATURA BORROSA: no sirve para afirmar puente, pastillas ni unión del mástil." if small else ""
         blocks += [{"type": "text", "text": f"{label}, foto {n}:{note}"},
                    {"type": "image", "source": {"type": "base64", "media_type": img[0], "data": img[1]}}]

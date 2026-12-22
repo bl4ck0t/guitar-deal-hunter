@@ -292,8 +292,9 @@ def priced(ficha: dict | None) -> bool:
     return bool(at) and datetime.now(timezone.utc) - datetime.fromisoformat(at) < timedelta(days=45)
 
 
-def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False, *, retry_failed: bool = False) -> None:
-    """Primero se identifica cada modelo; recién entonces se busca el precio de esa versión. Lo que no se pudo identificar no se tasa."""
+def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False, *, retry_failed: bool = False, prices: bool = True) -> None:
+    """Primero se identifica cada modelo; recién entonces se busca el precio de esa versión. Lo que no se pudo identificar no se tasa.
+    Con prices=False queda solo identificado: el precio se busca después, y solo si la guitarra resulta buena."""
     from .equipo import guarded
 
     groups: dict[str, list[dict]] = {}
@@ -315,7 +316,7 @@ def ensure(listings: list[dict], settings: dict, log, only_prices: bool = False,
 
         ranker.parallel(guarded(run_r, log, "Investigador"), [todo[i:i + PER_CALL] for i in range(0, len(todo), PER_CALL)], 3)
         known = db.get_fichas(list(groups))
-    ready = [(k, g) for k, g in groups.items() if (known.get(k) or {}).get("ok") and not priced(known[k])]
+    ready = [(k, g) for k, g in groups.items() if prices and (known.get(k) or {}).get("ok") and not priced(known[k])]
     if ready:
         from . import jobs
         log(f"Tasador: buscando el precio usado de {len(ready)} modelos ya identificados…")

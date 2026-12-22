@@ -6,7 +6,7 @@ import re
 import secrets
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from . import cloud_store
@@ -70,6 +70,13 @@ CREATE TABLE IF NOT EXISTS searches (
 CREATE TABLE IF NOT EXISTS sync_seen (
     id   TEXT PRIMARY KEY,                    -- aviso recibido del PC
     hash TEXT NOT NULL                        -- huella de lo recibido: el PC solo vuelve a subir lo que cambió
+);
+CREATE TABLE IF NOT EXISTS ai_usage (          -- consultas y tokens por día y agente
+    day TEXT, task TEXT, provider TEXT, calls INTEGER DEFAULT 0, tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0,
+    PRIMARY KEY (day, task, provider)
+);
+CREATE TABLE IF NOT EXISTS deep_log (          -- análisis a fondo hechos por el piloto automático
+    id TEXT, day TEXT, at TEXT
 );
 CREATE TABLE IF NOT EXISTS radar_history (
     tag     TEXT PRIMARY KEY,                 -- versión del listado que ya tiene algún celular
@@ -563,7 +570,8 @@ def known_external_ids(source: str) -> set[str]:
 def _settled(row: dict) -> bool:
     """Modelo ya identificado y lejos de interesar: más texto o fotos no cambian la decisión ni justifican cuota."""
     ai = row.get("ai") or {}
-    return bool(ai.get("model") and ai.get("verdict") != "sin_datos" and row.get("ai_score") is not None and row["ai_score"] < 45
+    floor = 60 if ai.get("verified") else 45  # con ficha y fotos ya revisadas hay menos que descubrir
+    return bool(ai.get("model") and ai.get("verdict") != "sin_datos" and row.get("ai_score") is not None and row["ai_score"] < floor
                 and not row.get("favorite") and not row.get("stage"))
 
 
@@ -1214,6 +1222,46 @@ def top_unverified(limit: int, floor: int = 60, scope: str = "") -> list[dict]:
             f"""SELECT * FROM listings WHERE hidden=0 AND {IS_GUITAR} AND {NOT_SOLD}{extra} AND ai_stale=0
                 AND (ai_score>=? OR favorite=1) AND json_extract(ai,'$.parts') IS NOT NULL AND json_extract(ai,'$.verified') IS NULL
                 ORDER BY favorite DESC, ai_score DESC LIMIT ?""", (floor, limit))]
+
+
+def _today() -> str:
+    return datetime.now().strftime("%Y-%m-%d")  # hora del PC: el tope del día se renueva a tu medianoche
+
+
+def note_ai_use(task: str, provider: str, tokens_in: int = 0, tokens_out: int = 0) -> None:
+    with _lock:
+        c = conn()
+        c.execute("""INSERT INTO ai_usage(day, task, provider, calls, tokens_in, tokens_out) VALUES (?,?,?,1,?,?)
+                     ON CONFLICT(day, task, provider) DO UPDATE SET calls=calls+1, tokens_in=tokens_in+excluded.tokens_in,
+                     tokens_out=tokens_out+excluded.tokens_out""", (_today(), task or "otro", provider, int(tokens_in or 0), int(tokens_out or 0)))
+        c.commit()
+
+
+def ai_use(since: str) -> list[dict]:
+    with _lock:
+        return [dict(r) for r in conn().execute(
+            """SELECT task, SUM(calls) calls, SUM(tokens_in) tokens_in, SUM(tokens_out) tokens_out,
+               SUM(CASE WHEN day=? THEN calls ELSE 0 END) calls_today, SUM(CASE WHEN day=? THEN tokens_in+tokens_out ELSE 0 END) tokens_today
+               FROM ai_usage WHERE day>=? GROUP BY task ORDER BY SUM(tokens_in)+5*SUM(tokens_out) DESC""", (_today(), _today(), since))]
+
+
+def log_deep(lid: str) -> None:
+    with _lock:
+        c = conn()
+        c.execute("INSERT INTO deep_log(id, day, at) VALUES (?,?,?)", (lid, _today(), now()))
+        c.execute("DELETE FROM deep_log WHERE day < date('now', '-40 days')")
+        c.commit()
+
+
+def deep_today() -> int:
+    with _lock:
+        return conn().execute("SELECT COUNT(*) FROM deep_log WHERE day=?", (_today(),)).fetchone()[0]
+
+
+def deep_recent(days: int) -> set[str]:
+    with _lock:
+        return {r[0] for r in conn().execute("SELECT id FROM deep_log WHERE at >= ?",
+                                             ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds"),))}
 
 
 def stats(scope: str = "") -> dict:

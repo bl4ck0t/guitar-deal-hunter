@@ -3,9 +3,10 @@
 Cada agente hace una sola cosa y entrega un informe; ninguno es la verdad absoluta:
   filtro        (Haiku, solo texto)  puntúa todo lo nuevo y descarta lo que no sirve           → ranker.rank_all
   fotógrafo     (Haiku, miniaturas)   elige la foto de portada: la guitarra entera, nunca la funda → ranker.pick_covers
-  observador    (Haiku, fotos)       anota lo que se ve, sin saber el modelo                   → ranker.observe
+  cola          (solo código)        ordena por importancia y reparte los análisis a fondo por día → cola.py
+  observador    (Haiku, fotos)       en las candidatas a finalista, anota lo que se ve sin saber el modelo → ranker.observe
   investigador  (Sonnet, internet)   especificaciones del modelo                               → ranker.research
-  tasador       (Sonnet, internet)   después del investigador: precio usado de esa versión     → ranker.price
+  tasador       (Sonnet, internet)   precio usado de esa versión, si puede ser finalista       → ranker.price
   evaluador     (Sonnet, fotos)      junta los informes y pone las partes de la nota           → ranker.verify
   contador      (Sonnet, fotos)      si las fuentes no coinciden en las cuerdas, las cuenta a ciegas foto por foto → ranker.count_strings
   permutas      (Sonnet + Opus)      evaluador de permutas con chat: identifica, investiga, tasa y decide        → trade.py
@@ -25,6 +26,7 @@ from . import config, db, fichas, jobs, ranker, scoring
 
 FINAL_FLOOR = 75
 FACTS = ("cuerdas", "puente", "mastil")
+NO_ANSWER = "No encontró el dato."
 
 
 def guarded(fn: Callable, log, who: str) -> Callable:
@@ -59,7 +61,7 @@ def observe(log, rows: list[dict]) -> None:
     ranker.parallel(guarded(batch, log, "Observador"), [todo[i:i + 3] for i in range(0, len(todo), 3)], 4)
 
 
-def covers(log, rows: list[dict], force: bool = False) -> int:
+def covers(log, rows: list[dict], force: bool = False, limit: int = 12) -> int:
     """El fotógrafo elige la portada de los avisos que se muestran arriba. Se elige una vez por aviso (y de nuevo si cambian sus fotos)."""
     todo = [l for l in rows if l.get("photos") and (force or (len(l["photos"]) > 1 and (l.get("cover") or {}).get("n") != len(l["photos"])))]
     if not todo:
@@ -70,7 +72,7 @@ def covers(log, rows: list[dict], force: bool = False) -> int:
     jobs.progress(0, len(todo), "Eligiendo portadas")
 
     def batch(group: list[dict]) -> None:
-        got = ranker.pick_covers(group, db.get_settings())
+        got = ranker.pick_covers(group, db.get_settings(), limit=limit)
         for i, l in enumerate(group):
             g = got.get(i) or {}
             n = g.get("portada")
@@ -90,13 +92,13 @@ NAMED_THING = re.compile(r"\b(?:es (?:un|una|el|la|solo un|solo una)|son) (?:baj
                          r"controlador de guitar hero|guitarra cl[aá]sica|electroac[uú]stica|ac[uú]stica)\b[^.]{0,40}\bno (?:es|una|guitarra)\b", re.I)
 
 
-def confirm_rejections(log, limit: int = 60, scope: str = "") -> int:
+def confirm_rejections(log, limit: int = 20, scope: str = "") -> int:
     """Claude dijo «no es guitarra eléctrica» solo con el título: el fotógrafo mira las fotos. Si coinciden, se descarta; si la foto
     muestra una guitarra eléctrica, sigue esperando la descripción. Así nunca se bota una guitarra solo por el título."""
     rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai") or {}).get("dijo_no_guitarra") and (l["ai"].get("verdict") == "sin_datos")
             and l.get("photos") and not (l.get("cover") or {}).get("es")][:limit]
     if rows:
-        covers(log, rows, force=True)
+        covers(log, rows, force=True, limit=4)  # para saber qué es bastan unas pocas
     rows = [db.get_listing(l["id"]) for l in rows]
     # Haiku con una sola foto chica a veces ve una guitarra donde hay un bajo: si no coincide con Claude, desempata Sonnet con la foto grande.
     doubt = [l for l in rows if (l.get("cover") or {}).get("es") == "guitarra_electrica"]
@@ -104,7 +106,7 @@ def confirm_rejections(log, limit: int = 60, scope: str = "") -> int:
         log(f"Fotógrafo: {len(doubt)} donde la foto y Claude no coinciden; las mira Sonnet con la foto grande…")
         for k in range(0, len(doubt), 3):
             group = doubt[k:k + 3]
-            got = guarded(lambda g: ranker.pick_covers(g, db.get_settings(), model=db.get_settings().get("claude_model") or "gemini-helium-high", side=1024), log, "Fotógrafo")(group) or {}
+            got = guarded(lambda g: ranker.pick_covers(g, db.get_settings(), model=db.get_settings().get("claude_model") or "gemini-helium-high", side=1024, limit=4), log, "Fotógrafo")(group) or {}
             for i, l in enumerate(group):
                 if (got.get(i) or {}).get("es"):
                     l["cover"] = {**l["cover"], "es": got[i]["es"], "por": "evaluador"}
@@ -121,7 +123,7 @@ def confirm_rejections(log, limit: int = 60, scope: str = "") -> int:
     return n
 
 
-def covers_top(log, limit: int = 40, scope: str = "") -> int:
+def covers_top(log, limit: int = 16, scope: str = "") -> int:
     """Portadas de lo que ves primero: lo que te sirve (60+), tus favoritos y lo que te ofrecen en permuta."""
     rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai_score") or 0) >= 60 or l.get("favorite") or l["source"] == "permuta"]
     rows.sort(key=lambda l: (l["source"] != "permuta", -(l.get("ai_score") or 0)))
@@ -172,7 +174,7 @@ def settle_strings(log, rows: list[dict], sheets: dict[str, dict | None]) -> lis
 def _attend(order: dict, listing: dict, settings: dict) -> dict:
     """Un agente atiende un pedido del orquestador. Devuelve su respuesta y qué cambió."""
     agent, question = order["agente"], order["pregunta"]
-    out = {"agente": agent, "pregunta": question, "respuesta": "No encontró el dato."}
+    out = {"agente": agent, "pregunta": question, "respuesta": NO_ANSWER}
     if agent == "fotos" and re.search(r"cuerda|clavija", question, re.I):
         n = recount(listing, settings)
         out.update(respuesta=f"Contadas a ciegas, foto por foto: {n} cuerdas." if n else "Las fotos no coinciden entre sí: queda por confirmar con el vendedor.",
@@ -200,8 +202,8 @@ def _attend(order: dict, listing: dict, settings: dict) -> dict:
     return out
 
 
-def _resolve(log, orders: list[dict], final: list[dict], settings: dict) -> None:
-    """Reparte los pedidos, guarda las respuestas y rehace la nota donde cambió un dato de base."""
+def _resolve(log, orders: list[dict], final: list[dict], settings: dict) -> bool:
+    """Reparte los pedidos, guarda las respuestas y rehace la nota donde cambió un dato de base. False si nadie averiguó nada nuevo."""
     by_id = {l["id"]: l for l in final}
     for o in orders:
         log(f"  Pide revisar «{by_id[o['id']]['title'][:45]}» ({o['agente']}): {o['pregunta']}")
@@ -228,6 +230,7 @@ def _resolve(log, orders: list[dict], final: list[dict], settings: dict) -> None
             again[lid] = None
     if again:
         jobs.verify_listings(log, [db.get_listing(i) for i in again])
+    return any(a["respuesta"] != NO_ANSWER for _, a in answers)
 
 
 def _decide_scope(log, scope: str) -> int:
@@ -249,12 +252,14 @@ def _decide_scope(log, scope: str) -> int:
     name = ranker.current_provider_label() or name
     if orders:
         jobs.progress(2, 4, f"Revisando {len(orders)} dudas")
-        _resolve(log, orders, final, settings)
-        final = db.finalists(scope=scope)
-        jobs.progress(3, 4, f"Decisión final {scope_tag}".strip())
-        log(f"{prefix} ({name}): decidiendo con las respuestas…")
-        got, _ = choose(last=True)
-        name = ranker.current_provider_label() or name
+        if _resolve(log, orders, final, settings):
+            final = db.finalists(scope=scope)
+            jobs.progress(3, 4, f"Decisión final {scope_tag}".strip())
+            log(f"{prefix} ({name}): decidiendo con las respuestas…")
+            got, _ = choose(last=True)
+            name = ranker.current_provider_label() or name
+        else:
+            log(f"{prefix}: sin datos nuevos; vale la primera decisión.")
     jobs.progress(4, 4, "Guardando decisiones")
     for l in final:
         now = (db.get_listing(l["id"]) or {}).get("ai") or {}

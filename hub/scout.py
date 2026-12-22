@@ -18,6 +18,13 @@ _PRICE_WARNING = re.compile(r"^(?:1{5,}|9{5,}|12345\d*)$")
 _QUESTION = "Pide una foto nítida de la pala, la unión del mástil y el código de modelo."
 
 
+# Señales de que un aviso barato puede ser algo más. Sin ninguna, 175 avisos históricos bajo $250.000 nunca pasaron de 34 puntos.
+_MORE_BRANDS = re.compile(r"\b(?:ltd|e-?ii|lef|solar|parker|steinberger|carvin|gretsch|epiphone|evh|peavey|ernie ball|sterling|rickenbacker|washburn|"
+                          r"b\.?c\.? ?rich|dean|fernandes|burny|greco|orville|navigator|killer|vigier|cort|hagstrom|godin|line ?6|variax|balaguer|abasi|"
+                          r"legator|ormsby|vola|skervesen|blackat|lag|duesenberg|heritage|hamer|kramer|status|warwick|spector|spear)\b|\b[789] ?(?:cuerdas|strings?)\b")
+PLAIN_PRICE = 250_000
+
+
 def _text(value):
     return "".join(c for c in unicodedata.normalize("NFD", str(value or "").lower()) if not unicodedata.combining(c)).strip()
 
@@ -71,6 +78,23 @@ def candidate(row: dict, settings: dict) -> dict | None:
     if cash and price > cash:
         reason += " Requiere permuta."
     return {"priority": int(score), "bargain": find, "reason": reason}
+
+
+def plain(row: dict) -> bool:
+    """Aviso barato sin marca, código ni característica que mirar: se puntúa con una regla fija, sin gastar IA."""
+    if row.get("favorite") or row.get("stage") or row.get("notes") or row.get("note_thread") or row.get("kind_user") or row.get("source") == "permuta":
+        return False
+    if not scoring.FAKE_PRICE <= (row.get("price") or 0) < PLAIN_PRICE:
+        return False
+    text = _text(row.get("title")) + " " + _text(row.get("description"))
+    return not any(rx.search(text) for rx in (_BRANDS, _MORE_BRANDS, _EVIDENCE, _CODE))
+
+
+def plain_ai(row: dict, settings: dict) -> dict:
+    why = "Económica y sin marca ni características reconocibles en el aviso: no se gastó IA en ella."
+    ai = {"parts": scoring.clean_parts({"cal": 2, "niv": 2, "est": 7}), "verdict": "sin_datos", "brand": None, "model": None, "origin": None,
+          "headline": why, "summary": why, "pros": [], "cons": [], "red_flags": [], "llm": "Regla local, sin IA", "at": db.now()}
+    return scoring.apply(ai, row.get("price"), settings)
 
 
 def annotate(rows: list[dict]) -> None:
@@ -146,11 +170,13 @@ def identify(row, settings):
     return report
 
 
-def investigate(log, limit=4, *, read_missing=True):
+def investigate(log, limit=4, *, read_missing=True, selected=None, lean=False, on_done=lambda _id: None):
+    """Con `selected`, revisa justo esas (las eligió la cola de importancia)."""
     from . import jobs
 
     settings = db.get_settings()
-    selected = queue(db.list_listings(scope="local", limit=5000), settings, max(0, min(10, limit)))
+    if selected is None:
+        selected = queue(db.list_listings(scope="local", limit=5000), settings, max(0, min(10, limit)))
     counters = {"reviewed": 0, "identified": 0, "priced": 0}
     retried = set()
     for index, item in enumerate(selected):
@@ -163,6 +189,7 @@ def investigate(log, limit=4, *, read_missing=True):
             continue
         log("Identificando · " + row["title"][:90])
         report = identify(row, settings)
+        on_done(row["id"])
         jobs.check_cancel()
         old = row.get("ai") or {}
         ai = dict(old) if old else {"verdict": "sin_datos", "score": 0, "at": db.now()}
@@ -173,7 +200,7 @@ def investigate(log, limit=4, *, read_missing=True):
             if key:
                 # El modelo identificado es una hipótesis hasta contrastarla, no un precio.
                 probe = {**row, "ai": {**proposed, "key": key}}
-                fichas.ensure([probe], settings, log, retry_failed=key not in retried)
+                fichas.ensure([probe], settings, log, retry_failed=key not in retried, prices=not lean)
                 retried.add(key)
                 sheet = db.get_fichas([key]).get(key) or {}
                 if sheet.get("ok"):
@@ -193,7 +220,7 @@ def investigate(log, limit=4, *, read_missing=True):
         counters["reviewed"] += 1
         if report.get("matched") and ai.get("verdict") == "sin_datos":
             # Evaluación normal con la ficha y el mercado. No inventar un valor para sacar el tope de 45.
-            jobs.verify_listings(log, [db.get_listing(row["id"])], read_missing=False)
+            jobs.verify_listings(log, [db.get_listing(row["id"])], read_missing=False, lean=lean)
             result = db.get_listing(row["id"])["ai"] or {}
             if result.get("fair_price_clp") and result.get("verdict") in scoring.PRICED:
                 counters["priced"] += 1

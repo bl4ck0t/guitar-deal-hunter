@@ -1096,6 +1096,15 @@ main {
 .balance-reset, .balance-updated { margin-top: 4px; color: var(--muted); font-size: 10.5px; }
 .balance-updated { text-align: right; }
 .balance-note { margin: 8px 0 0; padding-top: 9px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.deep-title { margin: 12px 0 6px; font-size: 12.5px; font-weight: 620; }
+.deep-why { margin: 8px 0 0; font-size: 12px; }
+.deep-next { margin: 0; padding-left: 20px; font-size: 12.5px; line-height: 1.55; }
+.deep-next button { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.deep-next .muted { font-size: 11.5px; }
+#deep-status details { margin-top: 12px; font-size: 12px; }
+.deep-use { width: 100%; margin-top: 8px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.deep-use th, .deep-use td { padding: 5px 0; border-bottom: 1px solid var(--line); text-align: right; }
+.deep-use th:first-child, .deep-use td:first-child { text-align: left; }
 .balance-empty { padding: 10px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--muted); font-size: 12px; }
 
 /* ---------- Importación Internacional ---------- */

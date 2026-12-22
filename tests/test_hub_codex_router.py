@@ -17,6 +17,7 @@ class SmartRouterTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY": ""}))
         self.enterContext(patch.object(config, "IS_CLOUD", False))
         self.enterContext(patch.object(db, "get_settings", return_value=self.cfg))
+        self.use = self.enterContext(patch.object(db, "note_ai_use"))
         for name in ("_codex_retry_at", "_claude_retry_at", "_gemini_retry_at"):
             self.enterContext(patch.object(ranker, name, 0.0))
         self.enterContext(patch.object(ranker, "_claude_limits", {}))
@@ -103,8 +104,20 @@ class SmartRouterTest(unittest.TestCase):
             self.assertEqual(self.cli.call_args.kwargs["model"], "haiku")
         self.google.assert_called_once()
         self.call("research", tools="WebSearch")
-        self.assertEqual((self.cli.call_args.kwargs["model"], self.cli.call_args.kwargs["tools"]), ("sonnet", "WebSearch"))
+        self.assertEqual((self.cli.call_args.kwargs["model"], self.cli.call_args.kwargs["tools"]), ("haiku", "WebSearch"))
+        self.call("count", images=True)
+        self.assertEqual(self.cli.call_args.kwargs["model"], "sonnet")
         self.codex.assert_not_called()
+
+    def test_use_is_noted_with_the_hidden_web_queries(self):
+        self.cfg["claude_enabled"] = True
+        self.cli.return_value = {"result": "x", "usage": {"input_tokens": 5, "output_tokens": 1},
+                                 "modelUsage": {"haiku": {"inputTokens": 900, "cacheReadInputTokens": 100, "outputTokens": 40, "costUSD": 0.1}}}
+        self.call("verify")
+        self.use.assert_called_with("verify", "claude", 1000, 40)
+        self.cli.return_value = {"result": "x", "usage": {"input_tokens": 5, "cache_read_input_tokens": 2, "output_tokens": 1}}
+        self.call("verify")
+        self.use.assert_called_with("verify", "claude", 7, 1)
 
     def test_low_or_spent_claude_is_kept_for_last(self):
         self.cfg["claude_enabled"] = True

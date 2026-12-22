@@ -268,7 +268,7 @@
         </details>
         <div class="tool-actions">
           <button id="btn-rank" class="btn">✦ Rankear pendientes</button>
-          <button id="btn-verify-top" class="btn" title="Investiga en internet los modelos de las 15 mejores sin verificar y revisa sus fotos">Verificar mejores</button>
+          <button id="btn-verify-top" class="btn" title="Analiza ahora las 5 más importantes de la cola, sin esperar al tope del día. Gasta cuota">Analizar 5 ahora</button>
           <a id="btn-csv" class="btn ghost" href="/api/export.csv?scope=local" title="Se abre en Excel">⤓ CSV</a>
         </div>
       </div>
@@ -619,7 +619,7 @@
               <summary>Qué hace cada suscripción</summary>
               <ul class="muted">
                 <li><b>Gemini</b> · filtro de avisos, portadas, observación de fotos, cuerdas, búsqueda web y precios. Respaldo: Claude y luego ChatGPT, que no busca en la web.</li>
-                <li><b>Claude Sonnet</b> · evaluación con fotos, dudas puntuales y análisis a fondo. Respaldo: ChatGPT y luego Gemini.</li>
+                <li><b>Claude</b> · evaluación con fotos, dudas puntuales y análisis a fondo, con Sonnet. Si reemplaza a Gemini en lo masivo o en internet, usa Haiku, que gasta menos. Respaldo: ChatGPT y luego Gemini.</li>
                 <li><b>ChatGPT</b> · decisión final, permutas, identificación, preguntas y recomendaciones. Respaldo: Claude y luego Gemini.</li>
               </ul>
               <p class="muted">El filtro masivo usa los modelos más baratos. Si Claude avisa que queda poca cuota, pasa a ser el último recurso.</p>
@@ -681,11 +681,11 @@
           </section>
 
           <h3>Piloto automático</h3>
-          <p class="muted">Con el Hub abierto: busca, filtra, rankea, lee los mejores avisos, investiga modelos en internet y revisa sus fotos sin que hagas nada.</p>
+          <p class="muted">Con el Hub abierto: busca, filtra, rankea, y analiza a fondo unas pocas guitarras por día, de la más importante a la menos importante.</p>
           <label class="chk"><input type="checkbox" name="autopilot"> Activar piloto automático</label>
           <div class="row">
             <label>Repetir cada (horas)<input name="auto_refresh_hours" type="number" min="0.5" step="0.5"></label>
-            <label>Avisos a investigar y verificar por pasada<input name="auto_verify" type="number" min="0" max="60"></label>
+            <label>Análisis a fondo por día (0 = solo al abrirlos)<input name="deep_per_day" type="number" min="0" max="60"></label>
           </div>
           <div class="row">
             <label>Análisis escritos por adelantado, cada 3 h (0 = solo cuando lo pidas)<input name="auto_explain" type="number" min="0" max="50"></label>
@@ -719,6 +719,10 @@
         </form>
 
         <div>
+          <section class="panel balance-panel hidden" id="deep-panel">
+            <h3>Análisis a fondo</h3>
+            <div id="deep-status" aria-live="polite"></div>
+          </section>
           <section class="panel balance-panel" id="balance-panel">
             <div class="balance-heading">
               <div>

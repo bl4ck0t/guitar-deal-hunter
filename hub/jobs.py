@@ -216,9 +216,10 @@ def rank_pending(log, ids: list[str] | None = None, scope: str = "") -> dict:
     rest = [l for l in todo if l not in again]
 
     # Caché persistente de modelos: avisos nuevos de modelos ya conocidos se puntúan al instante (0 cuota IA).
-    cached_n = 0
+    cached_n = plain_n = 0
     to_llm: list[dict] = []
     if rest:
+        from . import scout
         catalog = db.get_models_map()
         p_hash = model_cache.profile_hash(settings)
         _, sheets_m, asks_m, rate_m, factor_m, _ = _market()
@@ -239,13 +240,21 @@ def rank_pending(log, ids: list[str] | None = None, scope: str = "") -> dict:
                 cached_n += 1
                 count[0] += 1
                 progress(count[0], len(todo))
+            elif ids is None and (l.get("ai") or {}).get("verdict") in (None, "sin_datos") and scout.plain(l):
+                _save_ai(l, scout.plain_ai(l, settings))
+                plain_n += 1
+                count[0] += 1
+                progress(count[0], len(todo))
             else:
                 to_llm.append(l)
         if cached_n:
             log(f"Caché de modelos: {cached_n} avisos puntuados al instante (0 cuota IA)" + (f"; enviando {len(to_llm)} a la IA…" if to_llm else "."))
 
-    n = cached_n + (ranker.rank_all(to_llm, quick, on_result, log) if to_llm else 0)
-    n += verify_listings(log, again)
+        if plain_n:
+            log(f"{plain_n} avisos económicos sin marca ni modelo reconocible quedaron abajo sin gastar IA.")
+
+    n = cached_n + plain_n + (ranker.rank_all(to_llm, quick, on_result, log) if to_llm else 0)
+    n += verify_listings(log, again, lean=ids is None)
     log(f"Listo: {n} avisos analizados en {round(time.time() - t0)} s" + (f" ({cached_n} desde caché)." if cached_n else "."))
     recompute()
     return {"ranked": n, "cached": cached_n}
@@ -397,8 +406,24 @@ def _intl_model_values(
     }
 
 
-def verify_listings(log, rows: list[dict], *, read_missing: bool = True) -> int:
-    """Contrasta avisos con la ficha investigada de su modelo, los precios reales y sus fotos."""
+FINALIST = 72  # nota desde la que el orquestador compara una guitarra (db.finalists)
+
+
+def _contender(l: dict) -> bool:
+    """¿Llegaría a finalista con el mejor precio posible? El precio mueve muy pocos puntos: si ni así llega, buscarlo es plata botada."""
+    ai = l.get("ai") or {}
+    if not ai.get("verified"):
+        return False
+    b = ai.get("breakdown") or {}
+    if b.get("cap") is not None and b["cap"] < FINALIST:
+        return bool(l.get("favorite"))
+    now = sum(v for n, v, _ in b.get("rows") or [] if n == "Precio") + sum(v for n, v in b.get("extra") or [] if n.startswith("Precio demasiado"))
+    return bool(l.get("favorite")) or (ai.get("score") or 0) - now + scoring.PRICE_MAX >= FINALIST
+
+
+def verify_listings(log, rows: list[dict], *, read_missing: bool = True, lean: bool = False) -> int:
+    """Contrasta avisos con la ficha investigada de su modelo, los precios reales y sus fotos.
+    Con `lean` (piloto automático) el precio afuera y el recuento de cuerdas se hacen solo si la guitarra resultó candidata a finalista."""
     settings = db.get_settings()
     if not rows:
         return 0
@@ -408,8 +433,12 @@ def verify_listings(log, rows: list[dict], *, read_missing: bool = True) -> int:
         log(f"Abriendo {len(closed)} avisos para ver sus fotos grandes…")
         read_details(log, "facebook", closed)
         rows = [db.get_listing(l["id"]) for l in rows]
+    if lean:  # al abrirlos se sabe cuáles ya no están: esos no gastan
+        rows = [l for l in rows if l and not l.get("hidden") and not (l.get("attributes") or {}).get("Vendido") and (l.get("kind_user") or l.get("kind")) == "guitarra"]
+        if not rows:
+            return 0
     progress(0, len(rows))
-    fichas.ensure(rows, settings, log)
+    fichas.ensure(rows, settings, log, prices=not lean)
     key_of, _, values = _model_values()
     raw_key = {l["id"]: scoring.model_key(l["ai"]) for l in rows}
     known = db.get_fichas()
@@ -429,14 +458,23 @@ def verify_listings(log, rows: list[dict], *, read_missing: bool = True) -> int:
 
     def on_result(listing: dict, res: dict) -> None:
         check_cancel()
+        best = res.pop("portada", None)  # ya miró todas las fotos: de paso dice cuál es la portada
         _save_ai(listing, {**res, "key": raw_key[listing["id"]]})
+        photos = listing.get("photos") or []
+        if best and len(photos) > 1 and (listing.get("cover") or {}).get("n") != len(photos):
+            db.update_listing(listing["id"], cover={"url": photos[best - 1], "n": len(photos), "at": db.now(), "es": "guitarra_electrica"})
         count[0] += 1
         progress(count[0], len(rows))
 
-    equipo.observe(log, rows)  # informe aparte, a ciegas, para que el orquestador detecte contradicciones
     # De a una: juntas cuesta lo mismo y Claude mezcla lo que ve en las fotos de una con otra.
     ranker.parallel(equipo.guarded(lambda b: ranker.verify(b, by_id, worth, settings, on_result), log, "Evaluador"), [[l] for l in rows], 4)
-    if again := equipo.settle_strings(log, [db.get_listing(l["id"]) for l in rows], by_id):
+    recompute()
+    fresh = [db.get_listing(l["id"]) for l in rows]
+    top = [l for l in fresh if _contender(l)]
+    if lean and top:
+        fichas.ensure(top, settings, log, only_prices=True)
+    equipo.observe(log, top)  # informe aparte, a ciegas, para que el orquestador detecte contradicciones: solo lo lee en las finalistas
+    if again := equipo.settle_strings(log, [db.get_listing(l["id"]) for l in (top if lean else fresh)], by_id):
         log(f"Evaluador: de nuevo {len(again)} con las cuerdas ya contadas…")  # el calce depende de cuántas cuerdas tiene
         ranker.parallel(equipo.guarded(lambda b: ranker.verify(b, by_id, worth, settings, on_result), log, "Evaluador"), [[db.get_listing(i)] for i in again], 4)
     recompute()
@@ -444,11 +482,32 @@ def verify_listings(log, rows: list[dict], *, read_missing: bool = True) -> int:
     return count[0]
 
 
-AUTO_FLOOR = 75  # en automático solo se investiga lo que de verdad puede interesar; el resto, al abrirlo
-
-
-def verify_top(log, limit: int, floor: int = AUTO_FLOOR, scope: str = "") -> int:
-    return verify_listings(log, db.top_unverified(limit, floor, scope=scope))
+def analyze_top(log, limit: int | None = None, scope: str = "local", *, read_missing: bool = True) -> int:
+    """Analiza a fondo lo más importante que falte (ver cola.py). Sin `limit`, respeta el tope del día."""
+    from . import cola, scout
+    plan = cola.plan(db.get_settings(), scope or "local", limit)
+    rows = plan["rows"]
+    if not rows:
+        if plan["total"]:
+            log(f"Análisis a fondo: {plan['total']} en cola para más adelante. {plan['why']}".strip())
+        return 0
+    log(f"Análisis a fondo: {len(rows)} de {plan['total']} en cola, primero las más importantes. {plan['why']}".strip())
+    for x in rows:
+        log(f"  «{x['row']['title'][:60]}»: {x['why']}.")
+    done = 0
+    if rate := [x["row"] for x in rows if x["kind"] == "evaluar"]:
+        try:
+            done += verify_listings(log, rate, read_missing=read_missing, lean=True)
+        except BaseException:  # se cortó a medias: solo cuentan las que alcanzaron a quedar
+            for l in rate:
+                if ((db.get_listing(l["id"]) or {}).get("ai") or {}).get("verified"):
+                    db.log_deep(l["id"])
+            raise
+        for l in rate:
+            db.log_deep(l["id"])
+    if vague := [x["row"] for x in rows if x["kind"] == "identificar"]:
+        done += scout.investigate(log, selected=vague, read_missing=read_missing, lean=True, on_done=db.log_deep)["reviewed"]
+    return done
 
 
 def recompute() -> int:
@@ -1146,11 +1205,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     # 3) Puntaje final de los que ahora tienen descripción, y fotos del top (solo locales para no mezclar).
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
-    try_claude(lambda: verify_top(log, int(settings.get("auto_verify") or 0), scope="local"), "verified")
-    from . import scout
-    quota = min(4, max(0, int(settings.get("auto_verify") or 0)))
-    if quota:
-        try_claude(lambda: scout.investigate(log, quota, read_missing="facebook" not in totals["blocked"])["reviewed"], "investigated")
+    try_claude(lambda: analyze_top(log, read_missing="facebook" not in totals["blocked"]), "verified")
     try_claude(lambda: equipo.price_top(log, scope="local"), "priced")
     try_claude(lambda: equipo.covers_top(log, scope="local"), "covers")
     try_claude(lambda: equipo.confirm_rejections(log, scope="local"), "rejected")
@@ -1211,12 +1266,12 @@ def scheduler_loop() -> None:
                 elif time.time() - last_rank > 1800 and db.get_settings().get("autopilot") and db.stats(scope_default)["pending"]:
                     last_rank = time.time()  # si se acabó la cuota de Claude, se reintenta cada media hora
                     start("rank", "Piloto automático: ranking pendiente", lambda log: rank_pending(log, scope=scope_default))
-                elif time.time() - last_verify > 6 * 3600 and (cfg := db.get_settings()).get("autopilot") and (
-                        (v := int(cfg.get("auto_verify") or 0)) and db.top_unverified(1, AUTO_FLOOR, scope=scope_default)
-                        or equipo.undecided(auto=True, scope=scope_default)):
-                    last_verify = time.time()
-                    start("verify", "Piloto automático: revisando las mejores",
-                          lambda log: {"verified": verify_top(log, v, scope=scope_default), "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
+                elif time.time() - last_verify > 3 * 3600 and (cfg := db.get_settings()).get("autopilot"):
+                    last_verify = time.time()  # mirar la cola también cuesta: una vez cada tres horas
+                    from . import cola
+                    if cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
+                        start("verify", "Piloto automático: analizando las más importantes",
+                              lambda log: {"verified": analyze_top(log), "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
                 elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \
                         and db.get_settings().get("autopilot") and db.top_without_analysis(1, scope=scope_default):
                     last_explain = time.time()

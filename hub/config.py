@@ -82,7 +82,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "batch_size": 12,
     "parallel": 4,
     "details_per_run": 30,
-    "auto_verify": 8,  # avisos que se contrastan por pasada con su ficha investigada y sus fotos
+    "deep_per_day": 12,  # análisis a fondo (internet + fotos) que el piloto hace por día, de la más importante a la menos; 0 = solo al abrirlos
     "auto_refresh_hours": 3,
     "autopilot": True,
     "auto_rank": True,

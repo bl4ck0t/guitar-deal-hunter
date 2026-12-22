@@ -50,6 +50,9 @@ def exercise(browser, width, height):
                                 buyer_profile="", trade_max_clp=3340000)
     api["/api/models"] = {}
     api["/api/market-study"] = {}
+    api["/api/analysis-status"] = {"per_day": 12, "used": 3, "left": 9, "why": "", "paused": False, "pending": 40,
+                                   "next": [{"id": "fb-1", "title": "Primera <en> la cola", "why": "recién publicada"}],
+                                   "use": [{"task": "verify", "calls": 5, "calls_today": 2, "tokens_in": 40000, "tokens_out": 1500, "tokens_today": 9000}]}
     api["/api/ai/status"] = {"connected": True, "message": "Google simulado"}
     api["/api/provider-balances"] = {
         "gemini": {"provider": "Google Gemini", "status": "ok",
@@ -136,13 +139,16 @@ def exercise(browser, width, height):
         if mobile:
             assert bridge.is_hidden() and mobile_search.is_hidden()
             assert page.locator("[name=llm_provider]").is_hidden()
-            assert page.locator("#balance-panel").is_hidden()
+            assert page.locator("#balance-panel").is_hidden() and page.locator("#deep-panel").is_hidden()
             page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('IA del PC disponible')")
             data = save()
             assert not {"chatgpt_enabled", "claude_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
                         "cloud_url", "cloud_sync_token", "legacy_cli_fallback"}.intersection(data)
             return
         wait_for("#provider-balances [role=progressbar]")
+        wait_for("#deep-status [aria-valuenow='25']")
+        deep = page.locator("#deep-status").inner_text()
+        assert "3 de 12" in deep and "40 en cola" in deep and "Primera <en> la cola" in deep, deep
         assert bridge.is_disabled() and not bridge.is_checked() and not mobile_search.is_checked()
         assert "Sin datos recientes." in page.locator("#provider-balances").inner_text()
         assert page.locator("#provider-balances [role=progressbar]").count() == 2

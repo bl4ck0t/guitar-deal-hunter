@@ -824,7 +824,7 @@ class ImportsTest(unittest.TestCase):
             patch.object(jobs, "SCRAPERS", {}),  # Un refresh sin búsqueda explícita usa las fuentes por defecto.
             patch.object(jobs, "rank_pending", return_value={"ranked": 2, "cached": 0}),
             patch.object(jobs, "sync_freshness", return_value={"fb_checked": 0, "fb_sold": 1, "fb_price_changed": 1, "reverb_sold": 0, "reverb_price_changed": 0}),
-            patch.object(jobs, "verify_top", return_value=1),
+            patch.object(jobs, "analyze_top", return_value=1),
             patch.object(equipo, "price_top", return_value=1),
             patch.object(equipo, "covers_top", return_value=3),
             patch.object(equipo, "confirm_rejections", return_value=2),

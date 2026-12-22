@@ -344,6 +344,15 @@ def provider_balance_status(refresh: bool = False) -> dict:
     return provider_balances.get_provider_balances(force=refresh)
 
 
+@app.get("/api/analysis-status")
+def analysis_status() -> dict:
+    """Avance del análisis gradual y uso de cada agente. Solo tiene sentido en el PC, que es donde corre."""
+    if config.IS_CLOUD:
+        raise HTTPException(404, "El análisis automático corre en tu PC.")
+    from . import cola
+    return cola.status(db.get_settings())
+
+
 @app.get("/api/listings", response_model=list[dict] | dict)
 def listings(request: Request, q: str = "", source: str = "", scope: Literal["", "local", "international", "import"] = "",
              region: str = "", brand: str = "", sort: str = "score", hidden: bool = False, favorites: bool = False,
@@ -727,10 +736,10 @@ def verify_top(body: VerifyTopBody) -> dict:
     tag = " (Local)" if sc == "local" else " (Internacional)" if sc == "international" else ""
     return _start(
         "verify",
-        f"Verificar las mejores{tag}",
+        f"Analizar las más importantes{tag}",
         lambda log: {
-            "verified": jobs.verify_top(log, body.limit, 60, scope=sc),
-            "priced": jobs.equipo.price_top(log, 16, scope=sc),
+            "verified": jobs.analyze_top(log, body.limit, scope=sc),
+            "priced": jobs.equipo.price_top(log, scope=sc),
             "decided": jobs.equipo.decide_top(log, scope=sc),
         },
     )

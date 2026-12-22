@@ -2366,7 +2366,10 @@ async function loadSettings() {
     return;
   }
   refreshAiStatus().catch(() => {});
-  if (!state.cloud) loadProviderBalances().catch(() => {});
+  if (!state.cloud) {
+    loadProviderBalances().catch(() => {});
+    loadDeepStatus().catch(() => {});
+  }
   loadMarketStudy().catch(() => {});
   loadModelLibrary().catch(() => {});
   loadRuntime().catch(() => {});
@@ -2535,6 +2538,29 @@ async function loadModelLibrary() {
   } catch {
     sum.textContent = "No se pudo leer la biblioteca de modelos.";
   }
+}
+
+const AGENT_NAMES = {
+  quick: "Puntaje rápido", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
+  count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
+  ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
+};
+const tokensText = (n) => (n >= 1e6 ? (n / 1e6).toLocaleString("es-CL", { maximumFractionDigits: 1 }) + " M" : Math.round(n / 1000).toLocaleString("es-CL") + " mil");
+async function loadDeepStatus() {
+  const panel = $("#deep-panel"), box = $("#deep-status");
+  if (state.cloud || !panel) return;
+  const d = await api("/api/analysis-status");
+  const pct = d.per_day ? Math.min(100, Math.round((d.used / d.per_day) * 100)) : 0;
+  const next = d.next.map((x) => `<li><button type="button" class="linklike" data-deep-id="${esc(x.id)}">${esc(x.title)}</button> <span class="muted">${esc(x.why)}</span></li>`).join("");
+  const use = d.use.slice(0, 6).map((u) => `<tr><td>${esc(AGENT_NAMES[u.task] || u.task)}</td><td>${u.calls_today} hoy · ${u.calls}</td><td>${tokensText(u.tokens_in + u.tokens_out)}</td></tr>`).join("");
+  box.innerHTML = `
+    <div class="balance-window-head"><span>Hoy</span><b>${d.used} de ${d.per_day}</b></div>
+    <div class="balance-track" role="progressbar" aria-label="Análisis a fondo de hoy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="balance-fill" style="width:${pct}%"></div></div>
+    ${d.why ? `<p class="muted deep-why">${esc(d.why)}</p>` : ""}
+    <p class="deep-title">${d.pending ? `Siguientes, de ${d.pending} en cola` : "No queda ninguna importante sin analizar."}</p>
+    ${next ? `<ol class="deep-next">${next}</ol>` : ""}
+    ${use ? `<details><summary>Uso de la IA en 7 días</summary><table class="deep-use"><thead><tr><th>Agente</th><th>Consultas</th><th>Tokens</th></tr></thead><tbody>${use}</tbody></table></details>` : ""}`;
+  panel.classList.remove("hidden");
 }
 
 let balancesSeq = 0;
@@ -2913,7 +2939,7 @@ function bind() {
   $("#f-fav").addEventListener("change", (e) => { state.filters.favorites = e.target.checked; loadDeals(); });
   $("#f-dropped").addEventListener("change", (e) => { state.filters.dropped = e.target.checked; loadDeals(); });
   $("#f-stage").addEventListener("change", (e) => { state.filters.stage = e.target.value; loadDeals(); });
-  $("#btn-verify-top").addEventListener("click", () => startJob("/api/verify-top", { limit: 15, scope: state.market }));
+  $("#btn-verify-top").addEventListener("click", () => startJob("/api/verify-top", { limit: 5, scope: state.market }));
   $("#job-cancel").addEventListener("click", () => api("/api/job/cancel", { method: "POST", body: {} }).then(pollJob));
   $("#ask-form").addEventListener("submit", (e) => { e.preventDefault(); const q = $("#ask-q").value.trim(); if (q.length > 2) ask(q); });
   $("#ask-chips").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON") { $("#ask-q").value = e.target.textContent; ask(e.target.textContent); } });
@@ -3321,6 +3347,7 @@ function bind() {
       btn.disabled = false;
     }
   });
+  $("#deep-status").addEventListener("click", (e) => { const id = e.target.closest("[data-deep-id]")?.dataset.deepId; if (id) openListing(id).catch((err) => toast(err.message, true)); });
   $("#btn-refresh-balances").addEventListener("click", () => loadProviderBalances(true).catch((e) => toast(e.message, true)));
   $("#btn-market-study")?.addEventListener("click", () => startJob("/api/market-study/run"));
   $("#btn-market-report")?.addEventListener("click", () => openMarketStudyModal());

@@ -213,14 +213,16 @@ PAGE_CAP = 45  # sin sesión, Facebook corta cada búsqueda cerca de los 48 avis
 PRICE_BANDS = [(None, 150_000), (150_000, 350_000), (350_000, 600_000), (600_000, 1_000_000), (1_000_000, 1_800_000), (1_800_000, None)]
 
 
-def search(query: str, *, settings: dict, deep: bool = False) -> list[dict]:
-    """Avisos más nuevos, de cualquier precio. Con deep, si se llega al tope se recorre también tramo por tramo."""
+def search(query: str, *, settings: dict, deep: bool = False, is_known=None) -> list[dict]:
+    """Avisos más nuevos, de cualquier precio. Con deep, si se llega al tope se recorre también tramo por tramo.
+    Con is_known (True guardado, False guitarra nueva, None da lo mismo) es una pasada rápida: los avisos vienen
+    del más nuevo al más antiguo, así que se detiene en la primera pantalla que solo trae conocidos."""
     city = settings.get("fb_city") or "santiago"
 
     async def work(page):
-        found = await _read_results(page, search_url(query, city, None, None))
-        if not found:
-            return []
+        found = await _read_results(page, search_url(query, city, None, None, used=not is_known), is_known=is_known)
+        if not found or is_known:
+            return list(found.values())
         if len(found) < PAGE_CAP:  # hay espacio: sumar los que no indican estado, que el filtro de usados esconde
             urls = [search_url(query, city, None, None, used=False)]
         else:
@@ -231,7 +233,7 @@ def search(query: str, *, settings: dict, deep: bool = False) -> list[dict]:
     return run_in_browser_thread(lambda: _with_page(settings.get("headless", True), work))
 
 
-def recent(*, settings: dict) -> list[dict]:
+def recent(*, settings: dict, is_known=None) -> list[dict]:
     """Lo último de la categoría de instrumentos, con cualquier título: atrapa lo que las búsquedas por nombre no devuelven.
     Los tramos parten donde hay guitarras de interés; el primero, sin precio, trae lo recién publicado."""
     city = settings.get("fb_city") or "santiago"
@@ -239,20 +241,20 @@ def recent(*, settings: dict) -> list[dict]:
     async def work(page):
         found: dict[str, dict] = {}
         bands = [(None, None)] + [b for b in PRICE_BANDS if (b[0] or 0) >= 350_000]
-        await _read_all(page, [search_url("", city, *b) for b in bands], found)
+        await _read_all(page, [search_url("", city, *b) for b in bands], found, is_known)
         return list(found.values())
 
     return run_in_browser_thread(lambda: _with_page(settings.get("headless", True), work))
 
 
-async def _read_all(page, urls: list[str], found: dict[str, dict]) -> None:
+async def _read_all(page, urls: list[str], found: dict[str, dict], is_known=None) -> None:
     queue = list(urls)
 
     async def tab(p):
         while queue:
             url = queue.pop(0)
             try:
-                found.update(await _read_results(p, url))
+                found.update(await _read_results(p, url, is_known=is_known))
             except SourceBlocked:
                 raise
             except Exception:  # un tramo que no carga no bota lo demás
@@ -262,7 +264,7 @@ async def _read_all(page, urls: list[str], found: dict[str, dict]) -> None:
     await asyncio.gather(*(tab(p) for p in pages))
 
 
-async def _read_results(page, url: str, scrolls: int = 4) -> dict[str, dict]:
+async def _read_results(page, url: str, scrolls: int = 4, is_known=None) -> dict[str, dict]:
     await page.goto(url, wait_until="domcontentloaded", timeout=40000)
     seen: dict[str, dict] = {}
     for i in range(scrolls):
@@ -271,8 +273,11 @@ async def _read_results(page, url: str, scrolls: int = 4) -> dict[str, dict]:
             raise SourceBlocked("Facebook pidió iniciar sesión para esta búsqueda. Usa la extensión del Hub desde tu navegador.")
         await _dismiss_login_modal(page)
         html = await page.content()
-        for card in parse_search_html(html):
-            seen[card["external_id"]] = card
+        cards = parse_search_html(html)
+        status = {is_known(c) for c in cards if c["external_id"] not in seen} if is_known else set()
+        seen.update((c["external_id"], c) for c in cards)
+        if True in status and False not in status:
+            break
         # Si en el primer scroll no hay tarjetas pero Facebook sí cargó Marketplace sin login-wall, probablemente hay 0 resultados reales.
         if i == 0 and not seen:
             low = html.lower()

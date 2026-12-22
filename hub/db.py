@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -16,7 +17,7 @@ from .relevance import classify
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 
-SCHEMA_REV = "2026-12-18-v3"
+SCHEMA_REV = "2026-12-18-v4"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -66,6 +67,10 @@ CREATE TABLE IF NOT EXISTS searches (
     last_result TEXT
 );
 
+CREATE TABLE IF NOT EXISTS sync_seen (
+    id   TEXT PRIMARY KEY,                    -- aviso recibido del PC
+    hash TEXT NOT NULL                        -- huella de lo recibido: el PC solo vuelve a subir lo que cambió
+);
 CREATE TABLE IF NOT EXISTS radar_history (
     tag     TEXT PRIMARY KEY,                 -- versión del listado que ya tiene algún celular
     digests BLOB NOT NULL,                    -- huellas de 8 bytes por aviso, para enviar solo lo que cambió
@@ -487,7 +492,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
                 if f == "title" and old.get("title") and len(v) < len(old["title"]) and not item.get("has_detail"):
                     continue
                 upd[f] = v
-                material_changed |= f in ("title", "description")
+                material_changed |= f in ("title", "description") and not _same_text(v, old.get(f))
         photos = _clean_photos(item.get("photos"))
         old_photos = old.get("photos") or []
         # Al abrir el aviso llegan las fotos grandes: reemplazan a la miniatura de la búsqueda aunque sea una sola.
@@ -496,7 +501,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             # Compara rutas base sin query (?oh=&oe= de Facebook CDN) para no marcar ai_stale cuando solo rotan tokens.
             old_bases = {u.split("?", 1)[0] for u in old_photos}
             new_bases = {u.split("?", 1)[0] for u in photos}
-            if new_bases != old_bases:
+            if new_bases != old_bases and (old.get("ai") or {}).get("verified"):  # el filtro rápido solo lee texto
                 material_changed = True
             # Si la portada elegida era la misma foto con token antiguo, actualiza su URL sin perder la portada.
             cov = old.get("cover")
@@ -524,9 +529,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             # No gastar cuota re-rankeando un aviso ya descartado/bajo (<45) si la página de detalle vino casi vacía.
             worth_rerank = (
                 not old_ai
-                or old_ai.get("verdict") == "sin_datos"
-                or (old.get("ai_score") or 0) >= 45
-                or len(new_desc) >= 40
+                or not _settled(old) and (old_ai.get("verdict") == "sin_datos" or (old.get("ai_score") or 0) >= 45 or len(new_desc) >= 40)
             )
             if worth_rerank:
                 upd["ai_stale"] = 1  # ahora sabemos más: vale la pena re-analizar
@@ -537,7 +540,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             upd["price_history"] = json.dumps(hist[-30:])
             if not (old.get("ai") or {}).get("parts"):  # con las partes ya evaluadas, jobs.recompute() ajusta la nota sin cuota
                 upd["ai_stale"] = 1
-        if material_changed and old.get("ai"):
+        if material_changed and old.get("ai") and not _settled(old):
             upd["ai_stale"] = 1
         if query and query not in (old.get("queries") or []):
             upd["queries"] = json.dumps((old.get("queries") or []) + [query], ensure_ascii=False)
@@ -550,6 +553,22 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
 
 def _clean_photos(photos: Iterable[str] | None) -> list[str]:
     return best(photos)
+
+
+def known_external_ids(source: str) -> set[str]:
+    with _lock:
+        return {r[0] for r in conn().execute("SELECT external_id FROM listings WHERE source=?", (source,))}
+
+
+def _settled(row: dict) -> bool:
+    """Modelo ya identificado y lejos de interesar: más texto o fotos no cambian la decisión ni justifican cuota."""
+    ai = row.get("ai") or {}
+    return bool(ai.get("model") and ai.get("verdict") != "sin_datos" and row.get("ai_score") is not None and row["ai_score"] < 45
+                and not row.get("favorite") and not row.get("stage"))
+
+
+def _same_text(a: str | None, b: str | None) -> bool:
+    return re.sub(r"\W+", " ", a or "").strip().lower() == re.sub(r"\W+", " ", b or "").strip().lower()
 
 
 def find_by_path(source: str, path: str) -> dict | None:

@@ -252,6 +252,14 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         self.assertEqual(len(pull["edits"]), 1)
         self.assertIn(pkey, pull["existing_photo_keys"])
 
+        # La nube informa qué recibió: el PC no vuelve a subir ese aviso aunque una búsqueda lo haya visto de nuevo.
+        item = pc_payload["listings"][0]
+        self.assertEqual(pull["received"], {"facebook:101": sync.listing_hash({**item, "last_seen": "2027", "queries": []})})
+        self.assertNotEqual(sync.listing_hash(item), sync.listing_hash({**item, "price": 1}))
+        with mock.patch.object(cloud_store, "save_now", return_value=True):
+            sync.apply_push_payload({"listings": [], "last_seen": {"facebook:101": "2026-12-20T00:00:00+00:00", "x": "2026"}})
+        self.assertEqual(db.get_listing("facebook:101")["last_seen"], max(row["last_seen"], "2026-12-20T00:00:00+00:00"))
+
     def test_cloud_store_snapshot_produces_valid_sqlite_gzip(self) -> None:
         blob, sha, raw_size = cloud_store._snapshot_bytes(db.conn())
         raw = gzip.decompress(blob)

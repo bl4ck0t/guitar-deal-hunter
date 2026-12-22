@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import hashlib
 import json
 import os
 from typing import Callable
@@ -82,6 +83,7 @@ def export_pull_payload() -> dict:
     return {
         "at": db.now(),
         "edits": edits,
+        "received": received_hashes(),
         "model_prefs": model_prefs,
         "settings": user_settings,
         "existing_photo_keys": sorted(db.existing_photo_blob_keys()),
@@ -102,6 +104,8 @@ def apply_push_payload(payload: dict) -> dict:
     upserted = 0
     with db._lock:
         c = db.conn()
+        c.executemany("UPDATE listings SET last_seen=max(coalesce(last_seen,''),?) WHERE id=?",
+                      [(str(at), str(lid)) for lid, at in (payload.get("last_seen") or {}).items()])
         for item in listings:
             lid = item.get("id")
             if not lid:
@@ -159,6 +163,7 @@ def apply_push_payload(payload: dict) -> dict:
             cols = ",".join(row)
             placeholders = ",".join(f":{k}" for k in row)
             c.execute(f"INSERT OR REPLACE INTO listings({cols}) VALUES ({placeholders})", row)
+            c.execute("INSERT OR REPLACE INTO sync_seen(id, hash) VALUES (?,?)", (lid, listing_hash(item)))
             upserted += 1
 
         for fk, fdata in fichas_map.items():
@@ -287,6 +292,17 @@ def _apply_pulled_edits_locally(pulled: dict) -> int:
                 model=m.get("model"),
             )
     return changed
+
+
+def listing_hash(item: dict) -> str:
+    """Huella de un aviso sin lo que cambia en cada búsqueda."""
+    body = {k: v for k, v in item.items() if k not in ("last_seen", "queries")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def received_hashes() -> dict[str, str]:
+    with db._lock:
+        return dict(db.conn().execute("SELECT s.id, s.hash FROM sync_seen s JOIN listings l ON l.id=s.id").fetchall())
 
 
 def cloud_configured(settings: dict | None = None) -> tuple[str, str]:
@@ -418,8 +434,13 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
                 if fb_added >= 60:  # por lote para mantener subidas rápidas (<1.5 MB)
                     break
 
+        # La nube dice qué versión tiene de cada aviso. Si no lo informa (servidor antiguo o base nueva) va todo.
+        have = pulled.get("received") or {}
+        changed = [l for l in listings if have.get(l["id"]) != listing_hash(l)]
+        sending = {l["id"] for l in changed}
         payload = {
-            "listings": listings,
+            "listings": changed,
+            "last_seen": {l["id"]: l["last_seen"] for l in listings if l["id"] not in sending and l.get("last_seen")},
             "fichas": fichas_map,
             "models": models_list,
             "searches": searches_list,
@@ -428,7 +449,7 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
             "photos": photos_payload,
         }
         gz = gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), compresslevel=6)
-        log(f"Subiendo {len(listings)} avisos, {len(models_list)} modelos y {len(photos_payload)} fotos ({len(gz) // 1024} KB gzip)…")
+        log(f"Subiendo {len(changed)} avisos nuevos o con cambios de {len(listings)}, {len(models_list)} modelos y {len(photos_payload)} fotos ({len(gz) // 1024} KB gzip)…")
         r_push = client.post(
             f"{url}/api/sync/push",
             content=gz,

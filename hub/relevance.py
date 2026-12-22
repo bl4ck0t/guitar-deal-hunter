@@ -47,6 +47,9 @@ def normalize(text: str | None) -> str:
 
 def classify(title: str | None, description: str | None = None) -> str:
     t = normalize(title)
+    # «Permuto Schecter por pedal»: lo que sigue a "por" es lo que pide, no lo que ofrece.
+    if re.search(r"\b(?:permuto|permuta|cambio)\b", t) and (offer := re.split(r"\bpor\b", t)[0]) and (_NOUN.search(offer) or _BRAND.search(offer)):
+        t = offer
     noun = _NOUN.search(t)
     if _VEHICLE.search(t) and not noun:
         return OTHER

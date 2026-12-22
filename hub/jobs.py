@@ -1015,6 +1015,17 @@ def _needs_deep(last_run: str | None) -> bool:
     return not last_run or (datetime.now(timezone.utc) - datetime.fromisoformat(last_run)).total_seconds() > 86400
 
 
+def _known_cards(source: str) -> Callable[[dict], bool | None]:
+    known = db.known_external_ids(source)
+
+    def check(card: dict) -> bool | None:
+        if card["external_id"] in known:
+            return True
+        return False if relevance.classify(card["title"]) == relevance.GUITAR else None
+
+    return check
+
+
 def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, auto_sync: bool = True,
             recent: bool | None = None) -> dict:
     """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
@@ -1059,15 +1070,18 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
                 continue
             log(f"Buscando «{s['query']}» en {label}…")
             try:
-                items = mod.search(s["query"], settings=settings, deep=_needs_deep(s["last_run"]))
+                last = ((s.get("last_result") or {}).get("by_source") or {}).get(src) or {}
+                full = not s["last_run"] or _needs_deep(last.get("full"))  # una vez al día completa; el resto, solo lo nuevo
+                items = mod.search(s["query"], settings=settings, deep=_needs_deep(s["last_run"]),
+                                   is_known=None if full else _known_cards(src))
                 new = sum(1 for it in items if db.upsert_listing(it, s["query"])[1])
                 totals["found"] += len(items)
                 totals["new"] += new
-                res["by_source"][src] = {"found": len(items), "new": new}
-                log(f"  {label}: {len(items)} avisos ({new} nuevos).")
+                res["by_source"][src] = {"found": len(items), "new": new, "full": db.now() if full else last["full"]}
+                log(f"  {label}: {len(items)} avisos ({new} nuevos)." if full else f"  {label}: {new} nuevos.")
                 # Si una búsqueda no se truncó (< PAGE_CAP) y avisos antiguos de esa búsqueda ya no salen,
                 # los priorizamos para confirmar de inmediato si se vendieron o eliminaron.
-                if src == "facebook" and len(items) < getattr(mod, "PAGE_CAP", 45):
+                if full and src == "facebook" and len(items) < getattr(mod, "PAGE_CAP", 45):
                     seen_ext = {it["external_id"] for it in items}
                     suspect_fb.extend(db.vanished_from_query("facebook", s["query"], seen_ext, limit=12))
             except SourceBlocked as exc:
@@ -1088,7 +1102,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         log("Revisando lo último publicado en Instrumentos…")
         try:
             # Solo entra lo que por el título es guitarra: pianos y baterías no llegan ni a la base ni a la IA.
-            items = [i for i in fb.recent(settings=settings) if relevance.classify(i["title"]) == relevance.GUITAR]
+            items = [i for i in fb.recent(settings=settings, is_known=_known_cards("facebook")) if relevance.classify(i["title"]) == relevance.GUITAR]
             new = sum(1 for i in items if db.upsert_listing(i)[1])
             totals["found"] += len(items)
             totals["new"] += new

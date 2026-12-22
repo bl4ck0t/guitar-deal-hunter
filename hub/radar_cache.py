@@ -72,6 +72,9 @@ def _listings(query: dict) -> _Snapshot:
 
     rows = db.list_listings(**query)
     scout.annotate(rows)
+    for r in rows:  # cambian en cada búsqueda y la pantalla no los usa: sin esto el celular baja cientos de avisos iguales
+        r.pop("last_seen", None)
+        r.pop("queries", None)
     ids = [r["id"] for r in rows]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
         return _Snapshot(_json(rows))

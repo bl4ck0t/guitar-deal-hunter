@@ -61,7 +61,7 @@ class SearchTests(_TempDbMixin, unittest.TestCase):
         for size, extra in ((3, 1), (48, 0)):
             seen = []
 
-            async def read(page, url, scrolls=4):
+            async def read(page, url, scrolls=4, is_known=None):
                 seen.append(url)
                 return {str(i): card(i) for i in range(size)}
 
@@ -73,6 +73,46 @@ class SearchTests(_TempDbMixin, unittest.TestCase):
                     mock.patch.object(fb, "run_in_browser_thread", lambda f: asyncio.run(f())):
                 fb.search("x", settings={})
             self.assertEqual(sum("itemCondition" not in u for u in seen), extra)
+
+    def test_quick_pass_stops_at_known_listings_and_runs_full_once_a_day(self):
+        import asyncio
+        for i in range(1, 60):
+            db.upsert_listing(card(i))
+        known = jobs._known_cards("facebook")
+        self.assertEqual([known(card(1)), known(card(99)), known(card(98, "Piano digital"))], [True, False, None])
+        screens = [[99, 1, 2], [3, 4], [5], [6]]
+        for start, is_known, expected in ((0, None, 4), (0, known, 2), (1, known, 1)):
+            n = [start]
+            page = mock.AsyncMock(url="https://www.facebook.com/marketplace/x")
+            page.content.side_effect = lambda: n.__setitem__(0, n[0] + 1) or str(n[0] - 1)
+            with mock.patch.object(fb, "parse_search_html", lambda h: [card(i) for i in screens[min(int(h), 3)]]), \
+                    mock.patch.object(fb, "_dismiss_login_modal", mock.AsyncMock()):
+                asyncio.run(fb._read_results(page, "x", is_known=is_known))
+            self.assertEqual(n[0] - start, expected)
+
+        scraper = mock.Mock(PAGE_CAP=45)
+        scraper.search.return_value, scraper.recent.return_value = [], []
+        with mock.patch.object(db, "vanished_from_query", return_value=[]) as vanished:
+            for full in (True, False):
+                self.refresh(scraper, search_ids=self.ids[:1])
+                self.assertEqual(scraper.search.call_args.kwargs["is_known"] is None, full)
+            self.assertEqual(vanished.call_count, 1)  # una pasada corta no prueba que un aviso desapareció
+
+    def test_only_changes_that_matter_ask_the_ai_again(self):
+        def stale(ai, score, **changes):
+            db.conn().execute("DELETE FROM listings")
+            db.upsert_listing({**card(1), "description": "Buen estado, poco uso"})
+            db.update_listing("facebook:1", ai=ai, ai_score=score, ai_stale=False)
+            return db.upsert_listing({**card(1), **changes})[0]["ai_stale"]
+
+        good, low = {"model": "H-1007", "verdict": "buena"}, {"model": "GRG", "verdict": "cara"}
+        long = "Con pastillas Fishman Fluence, trastes de acero y estuche rígido original"
+        self.assertTrue(stale(good, 70, description=long))
+        self.assertFalse(stale(good, 70, description="¡Buen estado,  POCO uso!"))
+        self.assertFalse(stale(good, 70, photos=["https://x/1.jpg", "https://x/2.jpg"], has_detail=False))
+        self.assertTrue(stale({**good, "verified": 1}, 70, photos=["https://x/1.jpg", "https://x/2.jpg"]))
+        self.assertFalse(stale(low, 20, description=long, has_detail=True))
+        self.assertTrue(stale({"model": None, "verdict": "sin_datos"}, 20, description=long, has_detail=True))
 
     def test_mercado_libre_opens_the_window_that_saves_by_itself(self):
         with mock.patch.object(server, "open_ml") as window, mock.patch("webbrowser.open") as chrome:

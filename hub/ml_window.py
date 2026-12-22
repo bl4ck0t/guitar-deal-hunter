@@ -34,18 +34,25 @@ BAR_JS = """(() => {
   const text = document.createElement('span');
   text.textContent = '🎸 ' + __TEXT__;
   bar.append(text);
-  // En la última página ML deja el botón «Siguiente» en el HTML, pero oculto o apagado.
+  // En la última página ML deja «Siguiente» en el HTML, pero oculto o apagado. El enlace suele venir con href vacío: navega al pulsarlo.
   const offset = (u) => Number((u.match(/_Desde_(\\d+)/) || [])[1] || 1);
-  const li = document.querySelector('.andes-pagination__button--next');
-  const link = li && li.querySelector('a[href]');
-  const next = link && !/disabled/.test(li.className) && link.getAttribute('aria-disabled') !== 'true'
-    && link.getClientRects().length && offset(link.href) > offset(location.href) ? link : null;
-  if (__LIST__ && !next) text.textContent += ' Última página: ya puedes cerrar esta ventana.';
+  const pager = document.querySelector('.andes-pagination');
+  const li = pager && pager.querySelector('.andes-pagination__button--next');
+  const link = li && li.querySelector('a, button');
+  const next = link && !/disabled/.test(li.className) && link.getAttribute('aria-disabled') !== 'true' && !link.disabled
+    && link.getClientRects().length && (!link.getAttribute('href') || offset(link.href) > offset(location.href)) ? link : null;
+  if (__LIST__) {
+    const pages = pager ? [...pager.querySelectorAll('li')].map((x) => Number(x.textContent)).filter(Boolean) : [];
+    const now = pager && Number(pager.querySelector('.andes-pagination__button--current')?.textContent);
+    if (next) text.textContent += now ? ` Página ${now} de ${Math.max(...pages)}.` : '';
+    else text.textContent += pager ? ' Última página: ya puedes cerrar esta ventana.' : ' No hay más páginas en esta búsqueda.';
+  }
   if (__LIST__ && next) {
-    const a = document.createElement('a');
-    a.href = next.href; a.textContent = 'Siguiente página →';
-    a.style.cssText = 'padding:9px 16px;border-radius:10px;background:#f2a93b;color:#17140f;text-decoration:none;white-space:nowrap';
-    bar.append(a);
+    const b = document.createElement('button');
+    b.id = 'guitar-hub-next'; b.type = 'button'; b.textContent = 'Siguiente página →';
+    b.style.cssText = 'padding:9px 16px;border:0;border-radius:10px;background:#f2a93b;color:#17140f;font:inherit;cursor:pointer;white-space:nowrap';
+    b.onclick = () => { b.textContent = 'Abriendo…'; next.click(); };
+    bar.append(b);
   }
   if (__STALE_URL__) {
     const b = document.createElement('a');

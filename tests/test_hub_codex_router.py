@@ -17,7 +17,11 @@ class SmartRouterTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"GEMINI_API_KEY": ""}))
         self.enterContext(patch.object(config, "IS_CLOUD", False))
         self.enterContext(patch.object(db, "get_settings", return_value=self.cfg))
-        self.enterContext(patch.object(ranker, "_codex_retry_at", 0.0))
+        for name in ("_codex_retry_at", "_claude_retry_at", "_gemini_retry_at"):
+            self.enterContext(patch.object(ranker, name, 0.0))
+        self.enterContext(patch.object(ranker, "_claude_limits", {}))
+        self.enterContext(patch.object(ranker, "claude_path", return_value="claude"))
+        self.cli = self.enterContext(patch.object(ranker, "_call_claude", return_value={"result": "Claude"}))
         self.enterContext(patch.object(ranker, "stopping", Mock(is_set=Mock(return_value=False))))
         self.codex = self.enterContext(patch.object(ranker, "_call_codex", return_value={
             "_provider": "chatgpt", "_model": "gpt-demo", "result": "respuesta de prueba",
@@ -47,7 +51,7 @@ class SmartRouterTest(unittest.TestCase):
         self.bridge.try_remote.assert_not_called()
 
     def test_quick_and_photo_work_use_google_then_chatgpt_if_needed(self):
-        for task in ("quick", "observe", "cover", "parse", "look", "count"):
+        for task in ("quick", "observe", "cover", "parse", "count"):
             self.assertEqual(self.call(task)["result"], "Google")
         self.codex.assert_not_called()
         self.google.side_effect = ranker.ClaudeError("429")
@@ -81,6 +85,53 @@ class SmartRouterTest(unittest.TestCase):
             self.call("ask")
         self.codex.assert_not_called()
         self.quota.assert_not_called()
+
+    def test_three_plans_each_agent_has_its_first_choice(self):
+        self.cfg["claude_enabled"] = True
+        first = {"Claude": ("verify", "look", "explain"), "respuesta de prueba": ("final", "identify", "ask", "reco"),
+                 "Google": ("quick", "cover", "observe", "observer", "parse", "count", "research", "price", "seller_msg", "ping")}
+        for answer, tasks in first.items():
+            for task in tasks:
+                self.assertEqual(self.call(task)["result"], answer, task)
+        self.assertEqual(set(ranker.PLAN), {t for ts in first.values() for t in ts})
+
+    def test_spent_google_is_tried_once_and_bulk_goes_to_the_cheap_claude(self):
+        self.cfg["claude_enabled"] = True
+        self.google.side_effect = ranker.ClaudeError("Individual quota reached. Resets in 94h")
+        for _ in range(3):
+            self.call("quick")
+            self.assertEqual(self.cli.call_args.kwargs["model"], "haiku")
+        self.google.assert_called_once()
+        self.call("research", tools="WebSearch")
+        self.assertEqual((self.cli.call_args.kwargs["model"], self.cli.call_args.kwargs["tools"]), ("sonnet", "WebSearch"))
+        self.codex.assert_not_called()
+
+    def test_low_or_spent_claude_is_kept_for_last(self):
+        self.cfg["claude_enabled"] = True
+        week = {"status": "allowed_warning", "resetsAt": ranker.time.time() + 9999, "utilization": 0.8}
+        ranker._claude_limits["seven_day"] = week
+        self.call("verify")
+        self.cli.assert_not_called()
+        self.assertEqual(provider_balances._claude_status()[0]["windows"][0]["remaining_percent"], 20)
+        self.codex.side_effect = self.google.side_effect = ranker.ClaudeError("429")
+        self.assertEqual(self.call("verify")["result"], "Claude")
+        week["status"] = "rejected"
+        with self.assertRaisesRegex(ranker.ClaudeError, "Todos los modelos"):
+            self.call("verify")
+        self.cli.assert_called_once()
+        week["resetsAt"] = 1
+        self.assertEqual(self.call("verify")["result"], "Claude")
+
+    def test_claude_limit_pauses_it_and_the_phone_never_reaches_google(self):
+        self.cfg["claude_enabled"] = True
+        self.cli.side_effect = ranker.ClaudeError("You've hit your weekly limit")
+        for _ in range(2):
+            self.assertEqual(self.call("verify")["_provider"], "chatgpt")
+        self.cli.assert_called_once()
+        self.codex.side_effect = ranker.ClaudeError("429")
+        with self.assertRaises(ranker.ClaudeError):
+            self.call("ask", only=("gpt", "claude"))
+        self.google.assert_not_called()
 
     def test_no_replay_after_partial_output_or_cancel(self):
         def fail(*args, **kwargs):

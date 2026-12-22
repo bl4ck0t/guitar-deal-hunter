@@ -134,9 +134,9 @@ def exercise(browser, width, height):
             assert bridge.is_hidden() and mobile_search.is_hidden()
             assert page.locator("[name=llm_provider]").is_hidden()
             assert page.locator("#balance-panel").is_hidden()
-            page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('ChatGPT vía PC disponible')")
+            page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('IA del PC disponible')")
             data = save()
-            assert not {"chatgpt_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
+            assert not {"chatgpt_enabled", "claude_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
                         "cloud_url", "cloud_sync_token", "legacy_cli_fallback"}.intersection(data)
             return
         wait_for("#provider-balances [role=progressbar]")
@@ -152,7 +152,8 @@ def exercise(browser, width, height):
             "windows": [{"label": "5 horas", "remaining_percent": 61}, {"label": "Semana", "remaining_percent": None}],
         }
         data = save()
-        assert data["llm_provider"] == "smart" and data["chatgpt_enabled"] is True
+        assert data["llm_provider"] == "smart" and data["chatgpt_enabled"] is True and data["claude_enabled"] is True
+        assert page.locator("#agent-plan").is_visible() and page.locator("#legacy-box").is_hidden()
         assert data["trade_max_clp"] == 3340000
         assert data["cloud_ai_bridge"] is True and data["mobile_refresh_enabled"] is True
         wait_for("#provider-balances [aria-valuenow='61']")
@@ -162,7 +163,7 @@ def exercise(browser, width, height):
         select_mode("google")
         assert bridge.is_disabled() and not bridge.is_checked()
         data = save()
-        assert data["chatgpt_enabled"] is False and data["cloud_ai_bridge"] is False
+        assert data["chatgpt_enabled"] is False and data["claude_enabled"] is False and data["cloud_ai_bridge"] is False
         assert data["mobile_refresh_enabled"] is True
 
     def check_mobile_search():

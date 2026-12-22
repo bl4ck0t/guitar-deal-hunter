@@ -135,7 +135,8 @@ def _run(kind, log, destination):
 def _process(client, base, settings):
     search = settings.get("mobile_refresh_enabled") is True
     ai = (settings.get("cloud_ai_bridge") is True and settings.get("llm_provider") == "smart"
-          and settings.get("chatgpt_enabled") is True and ranker.codex_available() and bool(ranker.codex_path()))
+          and ((settings.get("chatgpt_enabled") is True and ranker.codex_available() and bool(ranker.codex_path()))
+               or (settings.get("claude_enabled") is True and ranker.claude_available())))
     idle = not jobs.busy()
     work = client.post(base + "/poll", json={"search": search, "ai": ai, "idle": idle}).raise_for_status().json()
     if not idle:

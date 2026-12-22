@@ -260,8 +260,8 @@ function applyRuntimeMode(info) {
     const aiDesc = $("#ai-conn-desc");
     if (aiTitle) aiTitle.textContent = "IA en el celular";
     if (aiDesc) aiDesc.textContent = state.aiBridgeOnline
-      ? "ChatGPT vía PC disponible. Gemini puede atender otras tareas y servir de respaldo."
-      : "Gemini en la nube. Para usar ChatGPT, habilita las consultas desde el iPhone en Ajustes del PC.";
+      ? "IA del PC disponible. Gemini puede atender otras tareas y servir de respaldo."
+      : "Gemini en la nube. Para usar ChatGPT o Claude, habilita las consultas desde el iPhone en Ajustes del PC.";
     const db = state.cloudDb || {};
     const dbErr = db.last_error || "";
     const dbBroken = !db.enabled || !db.ok;
@@ -1404,14 +1404,16 @@ function updateProviderControls() {
   const smart = mode === "smart";
   fields.prefer_claude_via_google.closest("label").classList.toggle("hidden", mode === "google");
   $("#provider-mode-hint").textContent = smart
-    ? "Gemini filtra avisos y revisa fotos. Para análisis a fondo y permutas, Guitar Hub puede enviar datos del aviso y tus preferencias a ChatGPT mediante tu sesión de Codex en este PC. Si falta cuota, prueba con Google."
+    ? "Cada agente parte con la suscripción que más le conviene y pasa a otra si falta cuota. Los avisos, sus fotos y tus preferencias se envían a ChatGPT, Claude y Google con las sesiones de este PC."
     : mode === "google" ? "Usa Gemini a través de Antigravity en este PC."
     : "Gemini filtra avisos y analiza fotos. Puedes incluir Claude en las decisiones finales con la cuota de tu plan Google.";
+  $("#agent-plan").classList.toggle("hidden", !smart);
+  $("#legacy-box").classList.toggle("hidden", smart);
   fields.cloud_ai_bridge.disabled = !smart;
   if (!smart) fields.cloud_ai_bridge.checked = false;
   $("#bridge-hint").textContent = smart
-    ? "Las consultas compatibles pasan por tu servidor y este PC antes de llegar a ChatGPT. La sesión de Codex se queda en el PC."
-    : "Selecciona el modo Inteligente para habilitar ChatGPT.";
+    ? "Las consultas compatibles pasan por tu servidor y este PC antes de llegar a ChatGPT o Claude. Las sesiones se quedan en el PC."
+    : "Selecciona el modo Inteligente para habilitar esta opción.";
 }
 
 // Servidores anteriores devolvían la cuota de Gemini en el campo chatgpt.
@@ -1429,8 +1431,8 @@ function updateAiBadges(settings, balances) {
   const smart = settings?.llm_provider === "smart" && settings.chatgpt_enabled === true;
   const cloud = state.cloud;
   const claude = settings?.llm_provider === "google_hybrid" && settings.prefer_claude_via_google;
-  const label = cloud ? (state.aiBridgeOnline ? "ChatGPT vía PC disponible" : "Gemini · Nube")
-    : smart ? "Auto · ChatGPT + Google" : claude ? "Auto · Google + Claude" : "Gemini · Auto";
+  const label = cloud ? (state.aiBridgeOnline ? "IA del PC disponible" : "Gemini · Nube")
+    : smart ? "Auto · ChatGPT + Claude + Gemini" : claude ? "Auto · Google + Claude" : "Gemini · Auto";
   $("#ask-model-label").textContent = label;
   $("#trade-model-label").textContent = label;
   const windows = quotaWindows(smart ? codexBalance(balances) : balances?.gemini);
@@ -3248,7 +3250,7 @@ function bind() {
       body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     }
     if (!state.cloud) {
-      body.chatgpt_enabled = body.llm_provider === "smart";
+      body.chatgpt_enabled = body.claude_enabled = body.llm_provider === "smart";
       body.cloud_ai_bridge = body.chatgpt_enabled && body.cloud_ai_bridge;
     }
     const before = state.money || {};

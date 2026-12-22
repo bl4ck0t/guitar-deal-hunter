@@ -286,7 +286,7 @@ def get_settings() -> dict[str, Any]:
             out[key] = LEGACY_MODEL_MAP[val]
     if out.get("llm_provider") not in ("google", "google_hybrid", "smart"):
         out["llm_provider"] = "google_hybrid"
-    for flag in ("chatgpt_enabled", "cloud_ai_bridge", "mobile_refresh_enabled"):
+    for flag in ("chatgpt_enabled", "claude_enabled", "cloud_ai_bridge", "mobile_refresh_enabled"):
         out[flag] = out.get(flag) is True
     offer = [
         int(g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual") or 0)

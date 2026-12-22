@@ -68,6 +68,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     # "google"        = 100 % modelos Google Gemini.
     "llm_provider": "google_hybrid",
     "chatgpt_enabled": False,
+    "claude_enabled": False,  # suscripción de Claude mediante la CLI `claude` de este PC, en modo "smart"
     "cloud_ai_bridge": False,
     "mobile_refresh_enabled": False,
     "prefer_claude_via_google": True,

@@ -62,19 +62,20 @@ def finish(job_id, text, model):
         if not _pending or _pending["job"]["id"] != job_id or not _pending["picked"].is_set() or _pending["done"].is_set():
             return False
         if text and len(text) <= 200_000:
-            _pending["response"] = {"result": text, "_provider": "chatgpt",
-                                    "_model": "ChatGPT vía PC · " + str(model or "Codex")[:96]}
+            _pending["response"] = {"result": text, "_provider": "pc",
+                                    "_model": "Vía PC · " + str(model or "ChatGPT")[:96]}
         _pending["done"].set()
         return True
 
 
 def answer(job):
     """Solo inferencia. No aceptar rutas, comandos, selección de modelo ni herramientas del servidor."""
-    if (job.get("task") not in _TASKS or not ranker.codex_available() or not isinstance(job.get("stdin"), str)
+    if (job.get("task") not in _TASKS or not isinstance(job.get("stdin"), str)
             or len(job["stdin"].encode()) > _MAX_BYTES or not isinstance(job.get("system"), str)
             or len(job["system"]) > 60_000 or len(json.dumps(job.get("schema"))) > 60_000):
         return {}
-    out = ranker._call_codex(job["stdin"], model="", system=job["system"], schema=job.get("schema"),
-                             images=job.get("images") is True, thinking=job.get("thinking") is True,
-                             timeout=min(75, max(1, int(job["timeout"]))))
-    return {"text": out["result"][:200_000], "model": out["_model"][:96]}
+    # Solo ChatGPT o Claude y sin herramientas: el texto viene de fuera del PC.
+    out = ranker._call(job["stdin"], model="", system=job["system"], schema=job.get("schema"),
+                       images=job.get("images") is True, thinking=job.get("thinking") is True,
+                       timeout=min(75, max(1, int(job["timeout"]))), task=job["task"], only=("gpt", "claude"))
+    return {"text": out["result"][:200_000], "model": (ranker.current_provider_label() or out["_model"])[:96]}

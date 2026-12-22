@@ -277,23 +277,31 @@ def codex_quota_exhausted() -> bool:
     return any(w["remaining_percent"] == 0 for w in _codex_usage()["windows"])
 
 
-def _legacy_status() -> list[dict]:
-    """Solo se consulta si el usuario activa el respaldo heredado (fuera del plan Google)."""
-    out = []
+def _claude_status() -> list[dict]:
+    """Suscripción de Claude: estado según los avisos de la propia CLI, sin consultas extra ni leer credenciales."""
     try:
         from .db import get_settings
-        if not get_settings().get("legacy_cli_fallback", False):
-            return out
+        cfg = get_settings()
     except Exception:
-        return out
-    c_exe = ranker.claude_path()
-    out.append({
-        "provider": "Claude CLI (respaldo heredado)",
-        "status": "ok" if c_exe else "not_connected",
-        "message": "CLI instalada (solo se usa si falla Google)." if c_exe else "No encontrada.",
-        "windows": [],
-    })
-    return out
+        return []
+    if not (cfg.get("legacy_cli_fallback") or (cfg.get("llm_provider") == "smart" and cfg.get("claude_enabled"))):
+        return []
+    group = {"provider": "Claude · suscripción", "status": "ok", "windows": [], "message": ""}
+    if not ranker.claude_path():
+        return [{**group, "status": "not_connected", "message": "No encontré la CLI `claude` en este PC."}]
+    names = {"five_hour": "Sesión · 5 horas"}
+    for kind, info in ranker.claude_quota().items():
+        used = info.get("utilization")
+        if type(used) in (int, float):
+            w = _window("claude_" + kind, names.get(kind, "Semana"), 1 - used,
+                        datetime.fromtimestamp(info["resetsAt"], timezone.utc).isoformat(timespec="seconds"))
+            if w:
+                group["windows"].append(w)
+    if not ranker.claude_available():
+        group["message"] = "Sin cuota por ahora. Se usan las otras suscripciones."
+    else:
+        group["message"] = "Disponible. Claude informa el porcentaje solo cuando queda poco."
+    return [group]
 
 
 def get_provider_balances(force: bool = False) -> dict:
@@ -310,11 +318,11 @@ def get_provider_balances(force: bool = False) -> dict:
                 "gemini": usage["gemini"],
                 "claude_google": usage["claude_google"],
                 "claude": usage["claude_google"],
-                "legacy": _legacy_status(),
             }
             _cache_at = time.monotonic()
         result = copy.deepcopy(_cache)
     result["chatgpt"] = _codex_usage(force=force)
+    result["legacy"] = _claude_status()
     return result
 
 

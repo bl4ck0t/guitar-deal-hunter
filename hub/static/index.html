@@ -609,11 +609,20 @@
             <label>Modo de análisis
               <select name="llm_provider" aria-describedby="provider-mode-hint">
                 <option value="google_hybrid">Google + Claude vía Google</option>
-                <option value="smart">Inteligente · ChatGPT + Google</option>
+                <option value="smart">Inteligente · ChatGPT + Claude + Gemini</option>
                 <option value="google">Solo Google Gemini</option>
               </select>
             </label>
             <p id="provider-mode-hint" class="muted" aria-live="polite"></p>
+            <details id="agent-plan" class="token-box hidden">
+              <summary>Qué hace cada suscripción</summary>
+              <ul class="muted">
+                <li><b>Gemini</b> · filtro de avisos, portadas, observación de fotos, cuerdas, búsqueda web y precios. Respaldo: Claude y luego ChatGPT, que no busca en la web.</li>
+                <li><b>Claude Sonnet</b> · evaluación con fotos, dudas puntuales y análisis a fondo. Respaldo: ChatGPT y luego Gemini.</li>
+                <li><b>ChatGPT</b> · decisión final, permutas, identificación, preguntas y recomendaciones. Respaldo: Claude y luego Gemini.</li>
+              </ul>
+              <p class="muted">El filtro masivo usa los modelos más baratos. Si Claude avisa que queda poca cuota, pasa a ser el último recurso.</p>
+            </details>
             <label class="chk"><input type="checkbox" name="prefer_claude_via_google"> Permitir Claude vía Google en decisiones clave cuando tenga cuota</label>
             <details class="token-box">
               <summary>Modelos de Google y tamaño de los lotes</summary>
@@ -664,7 +673,7 @@
               </div>
             </details>
             <label class="chk"><input type="checkbox" name="auto_rank"> Rankear automáticamente después de cada búsqueda</label>
-            <details class="token-box">
+            <details class="token-box" id="legacy-box">
               <summary>Respaldo adicional</summary>
               <label class="chk"><input type="checkbox" name="legacy_cli_fallback"> Permitir Claude CLI independiente si se agotan las alternativas</label>
             </details>
@@ -700,8 +709,8 @@
               <h4>Solicitudes desde el iPhone</h4>
               <p class="muted">Requieren la sincronización configurada y Guitar Hub abierto en el PC.</p>
               <label class="chk"><input type="checkbox" name="mobile_refresh_enabled"> Buscar avisos nuevos y actualizar los resultados desde este PC</label>
-              <label class="chk"><input type="checkbox" name="cloud_ai_bridge" disabled aria-describedby="bridge-hint"> Atender consultas de IA con ChatGPT desde este PC</label>
-              <p class="muted" id="bridge-hint">Selecciona el modo Inteligente para habilitar ChatGPT.</p>
+              <label class="chk"><input type="checkbox" name="cloud_ai_bridge" disabled aria-describedby="bridge-hint"> Atender consultas de IA con ChatGPT o Claude desde este PC</label>
+              <p class="muted" id="bridge-hint">Selecciona el modo Inteligente para habilitar esta opción.</p>
             </div>
           </section>
 
@@ -720,7 +729,7 @@
             <div id="provider-balances" aria-live="polite">
               <div class="balance-empty">Consultando cuotas…</div>
             </div>
-            <p class="balance-note">Pasa el cursor sobre cada barra para ver el uso y la próxima renovación. Codex y Antigravity informan la cuota por periodo.</p>
+            <p class="balance-note">Pasa el cursor sobre cada barra para ver el uso y la próxima renovación. Codex y Antigravity informan la cuota por periodo. Claude avisa cuando queda poca.</p>
           </section>
 
           <div class="panel" id="ai-conn-panel">

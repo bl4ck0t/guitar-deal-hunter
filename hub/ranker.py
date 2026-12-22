@@ -4,7 +4,8 @@ Enrutamiento inteligente y eficiente por tarea:
 - Modelos Google Gemini (Hydrogen / Helium / Neon) para volumen, visión y búsqueda web.
 - Opcionalmente Claude vía tu suscripción Google para decisiones finales clave cuando hay cuota 3p disponible.
 - Respaldo automático en cascada hacia Google Gemini ante cualquier falta de cuota, error 429 o indisponibilidad.
-- En modo inteligente, la sesión de ChatGPT en Codex se usa solo en el PC, nunca mediante una clave API.
+- En modo inteligente, `PLAN` reparte los agentes entre ChatGPT (Codex), Claude (CLI) y Gemini, siempre con tus
+  suscripciones en el PC y nunca mediante una clave API.
 """
 from __future__ import annotations
 
@@ -706,7 +707,7 @@ def _codex_prompt(user_input: str, folder: Path) -> tuple[str, list[str]]:
 
 
 def _call_codex(stdin: str, *, model: str, system: str, schema: dict | None = None, images: bool = False,
-                thinking: bool = False, on_text: Callable[[str], None] | None = None,
+                thinking: bool = False, effort: str = "low", on_text: Callable[[str], None] | None = None,
                 timeout: int = 240, tools: str = "") -> dict:
     from . import config
     if config.IS_CLOUD or tools:
@@ -739,7 +740,7 @@ def _call_codex(stdin: str, *, model: str, system: str, schema: dict | None = No
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", codex_model):
                 raise ClaudeError("El modelo configurado para Codex no es válido.")
             cmd += ["--model", codex_model]
-        reasoning = "high" if thinking else "low"
+        reasoning = "low" if not thinking else "high" if effort == "high" else "medium"
         cmd += ["-c", f'model_reasoning_effort="{reasoning}"']
         if schema:
             schema_path.write_text(json.dumps(_codex_schema(schema), ensure_ascii=False), encoding="utf-8")
@@ -1063,8 +1064,49 @@ def _call_gemini_api(
     raise ClaudeError(f"Gemini API no respondió: {' | '.join(errors[-2:])}")
 
 
-_CODEX_FIRST = frozenset({"ask", "final", "explain", "identify", "verify", "reco"})
-_codex_retry_at = 0.0
+# Modo Inteligente: qué suscripción atiende a cada agente, en orden. El segundo valor es el modelo de Claude.
+# Lo masivo parte por lo más barato. Quien evalúa y quien decide son de proveedores distintos, así uno revisa al otro.
+_BULK = (("gemini", ""), ("claude", "haiku"), ("gpt", ""))
+_EYES = (("gemini", ""), ("claude", "sonnet"), ("gpt", ""))
+_CRITIC = (("claude", "sonnet"), ("gpt", ""), ("gemini", ""))
+_JUDGE = (("gpt", ""), ("claude", "opus"), ("gemini", ""))
+_ADVISOR = (("gpt", ""), ("claude", "sonnet"), ("gemini", ""))
+PLAN = {
+    "quick": _BULK, "cover": _BULK, "observe": _BULK, "seller_msg": _BULK, "parse": _BULK,
+    "research": _EYES, "price": _EYES, "observer": _EYES, "count": _EYES,
+    "verify": _CRITIC, "look": _CRITIC, "explain": _CRITIC,
+    "final": _JUDGE, "identify": _ADVISOR, "ask": _ADVISOR, "reco": _ADVISOR,
+    "ping": (("gemini", ""),),
+}
+_codex_retry_at = _claude_retry_at = _gemini_retry_at = 0.0
+_claude_limits: dict[str, dict] = {}  # último aviso de cuota que entregó la propia CLI, por ventana
+
+
+def claude_quota() -> dict[str, dict]:
+    """Ventanas de cuota informadas por la CLI que siguen vigentes."""
+    return {k: v for k, v in list(_claude_limits.items()) if (v.get("resetsAt") or 0) > time.time()}
+
+
+def claude_available() -> bool:
+    return (time.monotonic() >= _claude_retry_at and bool(claude_path())
+            and not any(v.get("status") == "rejected" for v in claude_quota().values()))
+
+
+def _claude_low() -> bool:
+    """La CLI avisó que queda poca cuota: se reserva para el uso propio del comprador."""
+    return any(v.get("status") == "allowed_warning" for v in claude_quota().values())
+
+
+def _steps(task: str, cfg: dict, tools: str, only: tuple[str, ...] = ()) -> list[tuple[str, str]]:
+    if cfg.get("llm_provider") != "smart":
+        steps = [("gemini", "")] + ([("claude", "sonnet")] if cfg.get("legacy_cli_fallback") is True else [])
+        return [s for s in steps if not only or s[0] in only]
+    on = {"gemini": True, "claude": cfg.get("claude_enabled") is True or cfg.get("legacy_cli_fallback") is True,
+          "gpt": cfg.get("chatgpt_enabled") is True and not tools}  # Codex corre aislado, sin búsqueda web
+    steps = [s for s in PLAN.get(task, _EYES) if on[s[0]] and (not only or s[0] in only)]
+    if _claude_low():
+        steps.sort(key=lambda s: s[0] == "claude")
+    return steps
 
 
 def codex_available() -> bool:
@@ -1075,7 +1117,8 @@ def codex_available() -> bool:
 
 def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, images: bool = False,
           effort: str = "low", thinking: bool = False, on_text: Callable[[str], None] | None = None,
-          timeout: int = 240, tools: str = "", provider: str = "google", task: str = "") -> dict:
+          timeout: int = 240, tools: str = "", provider: str = "google", task: str = "",
+          only: tuple[str, ...] = ()) -> dict:
     """Selecciona por tarea y cuota. Nunca mezcla proveedores tras emitir una respuesta parcial."""
     if stopping.is_set():
         raise ClaudeError("Detenido.")
@@ -1106,17 +1149,16 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
     if config.IS_CLOUD:
         raise ClaudeError("Configura GEMINI_API_KEY (gratis en Google AI Studio) en Render para usar IA desde el celular.")
     errors: list[str] = []
-    allow_codex = smart and cfg.get("chatgpt_enabled") is True and not tools and task != "ping"
 
     def ask_codex() -> dict | None:
         global _codex_retry_at
-        if not allow_codex or not codex_available():
+        if not codex_available():
             return None
         try:
             # Codex entrega un único resultado. Solo emitir tras validar la respuesta completa.
             result = _call_codex(
                 stdin, model=model, system=system, schema=schema, images=images,
-                thinking=thinking, timeout=timeout,
+                thinking=thinking, effort=effort, timeout=timeout,
             )
         except (ClaudeError, OSError, subprocess.SubprocessError, ValueError) as exc:
             if stopping.is_set():
@@ -1131,51 +1173,77 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
             on_text(result["result"])
         return result
 
-    codex_first = task in _CODEX_FIRST
-    if codex_first and (result := ask_codex()) is not None:
-        return result
-
-    for chosen in _model_candidates(model, task=task, thinking=thinking, cfg=cfg):
-        label = _friendly_model(chosen)
-        _call_context.label = label  # fijar ANTES de streaming para que _stamp() guarde el modelo real
+    def ask_claude(alias: str) -> dict | None:
+        global _claude_retry_at
+        if not claude_available():
+            return None
+        _call_context.label = f"Claude · {alias.title()}"
         emitted = False
 
         def emit(chunk: str) -> None:
             nonlocal emitted
-            if on_text:
+            emitted = True
+            on_text(chunk)
+
+        try:
+            return {**_call_claude(stdin, model=alias, system=system, schema=schema, images=images, effort=effort,
+                                   thinking=thinking, on_text=emit if on_text else None, timeout=timeout, tools=tools),
+                    "_provider": "claude", "_model": f"Claude {alias.title()}"}
+        except (ClaudeError, OSError, subprocess.SubprocessError) as exc:
+            if stopping.is_set():
+                raise ClaudeError("Detenido.") from exc
+            if emitted:
+                raise
+            if _provider_unavailable(exc):
+                # Una cuota agotada se respeta; una demora puntual no debe sacar a Claude de toda la pasada.
+                _claude_retry_at = time.monotonic() + (60 if re.search(r"tard[oó]|timed out|overload", str(exc), re.I) else 900)
+            errors.append(f"Claude: {str(exc)[:200]}")
+            return None
+
+    def ask_google() -> dict | None:
+        global _gemini_retry_at
+        spent = smart and time.monotonic() < _gemini_retry_at
+        for chosen in _model_candidates(model, task=task, thinking=thinking, cfg=cfg):
+            if spent and not _is_claude_slug(chosen):
+                continue
+            label = _friendly_model(chosen)
+            _call_context.label = label  # fijar ANTES de streaming para que _stamp() guarde el modelo real
+            emitted = False
+
+            def emit(chunk: str) -> None:
+                nonlocal emitted
                 emitted = True
                 on_text(chunk)
 
-        try:
-            result = _call_agy(
-                stdin, model=chosen, system=system, schema=schema, images=images,
-                on_text=emit if on_text else None, timeout=timeout, tools=tools,
-            )
-            _call_context.label = label
+            try:
+                result = _call_agy(
+                    stdin, model=chosen, system=system, schema=schema, images=images,
+                    on_text=emit if on_text else None, timeout=timeout, tools=tools,
+                )
+                _call_context.label = label
+                return result
+            except (ClaudeError, OSError, subprocess.SubprocessError) as exc:
+                err = exc if isinstance(exc, ClaudeError) else ClaudeError(str(exc))
+                errors.append(f"{chosen}: {err}")
+                if stopping.is_set() or emitted:
+                    raise err
+                if re.search(r"not signed|inicia sesi[oó]n|no encontr[eé] antigravity", str(err), re.I):
+                    return None
+                if not (_is_quota_or_transient(err) or _provider_unavailable(err)):
+                    raise err
+                if smart and not _is_claude_slug(chosen) and re.search(r"individual quota reached", str(err), re.I):
+                    spent = True  # la cuota es común a todos los Gemini: no gastar un intento por modelo
+                    _gemini_retry_at = time.monotonic() + 900
+        return None
+
+    ask = {"gpt": lambda _: ask_codex(), "claude": ask_claude, "gemini": lambda _: ask_google()}
+    for who, alias in _steps(task, cfg, tools, only):
+        if stopping.is_set():
+            raise ClaudeError("Detenido.")
+        if (result := ask[who](alias)) is not None:
             return result
-        except (ClaudeError, OSError, subprocess.SubprocessError) as exc:
-            err = exc if isinstance(exc, ClaudeError) else ClaudeError(str(exc))
-            errors.append(f"{chosen}: {err}")
-            if stopping.is_set() or emitted:
-                raise err
-            if re.search(r"not signed|inicia sesi[oó]n|no encontr[eé] antigravity", str(err), re.I):
-                break
-            if not (_is_quota_or_transient(err) or _provider_unavailable(err)):
-                raise err
-
-    if not codex_first and (result := ask_codex()) is not None:
-        return result
-
-    # Respaldo heredado opcional (solo si el usuario activó legacy_cli_fallback en Ajustes).
-    if cfg.get("legacy_cli_fallback") is True and claude_path():
-        try:
-            _call_context.label = "Claude CLI (respaldo) · Sonnet"
-            return _call_claude(stdin, model="sonnet", system=system, schema=schema, images=images,
-                                effort=effort, thinking=thinking, on_text=on_text, timeout=timeout, tools=tools)
-        except ClaudeError as exc:
-            errors.append(f"claude-cli: {exc}")
-
-    raise ClaudeError(f"Todos los modelos disponibles fallaron o agotaron cuota. Detalle: {' | '.join(errors[-2:])}")
+    _call_context.label = None
+    raise ClaudeError(f"Todos los modelos disponibles fallaron o agotaron cuota. Detalle: {' | '.join(errors[-2:]) or 'en pausa hasta que se renueve la cuota'}")
 
 
 def _call_claude(stdin: str, *, model: str, system: str, schema: dict | None = None, images: bool = False,
@@ -1225,6 +1293,10 @@ def _call_claude(stdin: str, *, model: str, system: str, schema: dict | None = N
                 continue
             if ev.get("type") == "result":
                 result = ev
+            elif ev.get("type") == "rate_limit_event":
+                info = ev.get("rate_limit_info") or {}
+                if info.get("rateLimitType"):
+                    _claude_limits[info["rateLimitType"]] = info
             elif tools and ev.get("type") == "user":  # lo que de verdad devolvió la búsqueda, para comprobar lo que diga Claude
                 for b in (ev.get("message") or {}).get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_result":

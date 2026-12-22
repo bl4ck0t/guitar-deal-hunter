@@ -34,7 +34,18 @@ En modo **Auto: Google + Claude vía Google** (por defecto):
 | Evaluador, análisis a fondo, contador de cuerdas y recomendaciones | `gemini-helium-high` | Análisis profundo con fotos y fichas |
 | Orquestador final y juez de permutas | `claude-opus-5-5-medium` (vía Google si cuota 3p ≥ 10 %) → respaldo automático `gemini-4-neon-high` | Usa lo mejor en decisiones clave y cae solo a Google si se agota la cuota 3p |
 
-En modo **Inteligente · ChatGPT + Google** (se elige en Ajustes), ChatGPT atiende primero las preguntas, el análisis a fondo, la identificación y la decisión final mediante la sesión de Codex de este PC. Gemini sigue con el volumen y las búsquedas web, y cada uno respalda al otro si falta cuota.
+En modo **Inteligente · ChatGPT + Claude + Gemini** (se elige en Ajustes) cada agente usa tus suscripciones en este orden (`PLAN` en `ranker.py`):
+
+| Agentes | Orden |
+| --- | --- |
+| Filtro, portadas, observador, mensajes, lectura de permutas | Gemini → Claude Haiku → ChatGPT |
+| Investigador y tasador web | Gemini → Claude Sonnet (Codex no busca en la web) |
+| Foto del setup, contador de cuerdas | Gemini → Claude Sonnet → ChatGPT |
+| Evaluador, dudas con fotos, análisis a fondo | Claude Sonnet → ChatGPT → Gemini |
+| Decisión final y permutas | ChatGPT → Claude Opus → Gemini |
+| Identificación, preguntas y recomendaciones | ChatGPT → Claude Sonnet → Gemini |
+
+Un proveedor sin cuota queda en pausa para no repetir intentos. Si la CLI de Claude avisa que queda poca cuota, Claude pasa al último lugar.
 
 En modo **Solo Google Gemini**, todas las tareas usan exclusivamente modelos Gemini. Ante cualquier error de cuota o límite (`429`, `RESOURCE_EXHAUSTED`), el enrutador cae en cascada a un modelo Google más liviano sin botar la tarea.
 

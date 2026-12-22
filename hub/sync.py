@@ -32,7 +32,7 @@ _LOCAL_ONLY_SETTINGS = {
     "cloud_sync_token",
     "cloud_auto_sync",
     "cloud_last_sync",
-    "cloud_ai_bridge", "mobile_refresh_enabled", "chatgpt_enabled", "llm_provider",
+    "cloud_ai_bridge", "mobile_refresh_enabled", "chatgpt_enabled", "claude_enabled", "llm_provider",
     "prefer_claude_via_google", "legacy_cli_fallback",
     "headless",
 }

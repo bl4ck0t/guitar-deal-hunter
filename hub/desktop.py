@@ -23,12 +23,54 @@ from .config import DATA_DIR, HOST, PORT  # noqa: E402
 
 TITLE = "Guitar Hub"
 URL = f"http://{HOST}:{PORT}"
+FRAME_DLL = Path(__file__).with_name("native") / "WindowFrame.dll"  # lo compila desktop/build.ps1
+BACKGROUND, BORDER = 0x0A0605, 0x3A2E2A  # colores de Windows: van al revés, azul-verde-rojo
 PAGE = """<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Guitar Hub</title>
 <body style="margin:0;height:100vh;display:grid;place-items:center;background:#05060a;color:#f3f6fc;font:15px 'Segoe UI',sans-serif;background-image:radial-gradient(600px 300px at 50% 0%,rgba(138,180,248,.14),transparent 70%)">
-<div style="text-align:center;max-width:520px;padding:24px"><div style="font-size:48px;margin-bottom:10px">✦</div><p style="color:#b4bdd0">__MSG__</p></div></body></html>"""
+<div style="text-align:center;max-width:520px;padding:24px"><div style="font-size:48px;margin-bottom:10px">✦</div><p style="color:#b4bdd0">__MSG__</p></div>__BAR__</body></html>"""
+# La interfaz trae sus propios botones; estos son para la pantalla de inicio y para cuando el servidor no parte.
+BAR = """<style>body{app-region:drag;-webkit-user-select:none}#b{position:fixed;top:0;right:0;display:flex;app-region:no-drag}#b button{width:46px;height:40px;border:0;background:none;color:#b4bdd0;font:15px 'Segoe UI'}#b button:hover{background:rgba(255,255,255,.1)}</style>
+<div id="b"><button aria-label="Minimizar" onclick="go('minimize')">&#8211;</button><button aria-label="Cerrar" onclick="go('close')">&#10005;</button></div>
+<script>function go(a){const f=()=>window.pywebview.api.window_action(a);window.pywebview&&window.pywebview.api&&window.pywebview.api.window_action?f():addEventListener("pywebviewready",f,{once:true})}</script>"""
 
 _server = None
 _thread: threading.Thread | None = None
+
+
+_frame = None  # hay que conservarlo: es quien atiende los mensajes de la ventana
+
+
+class Controls:
+    """Lo único que la página puede pedirle a la ventana."""
+
+    _hwnd = None
+
+    def window_action(self, action: str) -> None:
+        code = {"minimize": 0xF020, "maximize": 0xF030, "restore": 0xF120, "close": 0xF060}.get(action)
+        if code and self._hwnd:  # la misma orden que da el menú de la ventana: conserva animaciones y avisos de cierre
+            ctypes.WinDLL("user32").PostMessageW(ctypes.c_void_p(self._hwnd), 0x112, ctypes.c_void_p(code), None)
+
+
+controls = Controls()
+
+
+def _page(message: str) -> str:
+    return PAGE.replace("__MSG__", message).replace("__BAR__", BAR if FRAME_DLL.exists() else "")
+
+
+def remove_title_bar(window) -> None:
+    """Cambia la barra de Windows por la de la app. Si algo falla queda el marco normal, que siempre sirve."""
+    global _frame
+    try:
+        import clr
+
+        clr.AddReference(str(FRAME_DLL))
+        from GuitarHub import WindowFrame
+
+        _frame = WindowFrame(window.native, BACKGROUND, BORDER)
+        controls._hwnd = window.native.Handle.ToInt64()
+    except Exception as exc:
+        print(f"Se usa el marco normal de Windows: {exc!r}")
 
 
 def _already_open() -> bool:
@@ -80,6 +122,9 @@ def _configure_webview(window) -> None:
         browser = getattr(form, "browser", None)
         core = getattr(getattr(form, "webview", None), "CoreWebView2", None)
         if core is not None:
+            if _frame:
+                core.Settings.IsNonClientRegionSupportEnabled = True  # el encabezado mueve la ventana (CSS app-region)
+                core.AddScriptToExecuteOnDocumentCreatedAsync("window.ghFrame = true")
             core.PermissionRequested += on_request
             # pywebview 6 intercepta CADA request/response en el hilo UI de WinForms vía Pythonnet + GIL.
             # Guitar Hub no usa esos eventos; desconectarlos deja la UI y las fotos a velocidad nativa Chromium.
@@ -115,7 +160,7 @@ def _boot(window) -> None:
     try:
         if _port_busy():
             if not _is_hub():
-                window.load_html(PAGE.replace("__MSG__", f"Otro programa está usando el puerto {PORT}. Ciérralo y vuelve a abrir Guitar Hub."))
+                window.load_html(_page(f"Otro programa está usando el puerto {PORT}. Ciérralo y vuelve a abrir Guitar Hub."))
                 return
         else:
             import uvicorn
@@ -141,7 +186,7 @@ def _boot(window) -> None:
         import traceback
 
         traceback.print_exc()
-        window.load_html(PAGE.replace("__MSG__", f"Guitar Hub no pudo iniciar ({type(exc).__name__}). El detalle quedó en app.log, en la carpeta hub-data."))
+        window.load_html(_page(f"Guitar Hub no pudo iniciar ({type(exc).__name__}). El detalle quedó en app.log, en la carpeta hub-data."))
 
 
 def _quit() -> None:
@@ -174,10 +219,11 @@ def main() -> None:
     if getattr(sys, "frozen", False):  # sin consola: los mensajes van a un archivo, que parte limpio en cada inicio
         sys.stdout = sys.stderr = open(DATA_DIR / "app.log", "w", encoding="utf-8", buffering=1)
     webview.settings["ALLOW_DOWNLOADS"] = True  # botón Exportar
-    window = webview.create_window(TITLE, html=PAGE.replace("__MSG__", "Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
-                                   background_color="#05060a", text_select=True)
+    window = webview.create_window(TITLE, html=_page("Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
+                                   background_color="#05060a", text_select=True, js_api=controls)
     from .ml_window import center
 
+    window.events.before_show += remove_title_bar
     window.events.before_show += center
     window.events.closed += _quit
     profile = DATA_DIR / "webview" if os.environ.get("GUITAR_HUB_DATA") else LOCAL / "Guitar Hub" / "webview"

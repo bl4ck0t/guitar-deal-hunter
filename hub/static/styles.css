@@ -1901,3 +1901,45 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
   .mobile-radar .btn, .scout-bar .btn { flex: 1 1 auto; min-height: 44px; white-space: normal; }
   .scout-bar > div { flex-basis: 100%; }
 }
+
+/* ---------- Ventana de Windows sin barra de título ---------- */
+.win-controls, .win-strip { display: none; }
+.win-frame .win-controls { display: flex; position: fixed; top: 0; right: 0; z-index: 1000; app-region: no-drag; }
+.win-controls button {
+  width: 46px; height: 56px; padding: 0; border: 0; border-radius: 0;
+  display: grid; place-items: center;
+  background: transparent; color: var(--text-2); cursor: default;
+  transition: background .12s, color .12s;
+}
+.win-controls button:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.win-controls button:active { background: rgba(255, 255, 255, 0.16); }
+.win-controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.win-controls .win-close:hover { background: #d9303e; color: #fff; }
+.win-controls .win-close:active { background: #b32632; }
+.win-restore, .win-full .win-max { display: none; }
+.win-full .win-restore { display: inline; }
+.win-frame .topbar { app-region: drag; user-select: none; -webkit-user-select: none; min-height: 56px; padding-block: 6px; }
+.win-frame .top-actions { margin-right: calc(152px - clamp(16px, 3vw, 38px)); }
+.win-frame .jobbar { top: 64px; }
+/* Con los botones de la ventana, el encabezado pasa antes a dos filas. */
+@media (min-width: 761px) and (max-width: 1320px) {
+  .win-frame .topbar { flex-wrap: wrap; gap: 4px 14px; }
+  .win-frame .topbar::after { content: ""; order: 2; flex: 0 0 100%; }
+  .win-frame .brand { flex: 1 1 auto; min-height: 44px; }
+  .win-frame .tabs { order: 3; width: fit-content; max-width: 100%; margin-inline: auto; overflow-x: auto; }
+}
+.win-frame .topbar :is(button, a, select, input, label),
+.win-frame :is(.jobbar, .modal, .lightbox, .auth-gate, .update-banner) { app-region: no-drag; }
+/* Con una ficha o una foto abierta, la ventana se mueve desde la franja que queda libre arriba. */
+.win-frame :is(.modal, .lightbox, .auth-gate):not(.hidden) ~ .win-strip {
+  display: block; position: fixed; top: 0; left: 0; right: 138px; height: 56px; z-index: 999; app-region: drag;
+}
+.win-frame .modal { padding-top: 60px; }
+.win-frame .auth-gate { padding-top: 60px; }
+.win-frame .modal-card { max-height: calc(100vh - 80px); }
+@media (min-width: 1051px) { .win-frame .gallery:not(.setup-gallery) { height: calc(100vh - 82px); } }
+@media (max-width: 760px) {
+  .win-frame .modal { padding-top: 56px; }
+  .win-frame .modal-card { height: calc(100dvh - 56px); max-height: calc(100dvh - 56px); }
+}
+.win-frame .lb-bar { padding-top: 60px; }

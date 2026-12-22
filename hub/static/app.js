@@ -2624,8 +2624,32 @@ async function refreshAiStatus() {
   box.textContent = (r.connected ? "✓ " : "✕ ") + r.message;
 }
 
+// ------------------------------------------------------------------ ventana de Windows
+/** En la app de Windows el encabezado hace de barra de título: mover lo resuelve el CSS (app-region), los botones van por aquí. */
+function bindWindow() {
+  if (!window.ghFrame) return;
+  const box = $("#win-controls"), max = $("[data-win=maximize]", box);
+  const paint = () => {
+    const full = innerWidth >= screen.availWidth - 2 && innerHeight >= screen.availHeight - 2;
+    document.documentElement.classList.toggle("win-full", full);
+    max.dataset.win = full ? "restore" : "maximize";
+    max.title = full ? "Restaurar" : "Maximizar";
+    max.setAttribute("aria-label", max.title);
+  };
+  addEventListener("resize", paint);
+  paint();
+  box.addEventListener("click", (e) => {
+    const action = e.target.closest("button")?.dataset.win;
+    const send = () => window.pywebview.api.window_action(action);
+    if (!action) return;
+    if (window.pywebview?.api?.window_action) send();
+    else addEventListener("pywebviewready", send, { once: true });
+  });
+}
+
 // ------------------------------------------------------------------ eventos
 function bind() {
+  bindWindow();
   $$(".tab").forEach((t) => t.addEventListener("click", () => setView(t.dataset.view)));
   $$(".mobile-nav-btn").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
   $("#btn-cloud-sync")?.addEventListener("click", () => startJob("/api/sync/now"));

@@ -12,6 +12,7 @@ hub-data/
 backend/app/
 /dist/
 /build/
+/hub/native/
 android/.gradle/
 android/app/build/
 android/build/

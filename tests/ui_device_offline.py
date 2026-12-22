@@ -1,4 +1,5 @@
 """Pruebas de interfaz con Chromium sin ventanas y respuestas en memoria, sin servidor ni perfiles reales."""
+import os
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -8,6 +9,7 @@ STATIC = Path(__file__).resolve().parents[1] / "hub" / "static"
 if __name__ == "__main__" and len(sys.argv) == 2:
     STATIC = Path(sys.argv[1]).resolve(strict=True)
 ORIGIN = "https://guitar-hub.invalid"
+SHOTS = os.environ.get("GUITAR_HUB_SHOTS")  # carpeta opcional para mirar las capturas
 LISTING = {
     "id": "fb-1", "source": "facebook", "title": "Ibanez RG5170B", "brand": "Ibanez",
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
@@ -175,6 +177,42 @@ def exercise(browser, width, height):
         assert data["chatgpt_enabled"] is False and data["claude_enabled"] is False and data["cloud_ai_bridge"] is False
         assert data["mobile_refresh_enabled"] is True
 
+    def check_frame():
+        """Ventana de Windows sin barra de título: los botones de la app no se montan sobre nada y mandan la orden correcta."""
+        assert not page.locator("#win-controls").is_visible(), "los botones de ventana solo van en la app de Windows"
+        page.add_init_script("""window.ghFrame = true; window.acts = [];
+            window.pywebview = {api: {window_action: a => window.acts.push(a)}};""")
+        page.reload()
+        for w, h in [(1346, 860), (1310, 860), (1060, 700), (886, 600), (700, 480)]:
+            page.set_viewport_size({"width": w, "height": h})
+            wait_for("#grid .card")
+            check_width()
+            page.evaluate("document.querySelector('#btn-cloud-sync').classList.remove('hidden')")
+            covered = page.evaluate("""() => {
+                const box = document.querySelector('#win-controls').getBoundingClientRect();
+                return [...document.querySelectorAll('.topbar *')].filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width && r.height && el.checkVisibility() && r.right > box.left && r.top < box.bottom && r.bottom > box.top;
+                }).map(el => el.id || el.className); }""")
+            assert not covered, (w, covered)
+            assert page.evaluate("document.querySelector('.topbar').scrollWidth <= innerWidth"), (w, "el encabezado no cabe")
+            assert page.evaluate("getComputedStyle(document.querySelector('.topbar')).getPropertyValue('app-region')") in ("drag", "")
+            activate("#grid .card")
+            wait_for("#modal:not(.hidden) .modal-close")
+            top = page.evaluate("""() => ['.modal-card', '#win-controls'].map(s => document.querySelector(s).getBoundingClientRect())
+                .map(r => [r.top, r.bottom])""")
+            assert top[0][0] >= top[1][1] and top[0][1] <= h, (w, top)
+            if SHOTS:
+                page.screenshot(path=f"{SHOTS}/marco-{w}-ficha.png")
+            activate("#modal .modal-close")
+            if SHOTS:
+                page.screenshot(path=f"{SHOTS}/marco-{w}.png")
+        # En Chromium de prueba la página ocupa toda la pantalla: el botón del medio tiene que ofrecer restaurar.
+        assert page.get_attribute("#win-controls button:nth-child(2)", "aria-label") == "Restaurar"
+        for n in (1, 2, 3):
+            activate(f"#win-controls button:nth-child({n})")
+        assert page.evaluate("window.acts") == ["minimize", "restore", "close"]
+
     def check_mobile_search():
         panel = page.locator("#mobile-radar")
         if not mobile:
@@ -302,6 +340,8 @@ def exercise(browser, width, height):
         page.reload()
         wait_for("#grid .card")
         check_providers()
+        if not mobile:
+            check_frame()
         assert not errors and not outside, (errors, outside)
         print(f"OK {width}x{height} · ranking, ofertas, permutas, setup, gestos, teclado, IndexedDB/304, sin red y reconexión, IA y cuotas")
     except Exception:

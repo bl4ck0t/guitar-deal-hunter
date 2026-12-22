@@ -2,7 +2,8 @@
 
 IndexedDB conserva el listado en el dispositivo. Este índice en memoria solo necesita
 las huellas de versiones anteriores para enviar altas, modificaciones y el orden
-vigente. Si se reinicia el servidor, se vuelve a servir la lista completa.
+vigente. La versión (ETag) sale del contenido y en la nube las huellas se guardan en la
+base: el servidor gratuito se duerme a cada rato y eso no debe costar otra descarga completa.
 """
 from __future__ import annotations
 
@@ -27,6 +28,9 @@ def etag(resource: str, revision: str) -> str:
     return f'W/"{config.APP_VERSION}-{revision}-{resource}"'
 
 
+_DIGEST = 8  # bytes por huella
+
+
 def _json(value) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
@@ -37,6 +41,9 @@ class _Snapshot:
     order: bytes = b""
     # Cada par contiene la huella y el tamaño exacto en bytes de una ficha del array.
     index: tuple[tuple[bytes, int], ...] = ()
+
+    def tag(self, resource: str) -> str:
+        return f'W/"{hashlib.sha256(self.body).hexdigest()[:24]}-{resource}"'
 
     @property
     def cost(self) -> int:
@@ -70,7 +77,7 @@ def _listings(query: dict) -> _Snapshot:
         return _Snapshot(_json(rows))
     # Serializamos cada ficha una sola vez y descartamos los objetos Python grandes.
     encoded = [_json(row) for row in rows]
-    index = tuple((hashlib.sha256(row).digest(), len(row)) for row in encoded)
+    index = tuple((hashlib.sha256(row).digest()[:_DIGEST], len(row)) for row in encoded)
     return _Snapshot(b"[" + b",".join(encoded) + b"]", _json(ids), index)
 
 
@@ -82,44 +89,55 @@ class _Cache:
         self.max_entries = max_entries
         self.max_history = max_history
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, tuple[str, _Snapshot]] = OrderedDict()
+        self._entries: OrderedDict[str, tuple[str, str, _Snapshot]] = OrderedDict()  # revisión, ETag, respuesta
         self._history: OrderedDict[tuple[str, str], frozenset[bytes]] = OrderedDict()
         self._bytes = 0
 
-    def _save(self, resource: str, tag: str, snapshot: _Snapshot) -> None:
+    def _save(self, resource: str, revision: str, tag: str, snapshot: _Snapshot) -> None:
         if snapshot.cost > self.max_bytes:
             return
         if old := self._entries.pop(resource, None):
-            self._bytes -= old[1].cost
-        self._entries[resource] = tag, snapshot
+            self._bytes -= old[2].cost
+        self._entries[resource] = revision, tag, snapshot
         self._bytes += snapshot.cost
         while len(self._entries) > self.max_entries or self._bytes > self.max_bytes:
-            self._bytes -= self._entries.popitem(last=False)[1][1].cost
+            self._bytes -= self._entries.popitem(last=False)[1][2].cost
         # Hasta 12 × 5000 huellas. No retenemos los títulos, fotos ni notas de versiones previas.
         if snapshot.order and len(snapshot.index) <= 5000:
             self._history[resource, tag] = frozenset(digest for digest, _ in snapshot.index)
             while len(self._history) > self.max_history:
                 self._history.popitem(last=False)
 
+    def _known(self, resource: str, base: str) -> frozenset[bytes] | None:
+        if (known := self._history.get((resource, base))) is not None:
+            return known
+        if not config.IS_CLOUD or not base.endswith(f'-{resource}"') or not (blob := db.radar_digests(base)):
+            return None
+        return frozenset(blob[i:i + _DIGEST] for i in range(0, len(blob), _DIGEST))
+
     def response(self, request: Request, build: Callable[[], _Snapshot]) -> Response:
         resource = resource_id(request)
         base = request.headers.get("if-none-match") if request.headers.get("x-radar-delta") == "1" else None
         with self._lock:
             revision = db.data_revision()
-            tag = etag(resource, revision)
-            known = self._history.get((resource, base)) if base else None
             entry = self._entries.get(resource)
-            if entry and entry[0] == tag:
+            if entry and entry[0] == revision:
                 self._entries.move_to_end(resource)
-                snapshot = entry[1]
+                _, tag, snapshot = entry
             else:
                 snapshot = build()
                 if revision != db.data_revision():
                     # Se guardó algo durante la consulta. No vincular una respuesta mixta a un ETag.
                     return Response(snapshot.body, media_type="application/json", headers={"Cache-Control": "private, no-store"})
-                self._save(resource, tag, snapshot)
+                tag = snapshot.tag(resource)
+                if config.IS_CLOUD and snapshot.index and db.radar_digests(tag) is None:
+                    revision = db.save_radar_digests(tag, b"".join(d for d, _ in snapshot.index), revision) or revision
+                self._save(resource, revision, tag, snapshot)
+            known = self._known(resource, base) if base and base != tag else None
 
         headers = {"ETag": tag, "Vary": "Accept-Encoding, X-Radar-Delta"}
+        if request.headers.get("if-none-match") == tag:
+            return Response(status_code=304, headers={**headers, "Cache-Control": "private, no-cache"})
         if known is not None and snapshot.order and (partial := snapshot.delta(base, known)):
             # Solo IndexedDB debe aplicar el delta. Una caché intermedia nunca debe servirlo como array.
             headers.update({"X-Radar-Delta": "1", "Cache-Control": "private, no-store"})

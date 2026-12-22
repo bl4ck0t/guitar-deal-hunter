@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS searches (
     last_result TEXT
 );
 
+CREATE TABLE IF NOT EXISTS radar_history (
+    tag     TEXT PRIMARY KEY,                 -- versión del listado que ya tiene algún celular
+    digests BLOB NOT NULL,                    -- huellas de 8 bytes por aviso, para enviar solo lo que cambió
+    at      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS trades (
     id   INTEGER PRIMARY KEY AUTOINCREMENT,
     data TEXT NOT NULL,                       -- JSON: conversación, cartas y resolución
@@ -153,6 +159,24 @@ def data_revision() -> str:
     """Identificador O(1) del estado de la BD para ETag / 304 Not Modified sin consultas extra."""
     c = conn()
     return f"{_boot_tag}-{id(c) & 0xFFFF:x}-{_revision}-{c.total_changes}"
+
+
+def radar_digests(tag: str) -> bytes | None:
+    with _lock:
+        row = conn().execute("SELECT digests FROM radar_history WHERE tag=?", (tag,)).fetchone()
+    return bytes(row[0]) if row else None
+
+
+def save_radar_digests(tag: str, digests: bytes, revision: str, keep: int = 16) -> str | None:
+    """Guarda las huellas sin contar como cambio de datos. Devuelve la revisión vigente, o None si algo cambió entremedio."""
+    with _lock:
+        c = conn()
+        same = data_revision() == revision
+        c.execute("INSERT OR REPLACE INTO radar_history VALUES(?,?,?)", (tag, digests, now()))
+        c.execute("DELETE FROM radar_history WHERE rowid NOT IN (SELECT rowid FROM radar_history ORDER BY rowid DESC LIMIT ?)", (keep,))
+        c.commit()
+        cloud_store.schedule_save()
+        return data_revision() if same else None
 
 
 def _commit(c: sqlite3.Connection | None = None) -> None:

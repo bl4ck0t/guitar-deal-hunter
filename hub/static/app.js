@@ -834,6 +834,11 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const seq = ++state.loadSeq;
   const isCurrent = () => seq === state.loadSeq && scope === state.market;
   const stats = loadStats(scope, { forceNetwork });
+  const slow = setTimeout(() => {
+    if (isCurrent()) updateRankingStatus("listings", state.listings.length
+      ? "Estos son los avisos guardados en este dispositivo. Buscando cambios…"
+      : "Conectando con el servidor. Puede tardar cerca de un minuto si estaba en pausa.");
+  }, 2000);
   const saved = "No se pudieron actualizar los avisos. Se muestran los datos guardados.";
   try {
     if (special) {
@@ -866,6 +871,7 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
       : !special && Array.isArray(state.baseListings[scope]) ? saved : "No se pudieron cargar los avisos. Vuelve a intentarlo.";
     updateRankingStatus("listings", message);
   } finally {
+    clearTimeout(slow);
     await stats;
   }
 }
@@ -3539,13 +3545,24 @@ bindSetup();
 bindAuth();
 registerServiceWorker();
 
-// Una sola lectura inicial de cada recurso. El modo nube valida la sesión antes de pintar.
+// El servidor gratuito se duerme y puede tardar un minuto en contestar. Si este teléfono ya entró antes, se muestra
+// de inmediato lo guardado en él y la sesión se valida en paralelo: si venció, se borra todo y se pide la clave.
+const resumed = location.protocol === "https:" && localStorage.ghAuthHint === "1";
+if (resumed) {
+  state.authRequired = state.authenticated = true;
+  state.cloud = localStorage.ghCloud === "1";
+  startApp();
+}
+
+// Una sola lectura inicial de cada recurso.
 api("/api/auth/me").then((me) => {
   state.authRequired = !!me.auth_required;
   state.authenticated = !!me.authenticated;
   state.cloud = !!me.cloud;
   state.version = me.version || "";
+  localStorage.ghCloud = me.cloud ? "1" : "";
   if (me.auth_required && !me.authenticated) {
+    state.booted = false;
     localStorage.removeItem("ghAuthHint");
     clearAllDeviceCaches();
     state.listings = [];
@@ -3555,8 +3572,9 @@ api("/api/auth/me").then((me) => {
     return;
   }
   if (me.authenticated) localStorage.ghAuthHint = "1";
-  startApp();
+  if (!resumed) startApp();
 }).catch(() => {
+  if (resumed) return;
   if (location.protocol === "https:" && localStorage.ghAuthHint !== "1") {
     state.authenticated = false;
     showAuthGate(true, "Sin conexión. Vuelve a intentarlo cuando tengas red.");

@@ -41,7 +41,7 @@ def exercise(browser, width, height):
         "/api/setup": {"guitars": [{"id": "rg", "marca": "Ibanez", "modelo": "RG5170B",
                                     "fotos_propias": ["a.jpg", "b.jpg"], "estado": 8}], "roles": []},
     }
-    failing = set()
+    failing, stuck, waiting = set(), set(), []
     saved_settings, requests = [], []
     if mobile:
         api["/api/job"]["mobile"] = {"online": False, "job": None}
@@ -75,6 +75,9 @@ def exercise(browser, width, height):
         if not req.url.startswith(ORIGIN + "/") or req.method != "GET":
             outside.append((req.method, path))
             return route.abort()
+        if path in stuck:
+            waiting.append(route)  # servidor dormido: no contesta
+            return
         if path in failing:
             return route.abort()
         if path == "/":
@@ -273,6 +276,25 @@ def exercise(browser, width, height):
         failing.clear()
         page.evaluate("window.dispatchEvent(new Event('online'))")
         page.locator("#deals-freshness").wait_for(state="hidden")
+        # Servidor dormido: los avisos guardados aparecen igual, y si la sesión venció se borran.
+        stuck.update(api)
+        page.reload()
+        wait_for("#grid .card")
+        page.wait_for_function("document.querySelector('#deals-freshness').textContent.includes('Buscando cambios')")
+        assert page.locator("#auth-gate").is_hidden() and page.locator("#btn-sync-freshness").is_hidden() == mobile
+        stuck.clear()
+        api["/api/auth/me"] = {"auth_required": True, "authenticated": False, "cloud": mobile}
+        for route in waiting:
+            route.fulfill(json=api[urlsplit(route.request.url).path])
+        wait_for("#auth-gate")
+        assert page.locator("#grid .card").count() == 0
+        page.wait_for_function("""async () => { const r = indexedDB.open('guitar-hub-cache-v1');
+          await new Promise(ok => r.onsuccess = ok);
+          const q = r.result.transaction('kv').objectStore('kv').count();
+          await new Promise(ok => q.onsuccess = ok); r.result.close(); return q.result === 0; }""")
+        api["/api/auth/me"] = {"authenticated": True, "cloud": mobile}
+        page.reload()
+        wait_for("#grid .card")
         check_providers()
         assert not errors and not outside, (errors, outside)
         print(f"OK {width}x{height} · ranking, ofertas, permutas, setup, gestos, teclado, IndexedDB/304, sin red y reconexión, IA y cuotas")

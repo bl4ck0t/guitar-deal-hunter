@@ -120,13 +120,38 @@ class RadarCacheTests(unittest.TestCase):
         self.assertIn("no-store", first.headers["cache-control"])
         self.assertEqual(self.client.get(LIST).json(), [])
 
+    def test_restarted_cloud_server_keeps_sending_only_changes(self):
+        def restart():
+            db._conn.close()
+            db._conn, db._boot_tag = None, "otro"
+            radar_cache._rows = radar_cache._Cache(max_bytes=1024 * 1024)
+
+        self.enterContext(patch.object(db, "_boot_tag", "uno"))
+        self.addCleanup(lambda: db._conn.close())
+        self.enterContext(patch.object(radar_cache.config, "IS_CLOUD", True))
+        for i in range(6):
+            self.add(i, 50 + i)
+        tag = self.client.get(LIST).headers["etag"]
+        with patch.object(db, "list_listings", wraps=db.list_listings) as read:
+            self.client.get(LIST)
+            self.assertEqual(read.call_count, 0)  # guardar las huellas no obliga a armar la lista otra vez
+        restart()
+        self.assertEqual(self.client.get(LIST, headers=delta(tag)).status_code, 304)
+        restart()
+        self.add(9, 99)
+        partial = self.client.get(LIST, headers=delta(tag))
+        self.assertEqual(partial.headers.get("x-radar-delta"), "1")
+        self.assertEqual([r["id"] for r in partial.json()["upserts"]], ["facebook:9"])
+        for i in range(40):
+            db.save_radar_digests(f"t{i}", b"x" * 8, "")
+        self.assertEqual(db.conn().execute("SELECT count(*) FROM radar_history").fetchone()[0], 16)
+
     def test_no_changes_and_all_changes_choose_the_smaller_representation(self):
         self.add(1, 75)
         first = self.client.get(LIST)
         db.bump_revision()
         changed = self.client.get(LIST, headers=delta(first.headers["etag"]))
-        self.assertEqual(changed.json()["upserts"], [])
-        self.assertEqual(changed.json()["order"], ["facebook:1"])
+        self.assertEqual((changed.status_code, changed.content), (304, b""))  # se guardó algo, pero la lista es la misma
         db.update_listing("facebook:1", favorite=True)
         complete = self.client.get(LIST, headers=delta(changed.headers["etag"]))
         self.assertIsInstance(complete.json(), list)

@@ -118,7 +118,7 @@ class MobileTests(_TempDbMixin, unittest.TestCase):
             mobile._process(pc, BASE, cfg)  # la segunda pasada no encuentra nada que repetir
             job = phone.get("/api/job", headers=head).json()["mobile"]
         self.assertEqual((job["online"], job["job"]["status"], job["job"]["result"]["new"]), (True, "done", 2))
-        self.assertEqual(ran[0], {"auto_sync": False})
+        self.assertEqual(ran[0], {})
         self.assertEqual((len(ran), ran[1]["radar_only"]), (2, True))
 
     def test_local_app_has_no_phone_endpoints(self):

@@ -14,6 +14,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -58,7 +59,7 @@ async def protect_api_and_auth(request: Request, call_next):
         start = time.monotonic()
         resp = await _answer()
         if request.method == "GET" and (took := time.monotonic() - start) > 5:  # queda en app.log: si la app se siente pegada, ahí está el motivo
-            print(f"{time.strftime('%d-%m %H:%M:%S')}  respuesta lenta: {path} tardó {took:.0f} s")
+            config.note(f"respuesta lenta: {path} tardó {took:.0f} s")
         return resp
 
     async def _answer() -> Response:
@@ -319,8 +320,12 @@ def api_sync_pull() -> dict:
 
 @app.post("/api/sync/push")
 async def api_sync_push(request: Request) -> dict:
-    raw = await request.body()
-    if request.headers.get("content-encoding", "").lower() == "gzip" or raw[:2] == b"\x1f\x8b":
+    # En otro hilo: guardar y respaldar toma varios segundos, y mientras tanto el celular quedaba esperando.
+    return await run_in_threadpool(_receive, await request.body(), request.headers.get("content-encoding", ""))
+
+
+def _receive(raw: bytes, encoding: str) -> dict:
+    if encoding.lower() == "gzip" or raw[:2] == b"\x1f\x8b":
         try:
             raw = gzip.decompress(raw)
         except OSError as exc:

@@ -16,6 +16,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable
@@ -494,9 +496,56 @@ def cloud_configured(settings: dict | None = None) -> tuple[str, str]:
     return url, token
 
 
+EVERY, RETRY = 300, 600  # segundos para juntar lo que editas a mano, y para reintentar si la nube no contesta
+task_done = threading.Event()  # jobs.py avisa por aquí que terminó una tarea
+_turn = threading.Lock()  # un envío a la vez: el botón, el celular y el automático
+_sent = ""  # estado de la base que el celular ya tiene
+_last = _retry_at = 0.0
+
+
+def start() -> None:
+    """Mantiene al día el celular: al abrir la app, apenas termina cada tarea y a los pocos minutos si editas algo."""
+    def loop() -> None:
+        opening = True
+        while True:
+            now = task_done.wait(15 if opening else 60) or opening  # al abrir, primero carga la pantalla
+            task_done.clear()
+            opening = False
+            try:
+                send_new(now)
+            except Exception:
+                traceback.print_exc()
+
+    if not config.IS_CLOUD:
+        threading.Thread(target=loop, daemon=True, name="envio").start()
+
+
+def send_new(now: bool = False) -> bool:
+    """Manda lo que el celular todavía no tiene. `now`: terminó una tarea o se cierra la app. Si no, junta lo de unos minutos."""
+    global _retry_at
+    with _turn:
+        settings, clock = db.get_settings(), time.monotonic()
+        if config.IS_CLOUD or not settings.get("cloud_auto_sync", True) or not all(cloud_configured(settings)) \
+                or db.data_revision() == _sent or clock < _retry_at or not now and clock - _last < EVERY:
+            return False
+        try:
+            _sync(lambda _m: None)
+        except Exception as exc:
+            _retry_at = clock + RETRY
+            config.note(f"no se pudo mandar lo nuevo al celular, se reintenta en {RETRY // 60} minutos: {type(exc).__name__} {str(exc)[:160]}")
+            return False
+        return True
+
+
 def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
                     radar_only: bool = False, destination: tuple[str, str] | None = None) -> dict:
     """Sincroniza en 2 vías este PC con el servidor nube (Render + Supabase)."""
+    with _turn:
+        return _sync(log, radar_only, destination)
+
+
+def _sync(log: Callable[[str], None], radar_only: bool = False, destination: tuple[str, str] | None = None) -> dict:
+    global _sent, _last, _retry_at
     if config.IS_CLOUD:
         raise RuntimeError("Este servidor ya es la instancia nube.")
     settings = db.get_settings()
@@ -538,6 +587,7 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
             log(f"  Importados {pulled_changes} cambios desde el celular.")
 
         # 2) Preparar snapshot para PUSH (solo ámbito activo + miniaturas WebP faltantes)
+        revision = db.data_revision()
         scope = "" if config.INTERNATIONAL_ENABLED else "local"
         have = pulled.get("received") or {}  # qué versión tiene la nube de cada aviso
         listings = db.list_listings(scope=scope, limit=5000, show_hidden=True)
@@ -604,7 +654,12 @@ def sync_with_cloud(log: Callable[[str], None] = lambda _m: None, *,
                 f"Revisa DATABASE_URL en Render. Detalle: {err}"
             )
 
-    db.update_settings({"cloud_last_sync": db.now()})
+    with db._lock:
+        same = db.data_revision() == revision  # lo que cambió mientras se enviaba queda para la próxima vez
+        db.update_settings({"cloud_last_sync": db.now()})
+        if not radar_only:
+            _sent, _last = db.data_revision() if same else "", time.monotonic()
+        _retry_at = 0.0
     pg_note = " · respaldado en Supabase ✓" if res.get("persisted_cloud_db") else ""
     msg = (
         f"Nube sincronizada: {res.get('listings', 0)} avisos subidos, {res.get('photos', 0)} fotos nuevas, "

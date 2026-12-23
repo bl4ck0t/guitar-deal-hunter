@@ -14,6 +14,14 @@ jobs:
   test:
     name: Unit tests (hub)
     runs-on: ubuntu-latest
+    services:
+      postgres:  # el respaldo de la nube se prueba contra uno de verdad
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: prueba
+        ports:
+          - "5432:5432"
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,6 +37,8 @@ jobs:
         run: pip install -r requirements-cloud.txt
 
       - name: Run unit tests
+        env:
+          HUB_TEST_POSTGRES: postgresql://postgres:prueba@localhost:5432/postgres
         run: python -m unittest discover -s tests -p "test_hub_*.py" -v
 
       - name: Verify Docker image builds cleanly

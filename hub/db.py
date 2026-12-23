@@ -812,10 +812,38 @@ def existing_photo_blob_keys() -> set[str]:
         return {r["key"] for r in conn().execute("SELECT key FROM photo_blobs").fetchall()}
 
 
-def get_photo_blob(key: str) -> tuple[bytes, str] | None:
+_bringing_photos = threading.Lock()
+
+
+def _photo_row(key: str) -> sqlite3.Row | None:
     with _lock:
-        r = conn().execute("SELECT data, ctype FROM photo_blobs WHERE key=?", (key,)).fetchone()
-    return (bytes(r["data"]), str(r["ctype"])) if r else None
+        return conn().execute("SELECT data, ctype FROM photo_blobs WHERE key=?", (key,)).fetchone()
+
+
+def get_photo_blob(key: str) -> tuple[bytes, str] | None:
+    r = _photo_row(key)
+    if r and not r["data"]:
+        with _bringing_photos:
+            r = _photo_row(key)  # pudo llegar con otra mientras esperaba
+            if r and not r["data"]:
+                _bring_photos(key)
+                r = _photo_row(key)
+    return (bytes(r["data"]), str(r["ctype"])) if r and r["data"] else None
+
+
+def _bring_photos(key: str) -> None:
+    """La nube parte solo con la lista de fotos. Con la que se mira vienen otras recientes: son las que el celular aún no tiene."""
+    with _lock:
+        more = [r["key"] for r in conn().execute(
+            "SELECT key FROM photo_blobs WHERE length(data)=0 AND key<>? ORDER BY updated_at DESC LIMIT 15", (key,))]
+    found = cloud_store.load_photos([key, *more])
+    if found is None:
+        return
+    with _lock:
+        c = conn()
+        c.executemany("UPDATE photo_blobs SET data=? WHERE key=? AND length(data)=0", [(data, k) for k, data in found.items()])
+        c.execute("DELETE FROM photo_blobs WHERE key=? AND length(data)=0", (key,))  # ya no está en el respaldo: el PC la vuelve a mandar
+        c.commit()
 
 
 def save_photo_blobs(blobs: list[tuple[str, str, bytes]]) -> int:

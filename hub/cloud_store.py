@@ -6,9 +6,12 @@ de Supabase Postgres (`hub_cloud_state`, con slot `primary` y `backup`), de modo
 - Toda la app usa exactamente el mismo motor SQLite en PC, tests, CI y producción (0 deriva SQL).
 - Al iniciar el contenedor en Render, restaura la última BD desde Supabase en ~150 ms.
 - Al mutar datos (notas, favoritos, precios, sync desde tu PC), persiste de forma atómica a Supabase.
+- Las fotos van aparte (`hub_cloud_photos`), porque son casi todo el peso y los planes gratis cobran por lo que viaja:
+  cada una se respalda una sola vez, y al iniciar se trae solo la lista; la foto llega cuando alguien la mira.
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import os
@@ -30,6 +33,9 @@ _connected_ok: bool = False
 _restored: bool = False
 _restore_failed: bool = False
 _last_saved_listings: int = 0
+_saved_photos: dict[str, str] | None = None  # clave y fecha de las que ya están respaldadas
+_photos_unread = False  # al arrancar no se pudo leer la lista: aquí faltan fotos que en el respaldo sí existen, y no hay que borrarlas
+_photos_wait: float = 0.0  # si la base no contesta, hasta cuándo no se le vuelven a pedir fotos
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS hub_cloud_state (
@@ -41,12 +47,21 @@ CREATE TABLE IF NOT EXISTS hub_cloud_state (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 """
+_DDL_PHOTOS = """
+CREATE TABLE IF NOT EXISTS hub_cloud_photos (
+    key        TEXT PRIMARY KEY,
+    ctype      TEXT NOT NULL,
+    data       BYTEA NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
 _DDL_MIGRATE_COUNT = "ALTER TABLE hub_cloud_state ADD COLUMN IF NOT EXISTS listings_count INTEGER NOT NULL DEFAULT 0"
 
 
 def _ensure_state_table(cur) -> None:
     cur.execute(_DDL)
     cur.execute(_DDL_MIGRATE_COUNT)
+    cur.execute(_DDL_PHOTOS)
 
 _ARTIFACT_DDL = """
 CREATE TABLE IF NOT EXISTS hub_cloud_artifacts (
@@ -217,12 +232,13 @@ def _connect():
 
 def restore_if_configured(db_path: Path, *, retries: int = 3, retry_delay: float = 1.0) -> bool:
     """Descarga el último snapshot de Supabase Postgres antes de abrir SQLite. Devuelve True si restauró."""
-    global _last_sha, _last_error, _connected_ok, _restored, _restore_failed, _last_saved_listings
+    global _last_sha, _last_error, _connected_ok, _restored, _restore_failed, _last_saved_listings, _photos_unread
     _restored = False
     _restore_failed = False
     if not enabled():
         _connected_ok = False
         return False
+    _photos_unread = True
     db_path.parent.mkdir(parents=True, exist_ok=True)
     attempts = max(1, int(retries))
     last_exc: Exception | None = None
@@ -237,6 +253,7 @@ def restore_if_configured(db_path: Path, *, retries: int = 3, retry_delay: float
                     if not row:
                         cur.execute("SELECT db_gzip, sha256, listings_count FROM hub_cloud_state WHERE slot='backup'")
                         row = cur.fetchone()
+                    pictures = _read_photos(cur)
             _connected_ok = True
             _restore_failed = False
             if not row:
@@ -253,6 +270,13 @@ def restore_if_configured(db_path: Path, *, retries: int = 3, retry_delay: float
                 raise RuntimeError("SHA-256 de snapshot en Supabase no coincide.")
             tmp = db_path.with_suffix(".db.restore")
             tmp.write_bytes(raw)
+            try:
+                with contextlib.closing(sqlite3.connect(tmp)) as copy:
+                    copy.executemany("INSERT OR IGNORE INTO photo_blobs(key, ctype, data, updated_at) VALUES (?,?,x'',?)", pictures)
+                    copy.commit()
+            except sqlite3.Error as exc:
+                _photos_unread = True
+                print(f"Supabase Postgres: no se pudieron cargar las fotos: {exc}")
             # Limpia restos WAL/SHM de un arranque anterior antes de reemplazar el archivo principal.
             for suffix in ("-wal", "-shm"):
                 side = Path(str(db_path) + suffix)
@@ -278,8 +302,54 @@ def restore_if_configured(db_path: Path, *, retries: int = 3, retry_delay: float
     return False
 
 
+def _read_photos(cur) -> list[tuple]:
+    global _photos_unread
+    try:
+        cur.execute("SELECT key, ctype, updated_at FROM hub_cloud_photos")
+        rows = [tuple(r) for r in cur.fetchall()]
+        _photos_unread = False
+        return rows
+    except Exception as exc:  # sin fotos la app sirve igual: el PC vuelve a mandar las que falten
+        print(f"Supabase Postgres: no se pudo leer la lista de fotos: {_sanitize_error(exc)}")
+        return []
+
+
+def load_photos(keys: list[str]) -> dict[str, bytes] | None:
+    """Trae fotos del respaldo. None: la base no contestó."""
+    global _photos_wait
+    if not enabled() or time.monotonic() < _photos_wait:
+        return None
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT key, data FROM hub_cloud_photos WHERE key = ANY(%s)", (keys,))
+                return {key: bytes(data) for key, data in cur.fetchall()}
+    except Exception as exc:
+        _photos_wait = time.monotonic() + 60
+        print(f"Supabase Postgres: no se pudieron traer fotos: {_sanitize_error(exc)}")
+        return None
+
+
+def _save_photos(cur, src_conn: sqlite3.Connection, here: dict[str, str]) -> None:
+    cur.execute("SELECT key, updated_at FROM hub_cloud_photos")
+    there = dict(cur.fetchall())
+    new = [k for k, at in here.items() if there.get(k) != at]
+    for part in (new[i:i + 20] for i in range(0, len(new), 20)):
+        rows = src_conn.execute(
+            f"SELECT key, ctype, data, updated_at FROM photo_blobs WHERE length(data) > 0 AND key IN ({','.join('?' * len(part))})", part).fetchall()
+        if rows:
+            cur.execute(
+                f"""INSERT INTO hub_cloud_photos(key, ctype, data, updated_at) VALUES {','.join(['(%s, %s, %s, %s)'] * len(rows))}
+                    ON CONFLICT(key) DO UPDATE SET ctype=EXCLUDED.ctype, data=EXCLUDED.data, updated_at=EXCLUDED.updated_at""",
+                [value for row in rows for value in tuple(row)],
+            )
+    gone = [k for k in there if k not in here]
+    if gone and not _photos_unread:
+        cur.execute("DELETE FROM hub_cloud_photos WHERE key = ANY(%s)", (gone,))
+
+
 def _snapshot_bytes(src_conn: sqlite3.Connection) -> tuple[bytes, str, int]:
-    """Genera un hot-backup consistente de SQLite (sin bloquear lectores) y lo comprime con gzip."""
+    """Copia consistente de SQLite (sin bloquear lectores), sin las fotos y comprimida con gzip."""
     fd, tmp_name = tempfile.mkstemp(prefix="ghub-snap-", suffix=".db")
     os.close(fd)
     tmp_path = Path(tmp_name)
@@ -287,6 +357,11 @@ def _snapshot_bytes(src_conn: sqlite3.Connection) -> tuple[bytes, str, int]:
         dst = sqlite3.connect(tmp_path)
         try:
             src_conn.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+            dst.execute("PRAGMA synchronous=OFF")  # es una copia temporal
+            dst.execute("DELETE FROM photo_blobs")
+            dst.commit()
+            dst.execute("VACUUM")
         finally:
             dst.close()
         raw = tmp_path.read_bytes()
@@ -298,7 +373,7 @@ def _snapshot_bytes(src_conn: sqlite3.Connection) -> tuple[bytes, str, int]:
 
 def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False, allow_empty: bool = False) -> bool:
     """Guarda el estado actual de SQLite en Supabase Postgres de forma atómica."""
-    global _last_sha, _last_backup_at, _last_saved_at, _last_error, _connected_ok, _restore_failed, _last_saved_listings
+    global _last_sha, _last_backup_at, _last_saved_at, _last_error, _connected_ok, _restore_failed, _last_saved_listings, _saved_photos
     if not enabled():
         return False
     if src_conn is None:
@@ -314,7 +389,8 @@ def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False,
                 print("Supabase Postgres: guardado automático omitido porque falló la restauración inicial.")
                 return False
             blob, sha, raw_size = _snapshot_bytes(src_conn)
-            if not force and sha == _last_sha:
+            here = dict(src_conn.execute("SELECT key, updated_at FROM photo_blobs").fetchall())
+            if not force and sha == _last_sha and here == _saved_photos:
                 return False
             with _connect() as conn:
                 with conn.cursor() as cur:
@@ -327,6 +403,7 @@ def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False,
                             print("Supabase Postgres: protección anti-borrado evitó sobrescribir un snapshot con datos usando 0 avisos.")
                             _connected_ok = True
                             return False
+                    _save_photos(cur, src_conn, here)
                     # Cada 30 minutos respalda la versión anterior en el slot `backup`.
                     if time.time() - _last_backup_at >= 1800:
                         cur.execute(
@@ -353,7 +430,7 @@ def save_now(src_conn: sqlite3.Connection | None = None, *, force: bool = False,
                         (blob, sha, raw_size, local_listings),
                     )
                     conn.commit()
-            _last_sha = sha
+            _last_sha, _saved_photos = sha, here
             _last_saved_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             _last_saved_listings = local_listings
             _last_error = None

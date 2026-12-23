@@ -20,7 +20,7 @@ if getattr(sys, "frozen", False):
 
 import webview  # noqa: E402
 
-from .config import APP_VERSION, DATA_DIR, HOST, PORT  # noqa: E402
+from .config import APP_VERSION, DATA_DIR, HOST, PORT, note  # noqa: E402
 
 TITLE = "Guitar Hub"
 URL = f"http://{HOST}:{PORT}"
@@ -36,10 +36,7 @@ BAR = """<style>body{app-region:drag;-webkit-user-select:none}#b{position:fixed;
 
 _server = None
 _thread: threading.Thread | None = None
-
-
-def _note(text: str) -> None:
-    print(f"{time.strftime('%d-%m %H:%M:%S')}  {text}")
+_closing = threading.Lock()
 
 
 def _open_log(path: Path) -> None:
@@ -61,7 +58,7 @@ class Controls:
     def window_action(self, action: str) -> None:
         code = {"minimize": 0xF020, "maximize": 0xF030, "restore": 0xF120, "close": 0xF060}.get(action)
         if action == "close":
-            _note("botón ✕ de la ventana")
+            note("botón ✕ de la ventana")
         if code and self._hwnd:  # la misma orden que da el menú de la ventana: conserva animaciones y avisos de cierre
             ctypes.WinDLL("user32").PostMessageW(ctypes.c_void_p(self._hwnd), 0x112, ctypes.c_void_p(code), None)
 
@@ -89,18 +86,22 @@ def remove_title_bar(window) -> None:
 
 
 def _already_open() -> bool:
-    """Una sola ventana: si la app ya está abierta, la trae al frente."""
+    """Una sola ventana: si la app ya está abierta, la trae al frente. Si recién la cerraste, espera a que termine y abre igual."""
     k32, u32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("user32")
-    k32.CreateMutexW.restype = ctypes.c_void_p
-    _already_open.mutex = k32.CreateMutexW(None, False, f"GuitarHub-{PORT}")  # vive lo que dure el proceso
-    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
-        return False
-    u32.FindWindowW.restype = ctypes.c_void_p
-    hwnd = u32.FindWindowW(None, TITLE)
-    if hwnd:
-        if u32.IsIconic(ctypes.c_void_p(hwnd)):
-            u32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
-        u32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    k32.CreateMutexW.restype = u32.FindWindowW.restype = ctypes.c_void_p
+    for _ in range(24):
+        ctypes.set_last_error(0)
+        mutex = k32.CreateMutexW(None, False, f"GuitarHub-{PORT}")
+        if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+            _already_open.mutex = mutex  # vive hasta que se cierra la ventana
+            return False
+        k32.CloseHandle(ctypes.c_void_p(mutex))
+        if hwnd := u32.FindWindowW(None, TITLE):
+            if u32.IsIconic(ctypes.c_void_p(hwnd)):
+                u32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+            u32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+            return True
+        time.sleep(0.5)
     return True
 
 
@@ -134,7 +135,7 @@ def _configure_webview(window) -> None:
             args.State = State.Allow
 
     def on_failed(sender, args):
-        _note(f"falló el navegador interno: {args.ProcessFailedKind} ({args.Reason})")
+        note(f"falló el navegador interno: {args.ProcessFailedKind} ({args.Reason})")
         if args.ProcessFailedKind == Failed.RenderProcessExited:  # la pantalla quedaría en blanco: el servidor sigue vivo, basta con cargarla de nuevo
             sender.Reload()
 
@@ -213,26 +214,36 @@ def _boot(window) -> None:
 
 def _quit() -> None:
     """Al cerrar la ventana principal termina todo, aunque siga abierta la de Mercado Libre."""
-    from . import ml_window
+    _closing.acquire()  # la ventana avisa dos veces: trabaja la primera y la otra espera a que termine el proceso
+    try:
+        from . import ml_window
 
-    _note("se cierra la ventana")
-    threading.Thread(target=ml_window.close, daemon=True).start()  # sin esperar: podría trabarse con una página cargando
-    _shutdown()
-    if sys.stdout:
-        sys.stdout.flush()
-    os._exit(0)  # no esperar hilos en segundo plano
+        note("se cierra la ventana")
+        threading.Thread(target=ml_window.close, daemon=True).start()  # sin esperar: podría trabarse con una página cargando
+        _shutdown()
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+    finally:
+        os._exit(0)  # no esperar hilos en segundo plano
 
 
 def _shutdown() -> None:
     if not _server:
         return
-    from . import jobs
+    from . import jobs, sync
 
     jobs.cancel()  # lo avanzado ya está guardado
     _server.should_exit = True
     end = time.time() + 6
     while time.time() < end and (jobs.busy() or _thread.is_alive()):
         time.sleep(0.1)
+    # Ya se puede abrir de nuevo. Mientras, sin ventana, lo último que cambió sale al celular.
+    ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(_already_open.mutex))
+    last = threading.Thread(target=sync.send_new, args=(True,), daemon=True)
+    last.start()
+    last.join(30)
 
 
 def main() -> None:
@@ -241,7 +252,7 @@ def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if getattr(sys, "frozen", False):
         _open_log(DATA_DIR / "app.log")
-    _note(f"se abre {APP_VERSION}")
+    note(f"se abre {APP_VERSION}")
     webview.settings["ALLOW_DOWNLOADS"] = True  # botón Exportar
     window = webview.create_window(TITLE, html=_page("Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
                                    background_color="#05060a", text_select=True, js_api=controls)

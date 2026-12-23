@@ -131,6 +131,7 @@ def start(kind: str, label: str, fn: Callable[[Callable[[str], None]], dict]) ->
                 **{k: job[k] for k in ("kind", "label", "status", "started", "finished", "result")},
                 "log": job["log"][-100:],
             })
+            sync.task_done.set()  # lo nuevo sale al celular sin esperar a la próxima búsqueda
 
     threading.Thread(target=runner, daemon=True, name=f"job-{kind}").start()
     return job
@@ -1169,8 +1170,7 @@ def _known_cards(source: str) -> Callable[[dict], bool | None]:
     return check
 
 
-def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, auto_sync: bool = True,
-            recent: bool | None = None) -> dict:
+def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, *, recent: bool | None = None) -> dict:
     """Flujo completo: buscar → puntaje rápido → detalle de los mejores → puntaje final → fotos del top."""
     settings = db.get_settings()
     searches = [s for s in db.list_searches() if s["enabled"] and (not search_ids or s["id"] in search_ids)]
@@ -1310,13 +1310,6 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     try_claude(lambda: equipo.confirm_rejections(log, scope="local"), "rejected")
     try_claude(lambda: equipo.decide_top(log, auto=True, scope="local"), "decided")
     recompute()  # precios que cambiaron
-    if auto_sync and not config.IS_CLOUD and settings.get("cloud_auto_sync", True):
-        c_url, c_tok = sync.cloud_configured(settings)
-        if c_url and c_tok:
-            try:
-                sync.sync_with_cloud(log)
-            except Exception as exc:
-                log(f"Sincronización nube falló: {exc}")
     log("Actualización terminada.")
     return totals
 
@@ -1384,6 +1377,7 @@ def scheduler_loop() -> None:
 
 def start_scheduler() -> None:
     threading.Thread(target=scheduler_loop, daemon=True, name="scheduler").start()
+    sync.start()
 
 
 from . import equipo  # noqa: E402  (al final: equipo también usa este módulo)

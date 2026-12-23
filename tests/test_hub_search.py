@@ -41,7 +41,7 @@ class SearchTests(_TempDbMixin, unittest.TestCase):
         fresh = {k: 0 for k in ("fb_checked", "fb_sold", "fb_price_changed", "reverb_sold", "reverb_price_changed")}
         with mock.patch.object(jobs, "SCRAPERS", {"facebook": scraper}), mock.patch.object(jobs.time, "sleep"), \
                 mock.patch.object(jobs, "sync_freshness", return_value=fresh), mock.patch.object(jobs, "read_details", return_value=0):
-            return jobs.refresh(lambda m: None, rank=False, auto_sync=False, **kw)
+            return jobs.refresh(lambda m: None, rank=False, **kw)
 
     def test_recent_feed_adds_guitars_and_skips_other_instruments(self):
         scraper = mock.Mock(PAGE_CAP=45)

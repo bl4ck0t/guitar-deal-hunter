@@ -120,7 +120,7 @@ def _run(kind, log, destination):
     if kind == "refresh":
         if not any(s["enabled"] and "facebook" in s["sources"] for s in db.list_searches()):
             raise RuntimeError("Activa al menos una búsqueda de Facebook en el PC.")
-        counts = jobs.refresh(log, auto_sync=False)
+        counts = jobs.refresh(log)
     elif kind == "recheck":
         counts = jobs.sync_freshness(log, include_reverb=False)
     else:

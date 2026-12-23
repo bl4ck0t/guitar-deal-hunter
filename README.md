@@ -6,7 +6,7 @@ Tu centro de búsqueda de **guitarras eléctricas usadas en Chile y EE. UU.**: j
 
 ## Inicio rápido
 
-Doble clic en el acceso directo **Guitar Hub** del escritorio, o en `app/Guitar Hub/Guitar Hub.exe`. Abre en su propia ventana, sin consola ni navegador. Mientras esté abierta (o minimizada) el piloto automático sigue trabajando; al cerrarla, se detiene todo.
+Doble clic en el acceso directo **Guitar Hub** del escritorio, o en `app/Guitar Hub/Guitar Hub.exe`. Abre en su propia ventana, sin consola ni navegador. Mientras esté abierta (o minimizada) el piloto automático sigue trabajando; al cerrarla, manda lo último al celular y se detiene todo.
 
 - El `.exe` necesita la carpeta `_internal` que está a su lado: para moverlo, mueve la carpeta completa o usa un acceso directo. Los datos se leen de `hub-data/` del proyecto; fuera del proyecto, de `%LOCALAPPDATA%\Guitar Hub\hub-data`.
 - Necesita **Codex CLI (`codex`)** iniciado con tu cuenta de ChatGPT, **Antigravity CLI (`agy`)** con tu cuenta Google y el Chromium de Playwright. Si falta Chromium: `.venv\Scripts\python -m playwright install chromium`.
@@ -57,6 +57,8 @@ En **Mi setup** marcas qué entregarías en permuta y en **Ajustes** el efectivo
 `scout.py` elige avisos sin tasar o con precios anómalos que tienen pistas de calidad (marca, código, fotos, puente, año) y caben en tu presupuesto. Cada pasada investiga hasta 4, repartidos entre modelos de buen nivel y posibles gangas. El agente contrasta fotos y descripción; si no puede probar el modelo lo deja como dudoso, anota qué foto pedir y no inventa un precio. No repite el mismo aviso en 14 días salvo que cambie.
 
 ### Buscar desde el celular
+
+Con la nube configurada, el PC manda lo nuevo solo: al abrir la app, al terminar cada tarea, a los 5 minutos si editas algo y al cerrarla. Si la nube no contesta, reintenta a los 10 minutos. Se apaga en **Ajustes → Sincronización nube**.
 
 Con **Ajustes → Solicitudes desde el iPhone** activado en el PC, los botones **Buscar nuevas**, **Revisar vigentes** e **Investigar en PC** dejan una solicitud en el servidor. El PC la consulta cada 25 segundos aproximadamente, hace la búsqueda con tu sesión de Facebook y sincroniza el resultado. Si está apagado, la solicitud espera hasta 12 horas y sobrevive a reinicios del servidor.
 

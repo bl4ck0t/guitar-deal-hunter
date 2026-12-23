@@ -1,7 +1,9 @@
 """Pruebas de autenticación nube, sincronización PC ↔ Nube, Gemini API, PWA y flag Internacional."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import gzip
 import hashlib
 import io
@@ -9,10 +11,12 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+import httpx
 from fastapi.testclient import TestClient
 
 from hub import auth, cloud_store, config, db, photos, ranker, server, sync
@@ -40,6 +44,78 @@ class _TempDbMixin:
         db.DATA_DIR = self._old_data_dir
         photos.PHOTO_CACHE = self._old_photo_cache
         self._tmp.cleanup()
+
+
+class _FakeCursor:
+    """Un Postgres de mentira: una fila por copia de la base y una por foto."""
+
+    def __init__(self, store: dict):
+        self.store = store
+        self._res = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql: str, params=None):
+        s = " ".join(sql.split()).lower()
+        pictures = self.store.setdefault("photos", {})
+        if s.startswith("select key, updated_at from hub_cloud_photos"):
+            self._res = [(k, v[2]) for k, v in pictures.items()]
+        elif s.startswith("select key, ctype, updated_at from hub_cloud_photos"):
+            if self.store.get("photos_down"):
+                raise RuntimeError("no contesta")
+            self._res = [(k, v[0], v[2]) for k, v in pictures.items()]
+        elif s.startswith("select key, data from hub_cloud_photos"):
+            self.store["asked"] = self.store.get("asked", 0) + 1
+            if self.store.get("photos_down"):
+                raise RuntimeError("no contesta")
+            self._res = [(k, pictures[k][1]) for k in params[0] if k in pictures]
+        elif s.startswith("insert into hub_cloud_photos"):
+            for i in range(0, len(params), 4):
+                pictures[params[i]] = tuple(params[i + 1:i + 4])
+                self.store["sent"] = self.store.get("sent", 0) + 1
+        elif s.startswith("delete from hub_cloud_photos"):
+            for k in params[0]:
+                del pictures[k]
+        elif s.startswith("select db_gzip, sha256, listings_count"):
+            slot = "primary" if "'primary'" in s else "backup"
+            row = self.store.get(slot)
+            self._res = (row["blob"], row["sha"], row["listings_count"]) if row else None
+        elif s.startswith("select size_bytes, listings_count"):
+            row = self.store.get("primary")
+            self._res = (row["size_bytes"], row["listings_count"]) if row else None
+        elif s.startswith("insert into hub_cloud_state") and "'primary'" in s and params:
+            self.store["primary"] = {
+                "blob": params[0],
+                "sha": params[1],
+                "size_bytes": params[2],
+                "listings_count": params[3],
+            }
+
+    def fetchone(self):
+        return self._res
+
+    fetchall = fetchone
+
+
+class _FakeConn:
+    def __init__(self, store: dict):
+        self.store = store
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def cursor(self):
+        return _FakeCursor(self.store)
+
+    def commit(self):
+        pass
 
 
 class AuthTests(unittest.TestCase):
@@ -267,6 +343,130 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
         self.assertEqual(hashlib.sha256(raw).hexdigest(), sha)
         self.assertTrue(raw.startswith(b"SQLite format 3\x00"))
 
+    def _cloud(self, postgres: str = "") -> dict:
+        """Un respaldo vacío, y la app como si corriera en la nube."""
+        store: dict = {}
+        self.enterContext(mock.patch.multiple(cloud_store, _last_sha=None, _last_error=None, _connected_ok=False, _restored=False, _restore_failed=False, _last_saved_at=None,
+                                              _last_saved_listings=0, _last_backup_at=0.0, _saved_photos=None, _photos_unread=False, _photos_wait=0.0))
+        self.enterContext(mock.patch.dict(os.environ, {"DATABASE_URL": postgres or "postgresql://u:p@host:5432/postgres"}))
+        self.enterContext(mock.patch.object(cloud_store, "schedule_save"))
+        if not postgres:
+            self.enterContext(mock.patch.object(cloud_store, "_connect", side_effect=lambda: _FakeConn(store)))
+        return store
+
+    def _restart(self) -> None:
+        """La nube se durmió: el disco se borra y todo vuelve desde el respaldo."""
+        db._conn.close()
+        db._conn = None
+        db.DB_PATH = self._root / f"{db.DB_PATH.stem}-otra.db"
+        db.conn()
+
+    def test_photos_are_backed_up_once_and_come_back_when_somebody_looks(self) -> None:
+        store = self._cloud()
+        db.upsert_listing({"source": "facebook", "external_id": "1", "url": "https://www.facebook.com/marketplace/item/1/", "title": "Ibanez RG", "price": 1, "photos": []})
+        names = [f"p{i:02}" for i in range(30)] + ["setup:1.webp"]
+        db.save_photo_blobs([(k, "image/webp", k.encode() * 200) for k in names])
+        self.assertTrue(cloud_store.save_now(force=True))
+        self.assertTrue(cloud_store.save_now(force=True))
+        self.assertEqual((sorted(store["photos"]), store["sent"]), (names, 31), "cada foto viaja una sola vez")
+        self.assertFalse(cloud_store.save_now(), "sin cambios no se guarda de nuevo")
+        copy = self._root / "copia.db"
+        copy.write_bytes(gzip.decompress(store["primary"]["blob"]))
+        with contextlib.closing(sqlite3.connect(copy)) as c:
+            self.assertEqual([c.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("listings", "photo_blobs")], [1, 0], "la copia de la base va sin fotos")
+
+        self._restart()
+        self.assertEqual((db.existing_photo_blob_keys(), store.get("asked")), (set(names), None), "vuelve la lista, así el PC no las manda de nuevo")
+        self.assertTrue(cloud_store.save_now(force=True))
+        self.assertEqual((store["sent"], len(store["photos"])), (31, 31), "las que aún no se miran siguen en el respaldo")
+        self.assertEqual(db.get_photo_blob("setup:1.webp"), (b"setup:1.webp" * 200, "image/webp"))
+        for k in names:
+            self.assertEqual(db.get_photo_blob(k), (k.encode() * 200, "image/webp"))
+        self.assertEqual(store["asked"], 2, "llegan de a 16")
+        self.assertIsNone(db.get_photo_blob("no existe"))
+
+        db.conn().execute("DELETE FROM photo_blobs WHERE key='p00'")
+        db.conn().commit()
+        self.assertTrue(cloud_store.save_now(force=True))
+        self.assertNotIn("p00", store["photos"])
+
+    @unittest.skipUnless(os.environ.get("HUB_TEST_POSTGRES"), "necesita un Postgres (corre en GitHub)")
+    def test_backup_in_a_real_postgres(self) -> None:
+        self._cloud(os.environ["HUB_TEST_POSTGRES"])
+        with cloud_store._connect() as c:
+            c.execute("DROP TABLE IF EXISTS hub_cloud_state, hub_cloud_photos")
+        db.upsert_listing({"source": "facebook", "external_id": "1", "url": "https://www.facebook.com/marketplace/item/1/", "title": "Ibanez RG", "price": 1, "photos": []})
+        photos_ = {f"p{i:02}": os.urandom(900) for i in range(45)}
+        db.save_photo_blobs([(k, "image/webp", data) for k, data in photos_.items()])
+
+        def save() -> int:
+            self.assertTrue(cloud_store.save_now(force=True), cloud_store.status()["last_error"])
+            with cloud_store._connect() as c:
+                return c.execute("SELECT count(*) FROM hub_cloud_photos").fetchone()[0]
+
+        self.assertEqual((save(), save()), (45, 45))
+        self._restart()
+        self.assertEqual((db.existing_photo_blob_keys(), len(db.list_listings())), (set(photos_), 1))
+        self.assertEqual(save(), 45)
+        self.assertEqual({k: db.get_photo_blob(k)[0] for k in photos_}, photos_)
+        with mock.patch.object(db, "now", return_value="2099-01-01T00:00:00+00:00"):  # la misma foto cambiada más tarde
+            db.save_photo_blobs([("p01", "image/webp", b"otra" * 200)])
+        db.conn().execute("DELETE FROM photo_blobs WHERE key='p00'")
+        db.conn().commit()
+        self.assertEqual(save(), 44)
+        self._restart()
+        self.assertEqual(db.get_photo_blob("p01")[0], b"otra" * 200)
+
+    def test_photos_survive_a_backup_that_does_not_answer(self) -> None:
+        store = self._cloud()
+        db.save_photo_blobs([("una", "image/webp", b"a" * 900), ("dos", "image/webp", b"b" * 900)])
+        self.assertTrue(cloud_store.save_now(force=True, allow_empty=True))
+        self._restart()
+        store["photos_down"] = True
+        self.assertIsNone(db.get_photo_blob("una"))
+        self.assertIsNone(db.get_photo_blob("dos"))
+        self.assertEqual((store["asked"], db.existing_photo_blob_keys()), (1, {"una", "dos"}), "no insiste con cada foto, y no las da por perdidas")
+        self._restart()  # y si al arrancar no se pudo leer la lista, o ni siquiera conectar, guardar no las borra del respaldo
+        self.assertEqual(db.existing_photo_blob_keys(), set())
+        self.assertTrue(cloud_store.save_now(force=True, allow_empty=True))
+        self.assertEqual(set(store["photos"]), {"una", "dos"})
+        with mock.patch.object(cloud_store, "_connect", side_effect=RuntimeError("caído")), mock.patch.object(cloud_store.time, "sleep"):
+            self._restart()
+        self.assertTrue(cloud_store.save_now(force=True, allow_empty=True))
+        self.assertEqual(set(store["photos"]), {"una", "dos"})
+        store["photos_down"] = False
+        self._restart()
+        del store["photos"]["una"]
+        cloud_store._photos_wait = 0.0
+        self.assertIsNone(db.get_photo_blob("una"))
+        self.assertEqual(db.existing_photo_blob_keys(), {"dos"}, "la que ya no está se le pide de nuevo al PC")
+
+    def test_a_backup_from_before_brings_its_photos_inside(self) -> None:
+        store = self._cloud()
+        db.save_photo_blobs([("portada", "image/webp", b"a" * 900)])
+        old = self._root / "antes.db"
+        with contextlib.closing(sqlite3.connect(old)) as c:
+            db.conn().backup(c)
+        raw = old.read_bytes()
+        store["primary"] = {"blob": gzip.compress(raw), "sha": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw), "listings_count": 0}
+        self._restart()
+        self.assertEqual(db.get_photo_blob("portada"), (b"a" * 900, "image/webp"))
+        self.assertTrue(cloud_store.save_now(force=True, allow_empty=True))
+        self.assertEqual(list(store["photos"]), ["portada"])
+
+    def test_the_phone_is_served_while_the_cloud_receives(self) -> None:
+        async def run() -> float:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://testserver") as c:
+                push = asyncio.create_task(c.post("/api/sync/push", json={}))
+                await asyncio.sleep(.05)
+                start = time.monotonic()
+                await c.get("/healthz")
+                waited = time.monotonic() - start
+                self.assertEqual((await push).json(), {"ok": True})
+                return waited
+        with mock.patch.object(sync, "apply_push_payload", side_effect=lambda _p: time.sleep(.6) or {"ok": True}):
+            self.assertLess(asyncio.run(run()), .4)
+
     def test_cloud_store_retries_restore_blocks_empty_overwrite_and_sanitizes_errors(self) -> None:
         # Prepara un snapshot válido con 1 aviso para simular respaldo remoto en Supabase.
         db.upsert_listing({
@@ -278,53 +478,6 @@ class CloudServerAndSyncTests(_TempDbMixin, unittest.TestCase):
             "photos": [],
         })
         blob, sha, raw_size = cloud_store._snapshot_bytes(db.conn())
-
-        class _FakeCursor:
-            def __init__(self, store: dict):
-                self.store = store
-                self._res = None
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def execute(self, sql: str, params=None):
-                s = " ".join(sql.split()).lower()
-                if s.startswith("select db_gzip, sha256, listings_count"):
-                    slot = "primary" if "'primary'" in s else "backup"
-                    row = self.store.get(slot)
-                    self._res = (row["blob"], row["sha"], row["listings_count"]) if row else None
-                elif s.startswith("select size_bytes, listings_count"):
-                    row = self.store.get("primary")
-                    self._res = (row["size_bytes"], row["listings_count"]) if row else None
-                elif s.startswith("insert into hub_cloud_state") and "'primary'" in s and params:
-                    self.store["primary"] = {
-                        "blob": params[0],
-                        "sha": params[1],
-                        "size_bytes": params[2],
-                        "listings_count": params[3],
-                    }
-
-            def fetchone(self):
-                return self._res
-
-        class _FakeConn:
-            def __init__(self, store: dict):
-                self.store = store
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def cursor(self):
-                return _FakeCursor(self.store)
-
-            def commit(self):
-                pass
 
         remote_store = {
             "primary": {"blob": blob, "sha": sha, "size_bytes": raw_size, "listings_count": 1},

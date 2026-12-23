@@ -33,13 +33,13 @@ class Device:
     """Un equipo con su propia base y su propia carpeta."""
 
     def __init__(self, root: Path, cloud: bool):
-        self.root, self.cloud, self.conn = root, cloud, None
+        self.root, self.cloud, self.conn, self.revision = root, cloud, None, 0
         root.mkdir()
 
     @contextmanager
     def on(self, locked: bool = False):
         """Trabaja con este equipo. `locked`: como llega una petición de afuera, que necesita el token."""
-        with mock.patch.multiple(db, _conn=self.conn, DATA_DIR=self.root, DB_PATH=self.root / "hub.db"), \
+        with mock.patch.multiple(db, _conn=self.conn, DATA_DIR=self.root, DB_PATH=self.root / "hub.db", _revision=self.revision), \
                 mock.patch.multiple(config, IS_CLOUD=self.cloud, DATA_DIR=self.root), \
                 mock.patch.object(misetup, "_photo_dir", lambda: self.root / "setup"), \
                 mock.patch.object(trade, "PHOTO_DIR", self.root / "permutas"), \
@@ -49,7 +49,7 @@ class Device:
             try:
                 yield TestClient(server.app)
             finally:
-                self.conn = db._conn
+                self.conn, self.revision = db._conn, db._revision
 
 
 class Wire:
@@ -108,6 +108,7 @@ class SyncMarksTests(unittest.TestCase):
                 db.upsert_listing(ad(n))
                 db.update_listing(f"facebook:{n}", ai=AI, ai_score=70.0, ai_stale=False)
         self.wire = Wire(self.phone)
+        self.enterContext(mock.patch.multiple(sync, _sent="", _last=0.0, _retry_at=0.0))
         self.sync()
 
     def _now(self, tz=None):
@@ -119,6 +120,62 @@ class SyncMarksTests(unittest.TestCase):
     def sync(self, **kw) -> dict:
         with self.pc.on(), mock.patch.object(sync.httpx, "Client", self.wire):
             return sync.sync_with_cloud(**kw)
+
+    def send(self, now: bool = False) -> bool:
+        with self.pc.on(), mock.patch.object(sync.httpx, "Client", self.wire):
+            return sync.send_new(now)
+
+    def score_on_phone(self, n: int) -> float:
+        with self.phone.on():
+            return db.get_listing(f"facebook:{n}")["ai_score"]
+
+    def test_new_things_reach_the_phone_without_being_asked(self) -> None:
+        self.assertFalse(self.send(now=True), "recién sincronizado: no hay nada que mandar")
+        with self.pc.on():
+            db.update_listing("facebook:1", ai_score=88.0)
+        self.assertFalse(self.send(), "lo que editas a mano se junta unos minutos")
+        self.assertTrue(self.send(now=True), "al terminar una tarea o cerrar la app sale al tiro")
+        self.assertEqual(self.score_on_phone(1), 88.0)
+        self.assertFalse(self.send(now=True))
+        with self.pc.on():
+            db.update_listing("facebook:1", ai_score=89.0)
+            sync._last -= sync.EVERY
+        self.assertTrue(self.send(), "pasados los minutos sale solo")
+        with self.pc.on():
+            db.update_settings({"cloud_auto_sync": False})
+        self.assertFalse(self.send(now=True), "apagado en Ajustes no manda nada")
+
+    def test_what_changes_while_sending_goes_in_the_next_one(self) -> None:
+        first = self.wire.post
+
+        def late(url, content=b"", **kw):
+            db.update_listing("facebook:2", ai_score=91.0)  # una tarea sigue trabajando en el PC
+            return first(url, content=content, **kw)
+        with self.pc.on():
+            db.update_listing("facebook:1", ai_score=90.0)
+        with mock.patch.object(self.wire, "post", late):
+            self.assertTrue(self.send(now=True))
+        self.assertEqual((self.score_on_phone(1), self.score_on_phone(2)), (90.0, 70.0))
+        self.assertTrue(self.send(now=True))
+        self.assertEqual(self.score_on_phone(2), 91.0)
+        self.assertFalse(self.send(now=True))
+
+    def test_a_cloud_that_does_not_answer_is_not_asked_all_the_time(self) -> None:
+        with self.pc.on():
+            db.update_listing("facebook:1", ai_score=66.0)
+        with mock.patch.object(self.wire, "get", side_effect=sync.httpx.ConnectError("sin internet")) as get, \
+                mock.patch.object(config, "note") as note:
+            self.assertFalse(self.send(now=True))
+            self.assertFalse(self.send(now=True))
+        self.assertEqual((get.call_count, note.call_count), (1, 1))
+        self.sync()  # el botón no espera
+        self.assertEqual(self.score_on_phone(1), 66.0)
+
+    def test_every_task_announces_its_end(self) -> None:
+        sync.task_done.clear()
+        jobs.start("prueba", "Prueba", lambda log: {})
+        self.assertTrue(sync.task_done.wait(5))
+        sync.task_done.clear()
 
     def both(self, read):
         out = []

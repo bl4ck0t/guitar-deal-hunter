@@ -3,9 +3,15 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
+
+def note(text: str) -> None:
+    """Una línea con la hora en el registro: hub-data/app.log en el PC, el del servidor en la nube."""
+    print(f"{time.strftime('%d-%m %H:%M:%S')}  {text}", flush=True)
 
 
 def _data_dir() -> Path:

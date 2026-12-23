@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from fastapi import Request, Response
 
-from . import config, db
+from . import config, db, deal
 
 
 def resource_id(request: Request) -> str:
@@ -72,6 +72,10 @@ def _listings(query: dict) -> _Snapshot:
 
     rows = db.list_listings(**query)
     scout.annotate(rows)
+    settings = db.get_settings()
+    for r in rows:  # las puntuadas ya lo traen en su análisis
+        if not (r.get("ai") or {}).get("parts") and (swap := deal.of(r, settings)):
+            r["trato"] = swap
     for r in rows:  # cambian en cada búsqueda y la pantalla no los usa: sin esto el celular baja cientos de avisos iguales
         r.pop("last_seen", None)
         r.pop("queries", None)

@@ -15,6 +15,8 @@ import socket
 import ssl
 import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from itertools import combinations
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
@@ -41,6 +43,8 @@ _key_locks_guard = threading.Lock()
 _key_locks: dict[str, threading.Lock] = {}
 _failed_urls: dict[str, float] = {}
 _FAILED_TTL = 600.0
+_queue = ThreadPoolExecutor(8, thread_name_prefix="fotos")
+_coming: dict[str, Future] = {}
 
 
 def _mark_failed(key: str) -> None:
@@ -256,6 +260,27 @@ def fetch_cached(url: str) -> tuple[Path, str] | None:
         return dest, norm_ctype
 
 
+def fetch_soon(url: str, wait: float = 1.0) -> tuple[Path, str] | None:
+    """La foto, si está guardada o llega pronto. Si demora, se sigue bajando por detrás para la próxima vez.
+
+    El navegador abre solo 6 conexiones con la app. Con fotos que no contestan (12 s cada una) quedaban todas ocupadas, y la
+    pestaña recién abierta esperaba su turno vacía, como si la app se hubiera pegado."""
+    key = _key(url)
+    if not allowed(url) or _is_recently_failed(key):
+        return fetch_cached(url)  # en estos casos no descarga nada
+    if hit := _find_cached(key):
+        return hit
+    with _key_locks_guard:
+        task = _coming.get(key)
+        if not task:
+            task = _coming[key] = _queue.submit(fetch_cached, url)
+            task.add_done_callback(lambda _: _coming.pop(key, None))
+    try:
+        return task.result(timeout=wait)
+    except TimeoutError:
+        return None
+
+
 def thumb(url: str, side: int = 384) -> bytes | None:
     """Miniatura JPEG (lado mayor `side`) para que un agente compare muchas fotos gastando poco."""
     got = fetch_cached(url)
@@ -278,6 +303,69 @@ def thumb(url: str, side: int = 384) -> bytes | None:
     mini.parent.mkdir(parents=True, exist_ok=True)
     mini.write_bytes(buf.getvalue())
     return buf.getvalue()
+
+
+MOSAIC_AREA, MOSAIC_SIDE = 1_150_000, 1560  # lo mayor que los agentes ven sin achicar: más grande cuesta igual y no se ve mejor
+PHOTO_AREA = 500_000  # con una o dos fotos no hace falta tanto
+
+
+def pick_spread(count: int, limit: int) -> list[int]:
+    """Qué fotos mostrar si no caben todas: la primera, la última y las del medio repartidas."""
+    if count <= limit:
+        return list(range(count))
+    return sorted({round(k * (count - 1) / (limit - 1)) for k in range(limit)})
+
+
+def mosaic(urls: list[str], label: str, limit: int = 8) -> tuple[bytes, list[int]] | None:
+    """Las fotos de un aviso juntas en una sola imagen, cada una con su número. Un agente paga por superficie:
+    ocho fotos así cuestan lo mismo que una. Devuelve (JPEG, números de las fotos que se alcanzaron a ver)."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    shots: list[tuple[int, Image.Image]] = []
+    for k in pick_spread(len(urls), limit):
+        got = fetch_cached(urls[k])
+        try:
+            if got:
+                with Image.open(got[0]) as im:
+                    im.draft("RGB", (1000, 1000))
+                    shots.append((k + 1, ImageOps.exif_transpose(im).convert("RGB")))
+        except Exception:  # archivo dañado: se sigue con las demás
+            continue
+    if not shots:
+        return None
+    head, gap, area = 34, 6, min(MOSAIC_AREA, PHOTO_AREA * len(shots))
+    ratio = [im.width / im.height for _, im in shots]
+
+    def layout(cuts: tuple[int, ...]) -> tuple[float, list[tuple[int, int, float]]]:
+        """Filas (desde, hasta, alto) del mismo ancho que aprovechan toda la superficie. Vale por su foto más chica."""
+        rows = [(a, b, 1 / sum(ratio[a:b])) for a, b in zip([0, *cuts], [*cuts, len(shots)])]
+        tall = sum(h for *_, h in rows)
+        width = min((area / tall) ** .5, MOSAIC_SIDE, (MOSAIC_SIDE - head) / tall)
+        rows = [(a, b, h * (width - gap * (b - a - 1))) for a, b, h in rows]
+        return min(h * h * ratio[k] for a, b, h in rows for k in range(a, b)), rows
+
+    inner = range(1, len(shots))
+    _, rows = max((layout(c) for r in range(len(shots)) for c in combinations(inner, r)), key=lambda x: x[0])
+    placed, y = [], head
+    for a, b, h in rows:
+        x = 0
+        for k in range(a, b):
+            w = max(1, int(h * ratio[k]))
+            placed.append((*shots[k], x, y, w, int(h)))
+            x += w + gap
+        y += int(h) + gap
+    used = y - gap - head
+    canvas = Image.new("RGB", (max(x + w for _, _, x, _, w, _ in placed), head + used), "white")
+    draw = ImageDraw.Draw(canvas)
+    font = ImageFont.load_default(size=26)
+    draw.text((8, 1), label, fill="black", font=font)
+    for n, im, x, y, w, h in placed:
+        canvas.paste(im.resize((w, h), Image.LANCZOS), (x, y))
+        draw.rectangle((x, y, x + (28 if n < 10 else 42), y + 32), fill="black")
+        draw.text((x + 6, y), str(n), fill="white", font=font)
+    buf = BytesIO()
+    canvas.save(buf, "JPEG", quality=80)
+    return buf.getvalue(), [n for n, *_ in placed]
 
 
 def _is_public_https_url(url: str) -> bool:
@@ -593,19 +681,31 @@ def export_webp_thumb(url: str, side: int = 720) -> tuple[str, str, bytes] | Non
             break
     if not hit:
         return None
+    data = webp(hit.read_bytes(), side, quality=78, limit=200_000)
+    return (key, "image/webp", data) if data else None
+
+
+def webp(data: bytes, side: int = 1440, quality: int = 82, limit: int = 380_000) -> bytes | None:
+    """La foto achicada para viajar entre el PC y el celular."""
     try:
         from io import BytesIO
         from PIL import Image
 
-        with Image.open(hit) as im:
+        with Image.open(BytesIO(data)) as im:
             im = im.convert("RGB")
             im.thumbnail((side, side))
             buf = BytesIO()
-            im.save(buf, "WEBP", quality=78, method=4)
-        data = buf.getvalue()
-        return (key, "image/webp", data) if 500 <= len(data) <= 200_000 else None
+            im.save(buf, "WEBP", quality=quality, method=4)
+        return buf.getvalue() if 500 <= buf.tell() <= limit else None
     except Exception:
         return None
+
+
+def keep(key: str, data: bytes) -> None:
+    """Una foto que subiste desde el celular. El disco de la nube se borra en cada reinicio: se guarda en la base, y de ahí la baja tu PC."""
+    if config.IS_CLOUD and (small := webp(data)):
+        from . import db
+        db.save_photo_blobs([(key, "image/webp", small)])
 
 
 def guess_type(path: Path) -> str:

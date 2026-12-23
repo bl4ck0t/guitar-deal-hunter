@@ -10,11 +10,13 @@ import threading
 import time
 import traceback
 import unicodedata
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from statistics import median
 from typing import Callable
 
-from . import config, db, fichas, imports, market_study, model_cache, ranker, relevance, scoring, sync
+from . import config, db, deal, fichas, imports, market_study, model_cache, portero, ranker, relevance, revision, scoring, sync, vara
 from .photos import fetch_cached
 from .scrapers import SCRAPERS, SourceBlocked
 from .scrapers.common import Cancelled
@@ -150,8 +152,23 @@ def _names_guitar(title: str | None) -> bool:
     return bool(_NOUN.search(t) or _BRAND.search(t))
 
 
+def _keep_note(listing: dict, old: dict, res: dict) -> dict:
+    """Tu nota ya la interpretó el agente que te respondió: al evaluar de nuevo se mantiene su efecto, no se vuelve a interpretar."""
+    was, before, new = old.get("parts") or {}, old.get("before_note"), res.get("parts")
+    thread = db.get_note_thread(listing)
+    unread = next((e.get("role") == "user" for e in reversed(thread) if e.get("role") == "user" or e.get("llm")), False)
+    if not before or not new or unread:  # sin nota, o la última todavía no tiene respuesta
+        return res
+    parts = {**new, "nota": was.get("nota") or 0.0, "sin_permuta": bool(new.get("sin_permuta") or was.get("sin_permuta")),
+             "est": min(new["est"], was["est"]) if was.get("est", 10) < before.get("est", 10) else new["est"]}
+    if was.get("descartada"):
+        parts |= {"descartada": True, "tope": min(30, 30 if new.get("tope") is None else new["tope"])}
+    return imports.apply_scoring({**res, "parts": parts, "before_note": {**new, "nota": 0.0}}, listing, db.get_settings())
+
+
 def _save_ai(listing: dict, res: dict) -> None:
-    if res.get("verdict") == "no_es_guitarra" and listing.get("kind") == "guitarra" and not listing.get("description") and _names_guitar(listing.get("title")):
+    if res.get("verdict") == "no_es_guitarra" and listing.get("kind") == "guitarra" and not listing.get("description") \
+            and (listing.get("gate") == "si" or _names_guitar(listing.get("title"))) and not res.get("confirmado_por"):
         # Solo con el título no se descarta si el título nombra una guitarra: queda a la espera de leer la descripción.
         # Si el título no nombra ninguna («2025 Ford Ranger»), Claude tiene razón y se descarta al tiro.
         res = {**res, "verdict": "sin_datos", "score": 25, "dijo_no_guitarra": True}
@@ -164,7 +181,7 @@ def _save_ai(listing: dict, res: dict) -> None:
         res = {**res, "revisiones": old["revisiones"]}
     if old.get("questions_for_seller") and not res.get("questions_for_seller"):
         res = {**res, "questions_for_seller": old["questions_for_seller"]}
-    res = {**res}
+    res = {**_keep_note(listing, old, res)}
     ficha = ficha_of(res)
     ranker.scrub(res, ranker.facts_of(listing, ficha, res.get("seen")))  # ningún texto contradice lo comprobado
     std_name, display_title = scoring.standardize_name({**listing, "ai": res}, ficha)
@@ -418,7 +435,7 @@ def _contender(l: dict) -> bool:
     if b.get("cap") is not None and b["cap"] < FINALIST:
         return bool(l.get("favorite"))
     now = sum(v for n, v, _ in b.get("rows") or [] if n == "Precio") + sum(v for n, v in b.get("extra") or [] if n.startswith("Precio demasiado"))
-    return bool(l.get("favorite")) or (ai.get("score") or 0) - now + scoring.PRICE_MAX >= FINALIST
+    return bool(l.get("favorite")) or scoring.raw(l) - now + scoring.PRICE_MAX >= FINALIST
 
 
 def verify_listings(log, rows: list[dict], *, read_missing: bool = True, lean: bool = False) -> int:
@@ -477,6 +494,7 @@ def verify_listings(log, rows: list[dict], *, read_missing: bool = True, lean: b
     if again := equipo.settle_strings(log, [db.get_listing(l["id"]) for l in (top if lean else fresh)], by_id):
         log(f"Evaluador: de nuevo {len(again)} con las cuerdas ya contadas…")  # el calce depende de cuántas cuerdas tiene
         ranker.parallel(equipo.guarded(lambda b: ranker.verify(b, by_id, worth, settings, on_result), log, "Evaluador"), [[db.get_listing(i)] for i in again], 4)
+        equipo.drop_lone_counts(again)
     recompute()
     log(f"Listo: {count[0]} avisos evaluados.")
     return count[0]
@@ -508,6 +526,35 @@ def analyze_top(log, limit: int | None = None, scope: str = "local", *, read_mis
     if vague := [x["row"] for x in rows if x["kind"] == "identificar"]:
         done += scout.investigate(log, selected=vague, read_missing=read_missing, lean=True, on_done=db.log_deep)["reviewed"]
     return done
+
+
+DECISION = ("decision", "decision_why", "decided_price", "decided_raw", "decided_deal", "decided_rank")
+
+
+def _decision_expired(l: dict, ai: dict, settings: dict) -> bool:
+    """La comparación entre finalistas deja de valer si cambió algo de lo que se comparó: el precio, cómo la pagarías, tu opinión o la evaluación de la guitarra."""
+    what, was, price = ai["decision"], ai.get("decided_price"), l.get("price")
+    if abs(deal.points(ai.get("trato"), price, settings) - (ai.get("decided_deal") or 0)) >= 4:
+        return True
+    if ai["parts"].get("descartada") or (was and price and abs(price / was - 1) > .05 and not (price < was and what == "ver")):
+        return True
+    then, now = ai.get("decided_raw"), ai["raw"]
+    if then is None:  # decidida antes de que se guardara la nota de ese día: solo se sabe si opinaste después
+        return any(e.get("role") == "user" and str(e.get("at") or "") > str(ai.get("decided_at") or "") for e in db.get_note_thread(l))
+    return now - then <= -4 if what == "ver" else now - then >= 4 if what == "pasar" else abs(now - then) >= 6
+
+
+def _levels(group: list[dict], entry: dict | None, cap: Callable[[dict], tuple[int, str] | None] = lambda _: None) -> list[dict]:
+    """Calce, nivel, valor y tope comunes a los avisos de un mismo modelo. Manda la vara única; si el modelo aún no pasa por ella,
+    mandan los avisos que ya se revisaron con fotos, y si no hay ninguno, el centro del grupo."""
+    parts = [l["ai"]["parts"] for l in group]
+    shared = scoring.level(parts) if len(group) > 1 else [{}]
+    seen = [bool(l["ai"].get("verified")) for l in group]
+    if not entry and (known := [p for p, s in zip(parts, seen) if s and not p.get("descartada")]) and len(known) < len(group):
+        caps = [p["tope"] for p in known]
+        entry, top = {k: median(p[k] for p in known) for k in ("cal", "niv")}, None if None in caps else min(caps)
+        return [s if ok else {**s, **vara.level(entry, p, False, lambda _: top and (top, "Según tu perfil"))} for s, p, ok in zip(shared, parts, seen)]
+    return [{**s, **vara.level(entry, p, ok, cap)} for s, p, ok in zip(shared, parts, seen)]
 
 
 def recompute() -> int:
@@ -558,15 +605,17 @@ def recompute() -> int:
             updates.append((l["id"], new_ai, None))
             l["ai"] = new_ai
 
+    judged, doubted, cap_of = vara.table(), vara.distrusted(settings), vara.rules(settings)
     for key, group in groups.items():
-        shared = scoring.level([l["ai"]["parts"] for l in group]) if len(group) > 1 else [{}]
+        # Al investigar un modelo puede cambiar de nombre: mientras la vara no pase de nuevo, vale lo que juzgó con el anterior.
+        entry = judged.get(key) or next((judged[k] for l in group if (k := scoring.model_key(l["ai"])) in judged), None)
+        shared = _levels(group, entry, lambda e, key=key: cap_of(key, e))
         m_pref = catalog.get(key)
         has_m_pref = bool(m_pref and (abs(float(m_pref.get("user_nota") or 0)) > 0 or m_pref.get("user_discard")))
         for l, level in zip(group, shared):
             old = l["ai"]
-            was, price = old.get("decided_price"), l.get("price")
-            if was and price and abs(price / was - 1) > .05 and not (price < was and old.get("decision") == "ver"):  # otro precio puede cambiar la decisión
-                old = {k: v for k, v in old.items() if k not in ("decision", "decision_why", "decided_price", "decided_rank")}
+            if doubted(old.get("brand")) and vara.NO_TRUST < ({**old["parts"], **level}.get("tope") or 100):
+                level = {**level, "tope": vara.NO_TRUST, "porque": "Marca de la que tienes malas referencias"}
 
             # Hereda automáticamente preferencias guardadas del modelo a avisos nuevos sin nota propia.
             if has_m_pref and not old.get("skip_model_pref"):
@@ -606,11 +655,18 @@ def recompute() -> int:
                 )
                 level = {**level, "base": own if other else basis["valor"]}
                 basis = {**basis, "otra_version": True, "certeza": "baja"} if other else basis
+            if (said := revision.trade(l)) is not None and not old.get("before_note"):  # el aviso lo dice; tu nota manda sobre el aviso
+                old = {**old, "parts": {**old["parts"], "sin_permuta": not said}}
             candidate = {**old, "level": level, "price_basis": basis}
-            if is_local:
-                new = scoring.apply(candidate, l.get("price"), settings)
-            else:
-                new = imports.apply_scoring(candidate, l, settings, rate=rate, market_factor=factor, basis=basis)
+            if old.get("decision") and old.get("raw") is None and not _decision_expired(l, {**old, "raw": 0}, settings):
+                candidate["decided_raw"] = old.get("score")  # versiones anteriores: la nota de entonces todavía no incluía la decisión
+
+            def rated(ai: dict) -> dict:
+                return imports.apply_scoring(ai, l, settings, rate=rate, market_factor=factor, basis=basis)
+
+            new = rated(candidate)
+            if new.get("decision") and _decision_expired(l, new, settings):
+                new = rated({k: v for k, v in candidate.items() if k not in DECISION})
             ficha = sheets.get(key) or (raw_fichas.get(scoring.model_key(new)) if scoring.model_key(new) else None)
             std_name, display_title = scoring.standardize_name({**l, "ai": new}, ficha)
             if std_name:
@@ -728,6 +784,30 @@ def _restore_without_notes(row: dict, settings: dict, *, run_recompute: bool = T
     return db.get_listing(row["id"])
 
 
+def _forget_preference(key: str) -> None:
+    if db.clear_model_preference(key):
+        db.mark(f"m:{key}", gone=True)
+
+
+def adopt_notes(lid: str, theirs: dict | None, fresh: set[str]) -> bool:
+    """Notas que escribiste o borraste en el celular: lo que cambiaron en la nota también vale aquí, sin volver a consultar a la IA.
+    `theirs`: el efecto que tuvieron allá. `fresh`: mensajes recién llegados. Devuelve True si quedó una tuya sin respuesta."""
+    row = db.get_listing(lid)
+    ai, thread = row.get("ai") or {}, db.get_note_thread(row)
+    if not any(x.get("role") == "user" or x.get("auto_from") for x in thread):
+        _restore_without_notes(row, db.get_settings(), run_recompute=False)
+        return False
+    last = next((x for x in reversed(thread) if x.get("role") == "user" or x.get("llm")), {})
+    if last.get("id") not in fresh:
+        return False
+    if last["role"] == "user":
+        return True
+    if theirs and ai.get("parts"):
+        new = _keep_note(row, theirs, {**ai, "parts": {**(ai.get("before_note") or ai["parts"]), "nota": 0.0}})
+        db.update_listing(lid, ai=new, ai_score=float(new["score"]))
+    return False
+
+
 def rescore(lid: str, reply_to: str | None = None) -> dict:
     """Aplica el hilo de notas del usuario con respuesta breve del LLM y propaga a copias del mismo modelo sin llamadas extra."""
     settings = db.get_settings()
@@ -797,8 +877,9 @@ def rescore(lid: str, reply_to: str | None = None) -> dict:
             model=scored.get("model"),
         )
         saved_model_pref = True
+        db.mark(f"m:{canon_k}")
     elif canon_k and not got.get("para_modelo") and abs(float(got.get("g") or 0)) == 0 and not got.get("x"):
-        db.clear_model_preference(canon_k)
+        _forget_preference(canon_k)
 
     # Propaga la preferencia de modelo/diseño a las copias elegidas (0 llamadas LLM adicionales)
     selected_peers = [candidates[i] for i in got.get("aplicar_a") or [] if 0 <= i < len(candidates)]
@@ -903,7 +984,7 @@ def delete_note(lid: str, note_id: str) -> dict | None:
             raw_k = scoring.model_key(updated.get("ai"))
             if raw_k:
                 ck = fichas.canon(raw_k, db.get_fichas([raw_k]).get(raw_k))
-                db.clear_model_preference(ck)
+                _forget_preference(ck)
                 cleaned += db.remove_auto_notes_from(f"model:{ck}")
         for peer_id in set(cleaned):
             if peer := db.get_listing(peer_id):
@@ -919,7 +1000,7 @@ def delete_note(lid: str, note_id: str) -> dict | None:
 def clear_model_preference(key: str) -> dict:
     """Borra la preferencia guardada para un modelo y restaura todos los avisos afectados (0 cuota IA)."""
     settings = db.get_settings()
-    db.clear_model_preference(key)
+    _forget_preference(key)
     cleaned = db.remove_auto_notes_from(f"model:{key}")
     for lid in cleaned:
         if row := db.get_listing(lid):
@@ -1002,6 +1083,9 @@ def explain_top(log, limit: int) -> dict:
             progress(done, len(todo))
     log(f"Listo: {done} análisis escritos.")
     return {"explained": done}
+
+
+_unread: Counter = Counter()  # avisos que no se pudieron abrir en esta sesión
 
 
 def read_details(log, src: str, rows: list[dict]) -> int:
@@ -1094,8 +1178,11 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     totals = {
         "found": 0,
         "new": 0,
+        "rescued": 0,
         "details": 0,
         "ranked": 0,
+        "judged": 0,
+        "looked": 0,
         "verified": 0,
         "priced": 0,
         "covers": 0,
@@ -1108,6 +1195,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     do_rank = settings.get("auto_rank", True) if rank is None else rank
 
     suspect_fb: list[str] = []
+    unclear: list[dict] = []  # lo de Instrumentos que por el título no se sabe qué es: lo decide el portero
     total_steps = sum(1 for s in searches for src in s["sources"] if src != "mercadolibre" and src in SCRAPERS)
     step_i = 0
     if total_steps:
@@ -1161,7 +1249,10 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         log("Revisando lo último publicado en Instrumentos…")
         try:
             # Solo entra lo que por el título es guitarra: pianos y baterías no llegan ni a la base ni a la IA.
-            items = [i for i in fb.recent(settings=settings, is_known=_known_cards("facebook")) if relevance.classify(i["title"]) == relevance.GUITAR]
+            seen = fb.recent(settings=settings, is_known=_known_cards("facebook"))
+            items = [i for i in seen if relevance.classify(i["title"]) == relevance.GUITAR]
+            known = db.known_external_ids("facebook")
+            unclear += [i for i in seen if i not in items and i["external_id"] not in known]
             new = sum(1 for i in items if db.upsert_listing(i)[1])
             totals["found"] += len(items)
             totals["new"] += new
@@ -1184,15 +1275,20 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
             log(f"IA: {exc}")
             totals["claude_error"] = str(exc)
 
-    # 1) Puntaje rápido con la tarjeta: en un minuto ya hay ranking y se sabe cuáles vale la pena abrir.
+    # 1) El portero rescata las que tienen un título raro. Puntaje rápido con la tarjeta: en un minuto ya hay ranking y se sabe cuáles vale la pena abrir.
+    try_claude(lambda: portero.run(log, unclear), "rescued")
     try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
 
-    # 2) Detalle de los mejores sin leer + verificación rotativa de precios y vendidos (FB + Reverb, 0 cuota IA).
+    # 2) Detalle de los que faltan, primero los mejores, y verificación rotativa de precios y vendidos (0 cuota IA).
     if "facebook" not in totals["blocked"]:
-        missing = db.listings_missing_detail("facebook", int(settings.get("details_per_run") or 0))
+        per_run = int(settings.get("details_per_run") or 0)
+        missing = [l for l in [*portero.to_open(), *db.listings_missing_detail("facebook", 3 * per_run)] if _unread[l["id"]] < 2][:per_run]
         if missing:
-            log(f"Leyendo descripción y fotos de {len(missing)} avisos nuevos, primero los mejores…")
+            log(f"Leyendo descripción y fotos de {len(missing)} avisos, primero los mejores…")
             totals["details"] += read_details(log, "facebook", missing)
+            for l in missing:
+                if (now := db.get_listing(l["id"])) and not now.get("has_detail") and not (now.get("attributes") or {}).get("Vendido"):
+                    _unread[l["id"]] += 1  # no abrió: que no le quite el turno a los demás en cada pasada
         fresh = sync_freshness(log, fb_limit=35, suspect_ids=suspect_fb, include_fb=True, include_reverb=config.INTERNATIONAL_ENABLED)
         totals["details"] += fresh["fb_checked"]
         totals["sold"] = fresh["fb_sold"] + fresh["reverb_sold"]
@@ -1202,7 +1298,10 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         totals["sold"] = fresh["reverb_sold"]
         totals["price_changed"] = fresh["reverb_price_changed"]
 
-    # 3) Puntaje final de los que ahora tienen descripción, y fotos del top (solo locales para no mezclar).
+    # 3) Los modelos, todos con la misma vara; las fotos de los que prometen; y el puntaje de los que ahora cuentan algo nuevo.
+    try_claude(lambda: portero.run(log), "rescued")  # los que hubo que abrir para saber qué eran
+    try_claude(lambda: vara.run(log), "judged")
+    try_claude(lambda: revision.look(log), "looked")
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
     try_claude(lambda: analyze_top(log, read_missing="facebook" not in totals["blocked"]), "verified")
@@ -1269,9 +1368,11 @@ def scheduler_loop() -> None:
                 elif time.time() - last_verify > 3 * 3600 and (cfg := db.get_settings()).get("autopilot"):
                     last_verify = time.time()  # mirar la cola también cuesta: una vez cada tres horas
                     from . import cola
-                    if cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
+                    looks = revision.allowance(cfg)["left"] and revision.waiting(cfg)
+                    if vara.due(cfg) or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
                         start("verify", "Piloto automático: analizando las más importantes",
-                              lambda log: {"verified": analyze_top(log), "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
+                              lambda log: {"judged": vara.run(log), "looked": revision.look(log), "verified": analyze_top(log),
+                                           "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
                 elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \
                         and db.get_settings().get("autopilot") and db.top_without_analysis(1, scope=scope_default):
                     last_explain = time.time()

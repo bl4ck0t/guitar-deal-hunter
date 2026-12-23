@@ -64,7 +64,7 @@ def candidate(row: dict, settings: dict) -> dict | None:
     clues = len(set(_EVIDENCE.findall(text)))
     model = bool(_CODE.search(title))
     level = float(parts.get("niv") or 0)
-    cheap = price <= min(500_000, int((cash or 2_000_000) * .25))
+    cheap = price <= min(500_000, int((trade or 2_000_000) * .25))
     # No hace falta que el vendedor conozca la marca si hay fotos y pistas suficientes.
     find = extreme or bool(cheap and photos and (brand or clues or (photos >= 4 and "guitarra" in title)))
     if not (find or (brand and (model or clues or level >= 7 or photos >= 2)) or level >= 8 or (clues >= 2 and photos)):
@@ -139,7 +139,7 @@ Contrasta inscripción en pala, diapasón, unión del mástil, puente, controles
 foto) de lo que dice el vendedor. No adivines modelo, país, año, gama, estado ni precio por la marca o el monto.
 Solo certeza 'alta' si el código o el modelo exacto es legible o declarado sin contradicciones; de lo contrario 'media'
 o 'baja'. Si hay conflicto o faltan pruebas deja modelo vacío. Señala la prueba concreta que falta. Responde en
-español conciso, sin datos de contacto ni números de serie completos. No tases. Devuelve JSON con
+español neutro (tú, nunca vos) y conciso, sin datos de contacto ni números de serie completos. No tases. Devuelve JSON con
 marca, modelo, certeza, evidencia, duda y una pregunta al vendedor (pregunta)."""
 
 

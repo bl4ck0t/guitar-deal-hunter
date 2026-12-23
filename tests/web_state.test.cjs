@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createDeviceCache } = require("../hub/static/device-cache.js");
-const { TABS, applyClientFilters, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
+const { TABS, applyClientFilters, matchesDeal, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
 
 function fixture(request, onUnauthorized) {
   const entries = new Map();
@@ -82,14 +82,49 @@ const trade = { ...listing, id: "p", title: "Aristides 080S", source: "permuta",
   ai_score: 94, ai: { fair_price_clp: 1000000, verdict: "buena" } };
 const ids = (rows) => rows.map((x) => x.id);
 
-test("la permuta va delante de las finalistas, sin saltarse Gangas, Nuevas ni las rebajas", () => {
+test("el orden es siempre el del puntaje; lo que te ofrecen no se salta Gangas, Nuevas ni las rebajas", () => {
   const rows = [listing, trade];
   assert.deepEqual(ids(rankedRows(rows, "para_mi", {}, true)), ["p", "rg"]);
+  assert.deepEqual(ids(rankedRows([{ ...trade, ai_score: 60 }, listing], "para_mi", {}, true)), ["rg", "p"]);
   assert.deepEqual(ids(rankedRows(rows, "para_mi", { sort: "price_asc" }, true)), ["rg", "p"]);
   assert.deepEqual(ids(rowsInTab(rows, "permuta", true)), ["p"]);
   assert.deepEqual(ids(rowsInTab(rows, "gangas", true)), ["rg"]); // incluye exactamente 10%
   assert.deepEqual(rowsInTab(rows, "bajaron", true), []);
   assert.deepEqual(rowsInTab(rows, "nuevas", true), []);
+});
+
+test("a igual puntaje va primero la decisión final, luego la que pide menos plata", () => {
+  const row = (id, pone, extra = {}) => ({ ...listing, id, ai: { ...listing.ai, decision: undefined, decided_rank: undefined, trato: { acepta: true, con: "Gibson", pone }, ...extra } });
+  const rows = [row("cara", 700000), row("barata", 100000), row("elegida", 750000, { decided_rank: 2 }), { ...row("baja", 0), ai_score: 79 }];
+  assert.deepEqual(ids(rankedRows(rows, "todas", {}, true)), ["elegida", "barata", "cara", "baja"]);
+});
+
+test("el filtro de permuta mira si acepta y si alcanza con tu tope de efectivo", () => {
+  const row = (id, trato, extra = {}) => ({ ...listing, id, trato, ...extra });
+  const rows = [
+    row("ok", { acepta: true, con: "Gibson", pone: 500000, falta: 0 }),
+    row("lejos", { acepta: true, con: "Gibson", pone: 900000, falta: 100000 }),
+    row("calla", { acepta: null, con: "Gibson", pone: 300000, falta: 0 }),
+    row("venta", { acepta: false, con: null, pone: 900000, falta: 100000 }),
+    row("ofrecida", { acepta: true, ofrecida: true }, { source: "permuta", price: null }),
+    row("piden", { acepta: true, ofrecida: true, piden: "J.Custom" }, { source: "permuta" }),
+  ];
+  const only = (want) => rows.filter((l) => matchesDeal(l, want, 800000)).map((l) => l.id);
+  assert.equal(only("").length, rows.length);
+  assert.deepEqual(only("acepta"), ["ok", "lejos", "ofrecida", "piden"]);
+  assert.deepEqual(only("alcanza"), ["ok", "calla", "ofrecida"]);
+  assert.deepEqual(only("ideal"), ["ok", "ofrecida"]);
+  assert.equal(matchesDeal({ title: "Fender", description: "Open to trades", source: "reverb", price: 900000 }, "acepta", 800000), true); // aviso de afuera
+  assert.equal(matchesDeal({ price: 700000 }, "alcanza", 800000), true); // sin trato calculado manda el precio
+  assert.equal(matchesDeal({ price: 900000 }, "alcanza", 800000), false);
+});
+
+test("el filtro de precio deja uno o varios juicios, sin cambiar el orden", () => {
+  const row = (id, verdict, ai_score) => ({ ...listing, id, ai_score, ai: { ...listing.ai, verdict } });
+  const rows = [row("g", "ganga", 60), row("j", "precio_justo", 90), row("c", "cara", 70), { ...listing, id: "sin", ai: null, ai_score: null }];
+  assert.deepEqual(ids(applyClientFilters(rows, { verdict: "ganga" }, "local")), ["g"]);
+  assert.deepEqual(ids(applyClientFilters(rows, { verdict: "ganga,cara" }, "local")), ["c", "g"]);
+  assert.equal(applyClientFilters(rows, { verdict: "" }, "local").length, 4);
 });
 
 test("una favorita más cara no esconde una ganga duplicada", () => {

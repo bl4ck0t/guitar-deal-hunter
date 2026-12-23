@@ -1,18 +1,21 @@
 """El equipo de agentes y su orquestador.
 
-Cada agente hace una sola cosa y entrega un informe; ninguno es la verdad absoluta:
-  filtro        (Haiku, solo texto)  puntúa todo lo nuevo y descarta lo que no sirve           → ranker.rank_all
-  fotógrafo     (Haiku, miniaturas)   elige la foto de portada: la guitarra entera, nunca la funda → ranker.pick_covers
-  cola          (solo código)        ordena por importancia y reparte los análisis a fondo por día → cola.py
-  observador    (Haiku, fotos)       en las candidatas a finalista, anota lo que se ve sin saber el modelo → ranker.observe
-  investigador  (Sonnet, internet)   especificaciones del modelo                               → ranker.research
-  tasador       (Sonnet, internet)   precio usado de esa versión, si puede ser finalista       → ranker.price
-  evaluador     (Sonnet, fotos)      junta los informes y pone las partes de la nota           → ranker.verify
-  contador      (Sonnet, fotos)      si las fuentes no coinciden en las cuerdas, las cuenta a ciegas foto por foto → ranker.count_strings
-  permutas      (Sonnet + Opus)      evaluador de permutas con chat: identifica, investiga, tasa y decide        → trade.py
-  orquestador   (Opus, solo texto)   lee los informes de las finalistas, manda a revisar lo que no cuadra y decide → ranker.choose
+Cada agente hace una sola cosa y entrega un informe; ninguno es la verdad absoluta. Van de lo más barato a lo más caro, y cada uno le ahorra trabajo al siguiente:
+  reglas        (sin IA)             qué es guitarra, qué cuenta el aviso, si acepta permuta y cuánta plata pondrías → relevance.py, revision.py, deal.py
+  portero       (solo títulos)       rescata las guitarras con un título raro que las reglas no reconocen          → portero.py
+  filtro        (solo texto)         primer puntaje de todo lo nuevo                                               → ranker.rank_all
+  vara          (solo nombres)       calce y nivel de cada modelo, todos con la misma escala                       → vara.py
+  vistazo       (un mosaico)         todas las fotos de un aviso juntas: qué guitarra es, cómo está y su portada    → revision.look
+  cola          (sin IA)             ordena por importancia y reparte los análisis a fondo por día                 → cola.py
+  observador    (fotos)              en las candidatas a finalista, anota lo que se ve sin saber el modelo          → ranker.observe
+  investigador  (internet)           especificaciones del modelo                                                   → ranker.research
+  tasador       (internet)           precio usado de esa versión, si puede ser finalista                           → ranker.price
+  evaluador     (fotos)              junta los informes y pone las partes de la nota                               → ranker.verify
+  contador      (fotos)              si las fuentes no coinciden en las cuerdas, las cuenta a ciegas foto por foto → ranker.count_strings
+  permutas      (conversación)       identifica las dos guitarras, las investiga, las tasa y decide                → trade.py
+  orquestador   (solo texto)         lee los informes de las finalistas, manda a revisar lo que no cuadra y decide → ranker.choose
 
-El orden lo lleva el código (gratis y siempre igual); Opus interviene solo donde hace falta criterio.
+Qué modelo atiende a cada uno está en ranker.PLAN. El orden lo lleva el código (gratis y siempre igual).
 Cada informe se guarda al llegar. Si un agente falla, los demás siguen sin él; si se acaba la cuota, se para y la próxima pasada retoma desde ahí.
 """
 from __future__ import annotations
@@ -22,7 +25,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from . import config, db, fichas, jobs, ranker, scoring
+from . import config, db, deal, fichas, jobs, ranker, scoring
 
 FINAL_FLOOR = 75
 FACTS = ("cuerdas", "puente", "mastil")
@@ -93,17 +96,17 @@ NAMED_THING = re.compile(r"\b(?:es (?:un|una|el|la|solo un|solo una)|son) (?:baj
 
 
 def confirm_rejections(log, limit: int = 20, scope: str = "") -> int:
-    """Claude dijo «no es guitarra eléctrica» solo con el título: el fotógrafo mira las fotos. Si coinciden, se descarta; si la foto
+    """La IA dijo «no es guitarra eléctrica» solo con el título: el fotógrafo mira las fotos. Si coinciden, se descarta; si la foto
     muestra una guitarra eléctrica, sigue esperando la descripción. Así nunca se bota una guitarra solo por el título."""
     rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai") or {}).get("dijo_no_guitarra") and (l["ai"].get("verdict") == "sin_datos")
             and l.get("photos") and not (l.get("cover") or {}).get("es")][:limit]
     if rows:
         covers(log, rows, force=True, limit=4)  # para saber qué es bastan unas pocas
     rows = [db.get_listing(l["id"]) for l in rows]
-    # Haiku con una sola foto chica a veces ve una guitarra donde hay un bajo: si no coincide con Claude, desempata Sonnet con la foto grande.
+    # Con una sola foto chica el modelo barato a veces ve una guitarra donde hay un bajo: si no coincide con el texto, desempata uno mejor con la foto grande.
     doubt = [l for l in rows if (l.get("cover") or {}).get("es") == "guitarra_electrica"]
     if doubt:
-        log(f"Fotógrafo: {len(doubt)} donde la foto y Claude no coinciden; las mira Sonnet con la foto grande…")
+        log(f"Fotógrafo: {len(doubt)} donde la foto y el texto no coinciden; se miran con la foto grande…")
         for k in range(0, len(doubt), 3):
             group = doubt[k:k + 3]
             got = guarded(lambda g: ranker.pick_covers(g, db.get_settings(), model=db.get_settings().get("claude_model") or "gemini-helium-high", side=1024, limit=4), log, "Fotógrafo")(group) or {}
@@ -115,7 +118,7 @@ def confirm_rejections(log, limit: int = 20, scope: str = "") -> int:
     for l in rows:
         es = (l.get("cover") or {}).get("es")
         said = NAMED_THING.search((l.get("ai") or {}).get("headline") or "")
-        if (es and es != "guitarra_electrica") or (not es and said):  # sin foto que se pueda ver: vale si Claude dijo qué es
+        if (es and es != "guitarra_electrica") or (not es and said):  # sin foto que se pueda ver: vale si la IA dijo qué es
             db.update_listing(l["id"], ai={**l["ai"], "verdict": "no_es_guitarra", "confirmado_por": f"foto: {es}" if es else f"texto: {said[0]}"}, ai_score=0.0)
             n += 1
     if n:
@@ -124,9 +127,9 @@ def confirm_rejections(log, limit: int = 20, scope: str = "") -> int:
 
 
 def covers_top(log, limit: int = 16, scope: str = "") -> int:
-    """Portadas de lo que ves primero: lo que te sirve (60+), tus favoritos y lo que te ofrecen en permuta."""
+    """Portadas de lo que ves primero: lo que te sirve (60+), tus favoritos y lo que te ofrecen en permuta, en el orden de la lista."""
     rows = [l for l in db.list_listings(scope=scope, limit=5000) if (l.get("ai_score") or 0) >= 60 or l.get("favorite") or l["source"] == "permuta"]
-    rows.sort(key=lambda l: (l["source"] != "permuta", -(l.get("ai_score") or 0)))
+    rows.sort(key=lambda l: -(l.get("ai_score") or 0))
     return covers(log, rows[:limit])
 
 
@@ -169,6 +172,16 @@ def settle_strings(log, rows: list[dict], sheets: dict[str, dict | None]) -> lis
         log(f"Contador: {len(todo)} avisos donde no coincide el número de cuerdas…")
         ranker.parallel(guarded(one, log, "Contador"), todo, 3)
     return again
+
+
+def drop_lone_counts(ids: list[str]) -> None:
+    """Se contaron las cuerdas y aun así el evaluador la reconoce como un modelo que se fabrica con otro número: ese conteo no basta y queda «por confirmar»."""
+    for lid in ids:
+        l = db.get_listing(lid) or {}
+        ai, seen = l.get("ai") or {}, l.get("seen") or {}
+        made = (db.get_fichas([key]).get(key) if (key := scoring.build_key(ai.get("brand"), ai.get("model"))) else None) or {}
+        if not seen.get("por_ti") and seen.get("cuerdas") and made.get("ok") and made.get("cuerdas") not in (None, seen["cuerdas"]):
+            db.update_listing(lid, seen={k: v for k, v in seen.items() if k != "cuerdas"}, ai={**ai, "seen": {k: v for k, v in (ai.get("seen") or {}).items() if k != "cuerdas"}})
 
 
 def _attend(order: dict, listing: dict, settings: dict) -> dict:
@@ -266,7 +279,9 @@ def _decide_scope(log, scope: str) -> int:
         if (d := got.get(l["id"])) and now.get("at") == l["ai"].get("at"):  # si entremedio se volvió a puntuar, esta decisión ya no corresponde
             if now.get("decision") != d["decision"]:
                 jobs._outdate(now)  # el texto defendía otra conclusión
-            db.update_listing(l["id"], ai={**now, **d, "decided_price": l.get("price"), "decided_by": name, "decided_at": db.now()})
+            db.update_listing(l["id"], ai={**now, **d, "decided_price": l.get("price"), "decided_raw": now.get("raw"),
+                                          "decided_deal": deal.points(now.get("trato"), l.get("price"), settings), "decided_by": name, "decided_at": db.now()})
+    jobs.recompute()  # la decisión entra en el puntaje: el orden de la lista cambia al tiro
     log(f"{prefix} ({name}): {sum(d['decision'] == 'ver' for d in got.values())} para ver, de {len(got)}.")
     return len(got)
 
@@ -294,7 +309,7 @@ def price_top(log, limit: int = 4, scope: str = "") -> int:
 
 def _arrived(l: dict) -> bool:
     """Finalista sin decisión que apareció hace menos de dos días, o cuya decisión caducó porque cambió su precio o el presupuesto."""
-    if l["ai"].get("decision") or l["ai_score"] < FINAL_FLOOR:
+    if l["ai"].get("decision") or scoring.raw(l) < FINAL_FLOOR:
         return False
     return bool(l["ai"].get("decided_at")) or datetime.now(timezone.utc) - datetime.fromisoformat(l["first_seen"]) < timedelta(hours=48)
 
@@ -304,7 +319,7 @@ def _undecided_scope(auto: bool, scope: str) -> bool:
     if auto and (last := max((l["ai"].get("decided_at") or "" for l in final), default="")):
         if datetime.now(timezone.utc) - datetime.fromisoformat(last) < timedelta(hours=3 if any(map(_arrived, final)) else 22):
             return False
-    return any(not l["ai"].get("decision") and (l["ai_score"] >= FINAL_FLOOR or l["favorite"]) for l in final)
+    return any(not l["ai"].get("decision") and (scoring.raw(l) >= FINAL_FLOOR or l["favorite"]) for l in final)
 
 
 def undecided(auto: bool = False, scope: str = "") -> bool:

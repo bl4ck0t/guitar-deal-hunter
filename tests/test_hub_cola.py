@@ -20,11 +20,11 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
         self.enterContext(mock.patch.object(jobs, "progress"))
         self.n = 0
 
-    def add(self, title, score, *, old_hours=500, brand="Ibanez", model=None, photos=3, **fields):
+    def add(self, title, score, *, old_hours=500, brand="Ibanez", model=None, photos=3, looked=True, **fields):
         self.n += 1
         row = db.upsert_listing({"source": "facebook", "external_id": str(self.n), "url": f"https://www.facebook.com/marketplace/item/{self.n}",
                                  "title": title, "price": 900_000, "photos": [f"https://x.test/{self.n}-{i}.jpg" for i in range(photos)], "has_detail": True})[0]
-        ai = {"parts": dict(PARTS), "verdict": "precio_justo", "brand": brand, "model": model or f"RG{1000 + self.n}", "score": score, "at": db.now()}
+        ai = {"parts": dict(PARTS), "verdict": "precio_justo", "brand": brand, "model": model or f"RG{1000 + self.n}", "score": score, "at": db.now(), **({"mirada": photos} if looked else {})}
         db.update_listing(row["id"], ai=ai, ai_score=float(score), ai_stale=False, **fields)
         at = (datetime.now(timezone.utc) - timedelta(hours=old_hours)).isoformat(timespec="seconds")
         db.conn().execute("UPDATE listings SET first_seen=? WHERE id=?", (at, row["id"]))
@@ -40,6 +40,11 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
         doubtful = self.add("Vimana Kepler", 71, brand="Vimana", model="Kepler")
         self.assertEqual(self.ids(), [fav, wanted, new, plain, doubtful])
         self.assertNotIn(low, self.ids())
+        # Sin el vistazo a sus fotos todavía no le toca el análisis caro; si ya se intentó y no había fotos, sí.
+        blind = self.add("Ibanez RG752", 74, looked=False)
+        self.assertNotIn(blind, self.ids())
+        db.log_deep(f"mirada:{blind}")
+        self.assertIn(blind, self.ids())
 
     def test_same_model_takes_turns(self):
         same = [self.add("Ibanez RG550 Genesis", 70, model="RG550") for _ in range(3)]
@@ -49,7 +54,7 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
 
     def test_day_limit_is_spread_and_top_ones_do_not_wait(self):
         for i in range(8):
-            self.add(f"Ibanez RG{600 + i}", 62 + i)
+            self.add(f"Ibanez RG{600 + i}", 67 + i)
         plan = cola.plan(db.get_settings())
         self.assertEqual((len(plan["rows"]), plan["total"]), (2, 8))  # 6 al día, de a 2 por pasada
         for x in cola.order(db.get_settings())[:6]:
@@ -135,7 +140,8 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
 
     def test_second_decision_only_with_news(self):
         lid = self.add("Ibanez RG652", 80)
-        db.update_listing(lid, ai={**db.get_listing(lid)["ai"], "verified": 1})
+        db.update_listing(lid, ai={**db.get_listing(lid)["ai"], "verified": 1, "parts": {**PARTS, "cal": 9.0, "niv": 9.0}})
+        jobs.recompute()
         db.update_settings({"final_model": "x"})
         got = {lid: {"decision": "ver", "decision_why": "", "decided_rank": 1}}
         order = [{"id": lid, "agente": "modelo", "pregunta": "¿versión?"}]
@@ -144,6 +150,25 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
                   mock.patch.object(equipo, "_attend", return_value={"agente": "modelo", "pregunta": "¿versión?", "respuesta": answer})):
                 equipo._decide_scope(lambda _m: None, "local")
             self.assertEqual(choose.call_count, calls)
+
+    def test_a_comparison_made_before_you_changed_how_you_pay_is_not_worth(self):
+        lid = self.add("Ibanez RG652, permuto", 80)
+        db.update_listing(lid, ai={**db.get_listing(lid)["ai"], "verified": 1, "parts": {**PARTS, "cal": 9.0, "niv": 9.0}})
+        jobs.recompute()
+        db.update_settings({"final_model": "x"})
+        with mock.patch.object(ranker, "choose", return_value=({lid: {"decision": "pasar", "decision_why": "", "decided_rank": 1}}, [])) as choose:
+            equipo._decide_scope(lambda _m: None, "local")
+            self.assertEqual(db.get_listing(lid)["ai"]["decision"], "pasar")
+            self.assertFalse(equipo.undecided(scope="local"))
+            # Ahora solo quieres permutas: esta sube y las finalistas se comparan de nuevo, una vez.
+            db.update_settings({"trade_first": True})
+            jobs.recompute()
+            self.assertIsNone(db.get_listing(lid)["ai"].get("decision"))
+            self.assertTrue(equipo.undecided(scope="local"))
+            equipo._decide_scope(lambda _m: None, "local")
+            jobs.recompute()
+            self.assertEqual((db.get_listing(lid)["ai"]["decision"], db.get_listing(lid)["ai"]["decided_deal"], choose.call_count), ("pasar", 8, 2))
+            self.assertFalse(equipo.undecided(scope="local"))
 
     def test_status_reports_queue_and_use(self):
         lid = self.add("Ibanez RG652", 70)
@@ -155,6 +180,19 @@ class QueueTests(_TempDbMixin, unittest.TestCase):
 
 class QuotaTests(unittest.TestCase):
     def test_web_quota_reads_who_can_pay(self):
+        with (mock.patch.object(provider_balances, "min_remaining", side_effect=lambda who: left[who]), mock.patch.object(ranker, "_gemini_retry_at", 0.0),
+              mock.patch.object(ranker, "codex_available", return_value=True) as ready, mock.patch.object(ranker, "codex_path", return_value="codex")):
+            cfg, left = {"llm_provider": "smart", "chatgpt_enabled": True}, {"chatgpt": 50, "gemini": 0}
+            self.assertEqual(ranker.web_quota(cfg), "ok")
+            left["chatgpt"] = ranker.LOW - 1  # ese resto es para lo que pidas tú
+            self.assertEqual(ranker.web_quota(cfg), "none")
+            left["gemini"] = 40
+            self.assertEqual(ranker.web_quota(cfg), "ok")
+            left.update(chatgpt=50, gemini=0)
+            ready.return_value = False
+            self.assertEqual(ranker.web_quota(cfg), "none")
+
+    def test_claude_pays_at_half_speed_and_only_if_allowed(self):
         cfg = {"llm_provider": "smart", "claude_enabled": True}
         with (mock.patch.object(provider_balances, "min_remaining", return_value=0) as left, mock.patch.object(ranker, "_gemini_retry_at", 0.0),
               mock.patch.object(ranker, "claude_available", return_value=True) as ready, mock.patch.object(ranker, "_claude_low", return_value=False) as low):

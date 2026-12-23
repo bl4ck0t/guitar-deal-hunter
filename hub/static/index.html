@@ -146,7 +146,7 @@
       <section class="ask">
         <div class="composer-shell">
           <form id="ask-form" class="composer">
-            <input id="ask-q" maxlength="1000" placeholder="Pregunta por tus avisos, compara modelos o pide consejo… (Ctrl+K)" autocomplete="off">
+            <input id="ask-q" maxlength="1000" placeholder="Pregunta, compara modelos o pide consejo…" title="Ctrl+K para escribir aquí" autocomplete="off">
             <div class="composer-bar">
               <div class="composer-left">
                 <button type="button" class="composer-model" data-goto="settings" id="ask-model-pill" title="Ver proveedores de IA en Ajustes">
@@ -178,6 +178,9 @@
 
       <div class="rank-bar">
         <nav id="rank-tabs" class="rank-tabs" role="tablist" aria-label="Separar el ranking"></nav>
+      </div>
+      <div class="rank-line">
+        <div id="price-chips" class="price-chips" role="group" aria-label="Ver solo según el precio"></div>
         <div class="brand-picker" id="brand-picker">
           <select id="f-brand" class="brand-select" aria-label="Filtrar ranking por marca" title="Ver mejores, gangas y pestañas solo de esta marca">
             <option value="">Todas las marcas</option>
@@ -185,22 +188,20 @@
           <button type="button" id="f-brand-clear" class="brand-clear hidden" title="Ver todas las marcas" aria-label="Quitar filtro de marca">✕</button>
         </div>
       </div>
-      <p id="rank-hint" class="rank-hint"></p>
       <aside id="scout-bar" class="scout-bar hidden" aria-label="Oportunidades pendientes">
         <div><b id="scout-title"></b><p id="scout-preview"></p></div>
-        <button type="button" class="btn sm ghost" id="scout-open">Ver candidatas</button>
         <button type="button" class="btn sm" id="scout-run">Investigar</button>
       </aside>
 
+      <h2 class="section-title"><span id="podium-title">Las mejores para ti</span> <span id="rank-hint" class="muted"></span></h2>
       <div id="podium-wrap" class="podium-wrap hidden">
-        <h2 class="section-title"><span id="podium-title">Selección de Guitar Hub</span> <span id="podium-subtitle" class="muted">Ordenada por decisión y prioridad del análisis</span></h2>
         <div id="podium" class="podium"></div>
       </div>
 
       <div class="toolbar">
         <div class="search-box">
           <span>⌕</span>
-          <input id="f-q" type="search" placeholder="Filtrar marca, modelo… (tecla /)">
+          <input id="f-q" type="search" placeholder="Marca, modelo, ciudad…" title="Filtrar la lista (tecla /)">
           <button type="button" id="f-q-clear" class="search-clear hidden" title="Limpiar búsqueda" aria-label="Limpiar búsqueda">✕</button>
         </div>
         <div class="seg" id="f-source">
@@ -219,20 +220,11 @@
           <option value="AU">Australia / NZ</option>
           <option value="OTHER">Otros / Sin país</option>
         </select>
-        <select id="f-verdict" title="Veredicto">
-          <option value="">Todos los veredictos</option>
-          <option value="ganga">Ganga</option>
-          <option value="muy_buena">Muy buena</option>
-          <option value="buena">Buena</option>
-          <option value="precio_justo">Precio justo</option>
-          <option value="cara">Cara</option>
-          <option value="sospechosa">Sospechosa</option>
-          <option value="sin_datos">Faltan datos</option>
-        </select>
-        <select id="f-reach" title="Filtrar por tu presupuesto">
-          <option value="">Cualquier presupuesto</option>
-          <option value="cash">✓ En presupuesto</option>
-          <option value="trade">⇄ Efectivo o permuta</option>
+        <select id="f-reach" title="Según cómo la conseguirías: lo que entregas y la plata que pones">
+          <option value="">Con o sin permuta</option>
+          <option value="acepta">⇄ Aceptan permuta</option>
+          <option value="alcanza">✓ Me alcanza</option>
+          <option value="ideal">⇄ Aceptan y me alcanza</option>
         </select>
         <div class="price-range">
           <input id="f-min" type="number" placeholder="Mín $" step="10000">
@@ -267,11 +259,14 @@
             </label>
           </div>
         </details>
-        <div class="tool-actions">
-          <button id="btn-rank" class="btn">✦ Rankear pendientes</button>
-          <button id="btn-verify-top" class="btn" title="Analiza ahora las 5 más importantes de la cola, sin esperar al tope del día. Gasta cuota">Analizar 5 ahora</button>
-          <a id="btn-csv" class="btn ghost" href="/api/export.csv?scope=local" title="Se abre en Excel">⤓ CSV</a>
-        </div>
+        <details class="action-more">
+          <summary class="btn ghost" title="Más acciones" aria-label="Más acciones">⋯</summary>
+          <div class="action-menu">
+            <button type="button" id="btn-rank">✦ Rankear pendientes</button>
+            <button type="button" id="btn-verify-top" title="Analiza ahora las 5 más importantes de la cola, sin esperar al tope del día. Gasta cuota">✦ Analizar a fondo 5 ahora</button>
+            <a id="btn-csv" href="/api/export.csv?scope=local">⤓ Descargar lista para Excel</a>
+          </div>
+        </details>
       </div>
 
       <div id="active-filters" class="active-filters hidden" aria-label="Filtros activos"></div>
@@ -462,7 +457,7 @@
         <div>
           <span class="eyebrow">✦ TU COLECCIÓN</span>
           <h1>Mi setup</h1>
-          <p>Organiza tus guitarras y define qué buscas para cada rol.</p>
+          <p>Lo que tienes, qué entregarías en una permuta y qué buscas para cada rol.</p>
         </div>
       </div>
       <div class="setup-head">
@@ -470,14 +465,15 @@
         <button id="setup-photos-all" class="btn">📷 Buscar fotos</button>
         <button id="setup-value-all" class="btn primary">✦ Tasar las que faltan</button>
       </div>
-      <p class="muted" style="font-size:13px">Haz clic en cualquier guitarra para abrir su ficha completa, editar todos sus datos o elegir fotos de Reverb / tus avisos. Lo que marques «para permuta» suma a cuánto puedes comprar.</p>
+      <p class="muted" style="font-size:13px">Clic en cualquiera para ver su ficha, editarla o elegir fotos. Con lo que marques «Sí, la permuto», la app calcula qué conviene entregar por cada guitarra y cuánta plata pondrías.</p>
       <div class="roles-head">
         <h2>Mis guitarras</h2>
         <span class="muted" id="setup-count"></span>
       </div>
       <div id="setup-grid" class="setup-grid"></div>
       <form id="setup-add" class="panel setup-add">
-        <b>＋ Agregar guitarra</b>
+        <b>＋ Agregar</b>
+        <select name="tipo" aria-label="Qué es"><option value="guitarra">Guitarra</option><option value="equipo">Otro equipo</option></select>
         <input name="marca" placeholder="Marca (ej. Ibanez)" required maxlength="60">
         <input name="modelo" placeholder="Modelo (ej. GRG220DX)" required maxlength="80">
         <input name="anio" placeholder="Año (opc.)" maxlength="12" style="width:105px">
@@ -602,16 +598,17 @@
           <label>Perfil<textarea name="buyer_profile" rows="12"></textarea></label>
           <div class="row">
             <label>Efectivo máx. (CLP)<input name="budget_max_clp" type="number" step="1" min="0"></label>
-            <label>Tope con permuta (CLP, 0 = no permuto)<input name="trade_max_clp" type="number" step="1" min="0"></label>
+            <label>Tope con permuta (CLP)<input name="trade_max_clp" type="number" step="1" min="0"></label>
             <label>Ciudad Facebook<input name="fb_city" placeholder="santiago, vinadelmar, concepcion…"></label>
           </div>
+          <label class="chk"><input type="checkbox" name="trade_first"> Prefiero permutar: suben las que aceptan permuta y bajan las que piden más plata que mi efectivo máximo</label>
 
           <section class="provider-settings hidden" data-pc-preferences>
             <h3>Proveedores de IA</h3>
             <label>Modo de análisis
               <select name="llm_provider" aria-describedby="provider-mode-hint">
                 <option value="google_hybrid">Google + Claude vía Google</option>
-                <option value="smart">Inteligente · ChatGPT + Claude + Gemini</option>
+                <option value="smart">Inteligente · ChatGPT + Gemini</option>
                 <option value="google">Solo Google Gemini</option>
               </select>
             </label>
@@ -619,13 +616,14 @@
             <details id="agent-plan" class="token-box hidden">
               <summary>Qué hace cada suscripción</summary>
               <ul class="muted">
-                <li><b>Gemini</b> · filtro de avisos, portadas, observación de fotos, cuerdas, búsqueda web y precios. Respaldo: Claude y luego ChatGPT, que no busca en la web.</li>
-                <li><b>Claude</b> · evaluación con fotos, dudas puntuales y análisis a fondo, con Sonnet. Si reemplaza a Gemini en lo masivo o en internet, usa Haiku, que gasta menos. Respaldo: ChatGPT y luego Gemini.</li>
-                <li><b>ChatGPT</b> · decisión final, permutas, identificación, preguntas y recomendaciones. Respaldo: Claude y luego Gemini.</li>
+                <li><b>ChatGPT</b> · atiende todo primero. Lo masivo, la búsqueda web y los precios van con su modelo más barato; las fotos, con el mediano; la evaluación, las permutas, tus preguntas y la decisión final, con el de análisis; y el nivel de cada modelo, una sola vez, con el más capaz.</li>
+                <li><b>Gemini</b> · respaldo: entra si ChatGPT falla o le queda menos del 15 % de su cuota.</li>
+                <li><b>Claude</b> · solo si lo activas aquí abajo, y siempre al final.</li>
               </ul>
-              <p class="muted">El filtro masivo usa los modelos más baratos. Si Claude avisa que queda poca cuota, pasa a ser el último recurso.</p>
+              <p class="muted">Si las cuotas se acaban, lo que la app hace sola espera y ese último 15 % queda para lo que pidas tú. Nada se consulta dos veces si no hay novedades.</p>
             </details>
             <label class="chk"><input type="checkbox" name="prefer_claude_via_google"> Permitir Claude vía Google en decisiones clave cuando tenga cuota</label>
+            <label class="chk"><input type="checkbox" name="claude_enabled"> Usar mi suscripción de Claude como último recurso</label>
             <details class="token-box">
               <summary>Modelos de Google y tamaño de los lotes</summary>
               <div class="row">
@@ -675,14 +673,10 @@
               </div>
             </details>
             <label class="chk"><input type="checkbox" name="auto_rank"> Rankear automáticamente después de cada búsqueda</label>
-            <details class="token-box" id="legacy-box">
-              <summary>Respaldo adicional</summary>
-              <label class="chk"><input type="checkbox" name="legacy_cli_fallback"> Permitir Claude CLI independiente si se agotan las alternativas</label>
-            </details>
           </section>
 
           <h3>Piloto automático</h3>
-          <p class="muted">Con el Hub abierto: busca, filtra, rankea, y analiza a fondo unas pocas guitarras por día, de la más importante a la menos importante.</p>
+          <p class="muted">Con el Hub abierto: busca, puntúa lo nuevo, revisa las fotos de lo que promete e investiga a fondo unas pocas guitarras por día, de la más importante a la menos importante.</p>
           <label class="chk"><input type="checkbox" name="autopilot"> Activar piloto automático</label>
           <div class="row">
             <label>Repetir cada (horas)<input name="auto_refresh_hours" type="number" min="0.5" step="0.5"></label>
@@ -711,7 +705,7 @@
               <h4>Solicitudes desde el iPhone</h4>
               <p class="muted">Requieren la sincronización configurada y Guitar Hub abierto en el PC.</p>
               <label class="chk"><input type="checkbox" name="mobile_refresh_enabled"> Buscar avisos nuevos y actualizar los resultados desde este PC</label>
-              <label class="chk"><input type="checkbox" name="cloud_ai_bridge" disabled aria-describedby="bridge-hint"> Atender consultas de IA con ChatGPT o Claude desde este PC</label>
+              <label class="chk"><input type="checkbox" name="cloud_ai_bridge" disabled aria-describedby="bridge-hint"> Atender consultas de IA con ChatGPT desde este PC</label>
               <p class="muted" id="bridge-hint">Selecciona el modo Inteligente para habilitar esta opción.</p>
             </div>
           </section>
@@ -721,7 +715,7 @@
 
         <div>
           <section class="panel balance-panel hidden" id="deep-panel">
-            <h3>Análisis a fondo</h3>
+            <h3>Cómo va la revisión</h3>
             <div id="deep-status" aria-live="polite"></div>
           </section>
           <section class="panel balance-panel" id="balance-panel">
@@ -735,7 +729,7 @@
             <div id="provider-balances" aria-live="polite">
               <div class="balance-empty">Consultando cuotas…</div>
             </div>
-            <p class="balance-note">Pasa el cursor sobre cada barra para ver el uso y la próxima renovación. Codex y Antigravity informan la cuota por periodo. Claude avisa cuando queda poca.</p>
+            <p class="balance-note">Pasa el cursor sobre cada barra para ver el uso y la próxima renovación. Claude, si lo activas, solo avisa cuando queda poca.</p>
           </section>
 
           <div class="panel" id="ai-conn-panel">
@@ -763,22 +757,6 @@
             </div>
           </div>
 
-          <div class="panel" id="market-study-panel">
-            <div class="balance-heading">
-              <div>
-                <h3>📊 Estudio de mercado global</h3>
-                <p class="muted" id="market-study-meta">Diagnóstico macro, arbitraje tienda nueva vs usado y bandas reales en Chile.</p>
-              </div>
-              <div class="study-head-actions">
-                <button id="btn-market-report" class="btn ghost sm" type="button">📄 Ver diagnóstico</button>
-                <button id="btn-market-study" class="btn primary sm" type="button">✦ Actualizar estudio (IA)</button>
-              </div>
-            </div>
-            <div id="market-study-diag"></div>
-            <p class="muted" id="market-study-summary" style="font-size:12.5px;margin:8px 0">Cargando estudio de mercado…</p>
-            <div class="study-table-wrap" id="market-study-table"></div>
-          </div>
-
           <div class="panel" id="models-panel">
             <h3>Biblioteca de modelos (caché y preferencias)</h3>
             <p class="muted">Cada modelo evaluado queda memorizado en la base de datos: los nuevos avisos del mismo modelo se puntúan al instante sin gastar cuota IA, y tus notas de diseño/modelo se heredan automáticamente.</p>
@@ -796,6 +774,21 @@
             </ol>
           </div>
         </div>
+      </div>
+      <div class="panel" id="market-study-panel">
+        <div class="balance-heading">
+          <div>
+            <h3>📊 Estudio de mercado</h3>
+            <p class="muted" id="market-study-meta">Cuánto se pide en Chile por cada tipo de guitarra y dónde puedes negociar.</p>
+          </div>
+          <div class="study-head-actions">
+            <button id="btn-market-report" class="btn ghost sm" type="button">📄 Ver completo</button>
+            <button id="btn-market-study" class="btn primary sm" type="button">✦ Actualizar con IA</button>
+          </div>
+        </div>
+        <div id="market-study-diag"></div>
+        <p class="muted" id="market-study-summary" style="font-size:12.5px;margin:8px 0">Cargando estudio de mercado…</p>
+        <div class="study-table-wrap" id="market-study-table"></div>
       </div>
     </section>
   </main>

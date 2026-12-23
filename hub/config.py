@@ -36,7 +36,7 @@ APP_VERSION = (
     os.environ.get("RENDER_GIT_COMMIT")
     or os.environ.get("GITHUB_SHA")
     or os.environ.get("GUITAR_HUB_VERSION")
-    or "2026.12.19"
+    or "2026.12.22"
 )[:12]
 
 # Aliases desde configuraciones antiguas (Anthropic/Codex) hacia slugs de Google Antigravity CLI.
@@ -59,27 +59,27 @@ DEFAULT_SETTINGS: dict[str, object] = {
     ),
     "budget_max_clp": 1500000,
     "auto_explain": 0,  # análisis desarrollados que se escriben solos cada 3 horas; 0 = solo al abrir
+    "trade_first": False,  # prefiere conseguirlas en permuta: las que la aceptan suben y las que no, bajan
     "trade_max_clp": 0,  # hasta cuánto llega entregando una guitarra en parte de pago; 0 = no permuta
     "my_guitars": None,
     "my_roles": None,  # roles que buscas, en orden: cada uno con las guitarras que ya lo cubren y recomendaciones por nivel
     "fb_city": "santiago",
-    # "smart" usa Codex con la sesión de ChatGPT para análisis profundos, si lo activas en el PC.
+    # "smart" parte con ChatGPT (Codex CLI con tu sesión) y sigue con Gemini, si lo activas en el PC.
     # "google_hybrid" = Google Gemini eficiente para volumen/web/fotos + Claude vía Google para decisiones clave cuando hay cuota.
     # "google"        = 100 % modelos Google Gemini.
     "llm_provider": "google_hybrid",
     "chatgpt_enabled": False,
-    "claude_enabled": False,  # suscripción de Claude mediante la CLI `claude` de este PC, en modo "smart"
+    "claude_enabled": False,  # último recurso: tu suscripción de Claude mediante la CLI `claude` de este PC
     "cloud_ai_bridge": False,
     "mobile_refresh_enabled": False,
     "prefer_claude_via_google": True,
-    "legacy_cli_fallback": False,  # desactivado: ya no se depende de planes pagados aparte de Claude/Codex
     "quick_model": "gemini-4-hydrogen-low",  # filtro rápido (texto en lotes) y portadas (miniaturas)
     "observer_model": "gemini-4-hydrogen-medium",  # observador ciego de fotos
     "research_model": "gemini-helium-medium",  # investigador de especificaciones en internet
     "price_model": "gemini-helium-medium",  # tasador internacional en internet
     "claude_model": "gemini-helium-high",  # evaluador, análisis a fondo, contador de cuerdas y recomendaciones
     "final_model": "gemini-4-neon-high",  # orquestador final y juez de permutas (fallback Google si Claude vía Google no tiene cuota)
-    "batch_size": 12,
+    "batch_size": 20,
     "parallel": 4,
     "details_per_run": 30,
     "deep_per_day": 12,  # análisis a fondo (internet + fotos) que el piloto hace por día, de la más importante a la menos; 0 = solo al abrirlos

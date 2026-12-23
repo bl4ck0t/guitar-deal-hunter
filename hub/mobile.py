@@ -114,7 +114,7 @@ def report(lease, state, counts):
 
 
 def _run(kind, log, destination):
-    # Las búsquedas y fuentes se eligen en el PC. El servidor no puede inyectar consultas ni URLs.
+    # El pedido solo dice qué tarea correr, nunca qué buscar ni qué dirección abrir: eso sale de las búsquedas guardadas.
     if not db.get_settings().get("mobile_refresh_enabled") or kind not in _KINDS:
         raise RuntimeError("Control desde el celular desactivado.")
     if kind == "refresh":

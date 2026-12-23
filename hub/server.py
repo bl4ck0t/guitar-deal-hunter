@@ -8,6 +8,8 @@ import io
 import json
 import math
 import re
+import sys
+import time
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -18,10 +20,14 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, cloud_store, config, db, imports, jobs, market_study, misetup, photos, provider_balances, ranker, sync, trade
+from . import auth, cambios, cloud_store, config, db, deal, imports, jobs, market_study, misetup, photos, provider_balances, ranker, sync, trade
 from . import ai_bridge, mobile, scout
 from .config import PORT, STATIC_DIR
 from .scrapers import parse_capture
+
+# Leer la base suelta y vuelve a pedir el turno de Python en cada fila. Con el reparto normal (5 ms), basta una tarea de fondo calculando
+# para que la lista de guitarras pase de 0,02 s a más de 15 s y la app parezca pegada. Con turnos cortos ambas avanzan.
+sys.setswitchinterval(.0005)
 
 app = FastAPI(title="Guitar Hub", docs_url=None if config.IS_CLOUD else "/api/docs")
 # La extensión del navegador envía capturas desde su propio origen chrome-extension://
@@ -31,7 +37,7 @@ app.add_middleware(CORSMiddleware, allow_origin_regex=r"^(chrome-extension|moz-e
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 _PUBLIC_API_PATHS = {"/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/app/apk/info"}
-_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/app/apk",
+_SYNC_API_PATHS = {"/api/sync/pull", "/api/sync/push", "/api/sync/photo", "/api/app/apk",
                    "/api/sync/worker/poll", "/api/sync/worker/answer", "/api/sync/worker/report"}
 _CACHEABLE_API_PATHS = {"/api/listings", "/api/stats", "/api/setup", "/api/trades", "/api/searches", "/api/settings", "/api/models"}
 
@@ -49,6 +55,13 @@ async def protect_api_and_auth(request: Request, call_next):
         return await call_next(request)
 
     async def _serve_with_etag() -> Response:
+        start = time.monotonic()
+        resp = await _answer()
+        if request.method == "GET" and (took := time.monotonic() - start) > 5:  # queda en app.log: si la app se siente pegada, ahí está el motivo
+            print(f"{time.strftime('%d-%m %H:%M:%S')}  respuesta lenta: {path} tardó {took:.0f} s")
+        return resp
+
+    async def _answer() -> Response:
         if request.method == "GET" and path in _CACHEABLE_API_PATHS:
             # El mismo estado de SQLite sirve consultas diferentes por mercado y filtro.
             from . import radar_cache
@@ -321,6 +334,15 @@ async def api_sync_push(request: Request) -> dict:
     return sync.apply_push_payload(payload)
 
 
+@app.get("/api/sync/photo")
+def api_sync_photo(key: str) -> Response:
+    """Una foto que subiste desde el celular a Mi setup o a una permuta, para que también quede en tu PC."""
+    blob = db.get_photo_blob(key) if key.startswith(("setup:", "permuta:")) else None
+    if not blob:
+        raise HTTPException(404, "Foto no encontrada")
+    return Response(blob[0], media_type=blob[1])
+
+
 @app.post("/api/sync/now")
 def api_sync_now() -> dict:
     if config.IS_CLOUD:
@@ -498,13 +520,18 @@ def recheck_imports() -> dict:
     return _start("recheck", "Actualizar precios internacionales", lambda log: imports.recheck_all_reverb(log))
 
 
+def _detail(row: dict) -> dict:
+    """El aviso con todo lo que muestra su ficha: modelo investigado, cómo conseguirla y a cuánto comprarla."""
+    ficha = jobs.ficha_of(row.get("ai"))
+    return {**row, "trato": deal.of(row, db.get_settings()), "ficha": ficha, "buy_plan": market_study.buying_strategy(row, ficha)}
+
+
 @app.get("/api/listings/{lid}")
 def listing(lid: str) -> dict:
     row = db.get_listing(lid)
     if not row:
         raise HTTPException(404, "Aviso no encontrado")
-    ficha = jobs.ficha_of(row.get("ai"))
-    return {**row, "ficha": ficha, "buy_plan": market_study.buying_strategy(row, ficha)}
+    return _detail(row)
 
 
 class ListingPatch(BaseModel):
@@ -531,9 +558,8 @@ def patch_listing(lid: str, body: ListingPatch) -> dict:
         jobs.recompute()
     if fields:
         db.update_listing(lid, **fields)
-    row = db.get_listing(lid)
-    ficha = jobs.ficha_of(row.get("ai"))
-    return {**row, "ficha": ficha, "buy_plan": market_study.buying_strategy(row, ficha)}
+        db.mark(*(f"l:{lid}:{k}" for k in cambios.FIELDS if k in fields))
+    return _detail(db.get_listing(lid))
 
 
 @app.post("/api/listings/{lid}/reprice")
@@ -738,6 +764,8 @@ def verify_top(body: VerifyTopBody) -> dict:
         "verify",
         f"Analizar las más importantes{tag}",
         lambda log: {
+            "judged": jobs.vara.run(log),
+            "looked": jobs.revision.look(log, 2 * body.limit) if sc != "international" else 0,
             "verified": jobs.analyze_top(log, body.limit, scope=sc),
             "priced": jobs.equipo.price_top(log, scope=sc),
             "decided": jobs.equipo.decide_top(log, scope=sc),
@@ -900,6 +928,7 @@ def correct_facts(lid: str, body: Facts) -> dict:
         raise HTTPException(404, "Aviso no encontrado")
     facts = body.model_dump(exclude_none=True)
     db.update_listing(lid, seen={**(row.get("seen") or {}), **facts, "revisado": 1, "por_ti": 1})
+    db.mark(f"l:{lid}:seen")
     return _start("verify", "Evaluar con tu corrección", lambda log: {"id": lid, "score": jobs.verify_one(lid, log)["ai_score"]})
 
 
@@ -959,10 +988,8 @@ def trade_message(tid: int, body: TradeMsg) -> dict:
 
 @app.delete("/api/trades/{tid}")
 def delete_trade(tid: int) -> dict:
-    db.delete_trade(tid)
-    db.update_listing(f"permuta:{tid}", hidden=1)
-    import shutil
-    shutil.rmtree(trade.PHOTO_DIR / str(tid), ignore_errors=True)
+    trade.remove(tid)
+    db.mark(f"t:{tid}", gone=True)
     return {"ok": True}
 
 
@@ -1123,9 +1150,9 @@ def setup_recommend(body: SetupValue) -> dict:
 
 @app.post("/api/setup/tasar")
 def setup_value(body: SetupValue) -> dict:
-    n = len([g for g in misetup.guitars() if (g["id"] in body.ids if body.ids else not g.get("valor_ejemplar"))])
+    n = len([g for g in misetup.guitars() if not misetup.gear(g) and (g["id"] in body.ids if body.ids else not g.get("valor_ejemplar"))])
     if not n:
-        raise HTTPException(400, "No hay guitarras por tasar.")
+        raise HTTPException(400, "No hay guitarras por tasar. El valor de un equipo lo pones tú en su ficha.")
     return _start("setup", f"Tasando {n} guitarra{'s' if n > 1 else ''} de tu setup", lambda log: misetup.value(body.ids, log))
 
 
@@ -1143,18 +1170,25 @@ def searches() -> list[dict]:
 
 @app.post("/api/searches")
 def create_search(body: SearchBody) -> dict:
+    db.mark(f"q:{cambios.query_key(body.query)}")
     return db.save_search(body.model_dump())
 
 
 @app.put("/api/searches/{sid}")
 def update_search(sid: int, body: SearchBody) -> dict:
-    if not db.get_search(sid):
+    old = db.get_search(sid)
+    if not old:
         raise HTTPException(404)
+    if cambios.query_key(old["query"]) != cambios.query_key(body.query):
+        db.mark(f"q:{cambios.query_key(old['query'])}", gone=True)
+    db.mark(f"q:{cambios.query_key(body.query)}")
     return db.save_search(body.model_dump(), sid)
 
 
 @app.delete("/api/searches/{sid}")
 def delete_search(sid: int) -> dict:
+    if old := db.get_search(sid):
+        db.mark(f"q:{cambios.query_key(old['query'])}", gone=True)
     db.delete_search(sid)
     return {"ok": True}
 
@@ -1176,23 +1210,23 @@ def api_clear_model_preference(key: str) -> dict:
 
 @app.get("/api/settings")
 def get_settings() -> dict:
-    s = db.get_settings()
-    if config.IS_CLOUD:
-        s["cloud_sync_token"] = ""
-    return s
+    return _settings_view(db.get_settings())
+
+
+def _settings_view(s: dict) -> dict:
+    """Los ajustes como los ve la pantalla: con lo que entregas en permuta y, en la nube, sin el token."""
+    return {**s, "entregas": deal.offers(s), **({"cloud_sync_token": ""} if config.IS_CLOUD else {})}
 
 
 @app.put("/api/settings")
 def put_settings(values: dict[str, Any]) -> dict:
-    clean = dict(values)
-    if config.IS_CLOUD:
-        for k in sync._LOCAL_ONLY_SETTINGS:
-            clean.pop(k, None)
+    # El formulario manda todo: se guarda y se marca solo lo que cambiaste, así al sincronizar no pisa lo que editaste en el otro equipo.
+    old = db.get_settings()
+    clean = {k: v for k, v in values.items() if k in config.DEFAULT_SETTINGS and not sync.same(v, old.get(k)) and not (config.IS_CLOUD and k in sync._LOCAL_ONLY_SETTINGS)}
     out = db.update_settings(clean)
-    jobs.recompute()  # el presupuesto influye en la nota
-    if config.IS_CLOUD:
-        out["cloud_sync_token"] = ""
-    return out
+    db.mark(*(f"s:{k}" for k in clean if k not in sync._LOCAL_ONLY_SETTINGS))
+    jobs.recompute()  # el efectivo máximo y la prioridad a las permutas influyen en la nota
+    return _settings_view(out)
 
 
 @app.get("/api/ai/status")
@@ -1394,7 +1428,7 @@ def ml_open(body: MlBody, request: Request) -> dict:
 @app.get("/img")
 def img(u: str):
     try:
-        got = photos.fetch_cached(u)
+        got = photos.fetch_soon(u)
     except Exception:
         got = None
     if got:

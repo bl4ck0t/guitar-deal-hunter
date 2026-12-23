@@ -9,15 +9,16 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from . import cloud_store
+from . import cloud_store, config, revision
 from .config import DATA_DIR, DB_PATH, DEFAULT_SEARCHES, DEFAULT_SETTINGS
 from .photos import best
-from .relevance import classify
+from .relevance import GUITAR, classify
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 
-SCHEMA_REV = "2026-12-18-v4"
+SCHEMA_REV = "2026-12-22-v7"
+PHONE_TRADES = 100_000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS listings (
@@ -70,6 +71,11 @@ CREATE TABLE IF NOT EXISTS searches (
 CREATE TABLE IF NOT EXISTS sync_seen (
     id   TEXT PRIMARY KEY,                    -- aviso recibido del PC
     hash TEXT NOT NULL                        -- huella de lo recibido: el PC solo vuelve a subir lo que cambió
+);
+CREATE TABLE IF NOT EXISTS marks (             -- cuándo cambiaste cada cosa y qué borraste: al sincronizar gana lo más nuevo (cambios.py)
+    key  TEXT PRIMARY KEY,
+    at   TEXT NOT NULL,
+    gone INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS ai_usage (          -- consultas y tokens por día y agente
     day TEXT, task TEXT, provider TEXT, calls INTEGER DEFAULT 0, tokens_in INTEGER DEFAULT 0, tokens_out INTEGER DEFAULT 0,
@@ -223,7 +229,7 @@ def conn() -> sqlite3.Connection:
 
 def _migrate(c: sqlite3.Connection) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(listings)")}
-    for col in ("kind", "kind_user", "stage", "seen", "cover", "note_thread"):  # cover: portada (JSON); seen: observador (JSON); note_thread: foro de notas (JSON)
+    for col in ("kind", "kind_user", "stage", "seen", "cover", "note_thread", "gate"):  # cover: portada (JSON); seen: observador (JSON); note_thread: foro de notas (JSON); gate: portero
         if col not in cols:
             default = " DEFAULT '[]'" if col == "note_thread" else ""
             c.execute(f"ALTER TABLE listings ADD COLUMN {col} TEXT{default}")
@@ -257,8 +263,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         return
     # Se recalcula al cambiar versión de reglas/migración para no reescribir miles de filas en cada inicio.
     c.executemany("UPDATE listings SET kind=? WHERE id=?",
-                  [(classify(r["title"], r["description"]), r["id"])
-                   for r in c.execute("SELECT id, title, description FROM listings").fetchall()])
+                  [(kind_of(r["title"], r["description"], r["gate"]), r["id"])
+                   for r in c.execute("SELECT id, title, description, gate FROM listings").fetchall()])
     for r in c.execute("SELECT id, photos, has_detail, ai FROM listings").fetchall():
         old = json.loads(r["photos"] or "[]")
         new = best(old)
@@ -276,6 +282,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         "WHERE source='reverb' AND location='Reverb · EE. UU.' "
         "AND json_extract(attributes, '$.\"País vendedor\"') IS NULL"
     )
+    from . import migrate
+    migrate.run(c)
     c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('_schema_rev', ?)", (json.dumps(SCHEMA_REV),))
 
 
@@ -324,13 +332,9 @@ def get_settings() -> dict[str, Any]:
         out["llm_provider"] = "google_hybrid"
     for flag in ("chatgpt_enabled", "claude_enabled", "cloud_ai_bridge", "mobile_refresh_enabled"):
         out[flag] = out.get(flag) is True
-    offer = [
-        int(g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual") or 0)
-        for g in out.get("my_guitars") or []
-        if g.get("permuta") in (True, "si") and (g.get("valor_permuta") or g.get("valor_ejemplar") or g.get("valor_manual"))
-    ]
-    if offer:
-        out["trade_max_clp"] = int(out.get("budget_max_clp") or 0) + sum(offer)
+    from . import deal
+    if deal.offers(out):  # una cosa por trato: la de más valor más tu tope de efectivo
+        out["trade_max_clp"] = deal.limit(out)
         out["trade_auto"] = True
     return out
 
@@ -343,6 +347,30 @@ def update_settings(values: dict[str, Any]) -> dict[str, Any]:
                 c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, json.dumps(v)))
         _commit(c)
     return get_settings()
+
+
+# ---------------------------------------------------------------- lo que cambiaste tú (ver cambios.py)
+def mark(*keys: str, gone: bool = False) -> None:
+    if keys:
+        at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        with _lock:
+            c = conn()
+            c.executemany("INSERT OR REPLACE INTO marks(key, at, gone) VALUES (?,?,?)", [(k, at, int(gone)) for k in keys])
+            _commit(c)
+
+
+def marks() -> dict[str, list]:
+    with _lock:
+        return {r["key"]: [r["at"], r["gone"]] for r in conn().execute("SELECT key, at, gone FROM marks")}
+
+
+def adopt_marks(theirs: dict[str, list]) -> None:
+    """Después de aplicar los cambios del otro lado, se anotan sus horas para no volver a aplicarlos."""
+    with _lock:
+        c = conn()
+        c.executemany("INSERT INTO marks(key, at, gone) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET at=excluded.at, gone=excluded.gone WHERE excluded.at>marks.at",
+                      [(str(k), str(v[0]), int(bool(v[1]))) for k, v in theirs.items()])
+        _commit(c)
 
 
 # ---------------------------------------------------------------- searches
@@ -422,12 +450,29 @@ def get_trade(tid: int | None) -> dict | None:
     return json.loads(r["data"]) if r else None
 
 
+def _next_trade(c: sqlite3.Connection) -> int:
+    """Los números del celular parten en 100.000 para no chocar con los del PC. El de una permuta borrada no se repite."""
+    low, high = (PHONE_TRADES, 10 ** 9) if config.IS_CLOUD else (0, PHONE_TRADES)
+    used = c.execute("SELECT id FROM trades UNION SELECT CAST(substr(key, 3) AS INTEGER) FROM marks WHERE key LIKE 't:%' "
+                     "UNION SELECT CAST(external_id AS INTEGER) FROM listings WHERE source='permuta'").fetchall()
+    return max((r[0] for r in used if low <= r[0] < high), default=low) + 1
+
+
+def put_trade(tid: int, data: dict, at: str | None = None) -> None:
+    """Guarda una permuta que viene del otro lado, con su mismo número."""
+    with _lock:
+        c = conn()
+        c.execute("INSERT OR REPLACE INTO trades(id, data, at) VALUES (?,?,?)", (int(tid), json.dumps(data, ensure_ascii=False), at or now()))
+        _commit(c)
+
+
 def save_trade(tid: int | None, data: dict) -> int:
     with _lock:
         c = conn()
         body = json.dumps({k: v for k, v in data.items() if k != "id"}, ensure_ascii=False)
         if tid is None:
-            tid = c.execute("INSERT INTO trades(data, at) VALUES (?,?)", (body, now())).lastrowid
+            tid = _next_trade(c)
+            c.execute("INSERT INTO trades(id, data, at) VALUES (?,?,?)", (tid, body, now()))
         else:
             c.execute("UPDATE trades SET data=?, at=? WHERE id=?", (body, now(), tid))
         _commit(c)
@@ -491,7 +536,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             return get_listing(lid), True
 
         upd: dict[str, Any] = {"last_seen": ts}
-        material_changed = False
+        told = new_photos = False
         for f in ("url", "title", "location", "description", "seller", "posted_at", "currency"):
             v = item.get(f)
             if v and v != old.get(f):
@@ -499,7 +544,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
                 if f == "title" and old.get("title") and len(v) < len(old["title"]) and not item.get("has_detail"):
                     continue
                 upd[f] = v
-                material_changed |= f in ("title", "description") and not _same_text(v, old.get(f))
+                told |= f in ("title", "description") and not _same_text(v, old.get(f))
         photos = _clean_photos(item.get("photos"))
         old_photos = old.get("photos") or []
         # Al abrir el aviso llegan las fotos grandes: reemplazan a la miniatura de la búsqueda aunque sea una sola.
@@ -508,8 +553,7 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             # Compara rutas base sin query (?oh=&oe= de Facebook CDN) para no marcar ai_stale cuando solo rotan tokens.
             old_bases = {u.split("?", 1)[0] for u in old_photos}
             new_bases = {u.split("?", 1)[0] for u in photos}
-            if new_bases != old_bases and (old.get("ai") or {}).get("verified"):  # el filtro rápido solo lee texto
-                material_changed = True
+            new_photos = new_bases != old_bases
             # Si la portada elegida era la misma foto con token antiguo, actualiza su URL sin perder la portada.
             cov = old.get("cover")
             if isinstance(cov, dict) and cov.get("url"):
@@ -521,25 +565,9 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             old_attrs = old.get("attributes") or {}
             merged = {**old_attrs, **item["attributes"]}
             upd["attributes"] = json.dumps(merged, ensure_ascii=False)
-            volatile = {
-                "Vendido", "Importación", "Precio USD", "Precio USA USD", "Precio origen", "Moneda origen",
-                "Envío origen USD", "Envío USA USD", "Envío directo USD", "País vendedor", "País vendedor nombre",
-                "Origen importación", "Tienda",
-            }
-            old_sig = {k: v for k, v in old_attrs.items() if k not in volatile}
-            new_sig = {k: v for k, v in merged.items() if k not in volatile}
-            material_changed |= new_sig != old_sig
+            told |= merged != old_attrs
         if item.get("has_detail") and not old.get("has_detail"):
             upd["has_detail"] = 1
-            old_ai = old.get("ai") or {}
-            new_desc = str(upd.get("description") or item.get("description") or "").strip()
-            # No gastar cuota re-rankeando un aviso ya descartado/bajo (<45) si la página de detalle vino casi vacía.
-            worth_rerank = (
-                not old_ai
-                or not _settled(old) and (old_ai.get("verdict") == "sin_datos" or (old.get("ai_score") or 0) >= 45 or len(new_desc) >= 40)
-            )
-            if worth_rerank:
-                upd["ai_stale"] = 1  # ahora sabemos más: vale la pena re-analizar
         price = item.get("price")
         if price and price != old.get("price"):
             hist = (old.get("price_history") or []) + [{"at": ts, "price": price}]
@@ -547,15 +575,38 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
             upd["price_history"] = json.dumps(hist[-30:])
             if not (old.get("ai") or {}).get("parts"):  # con las partes ya evaluadas, jobs.recompute() ajusta la nota sin cuota
                 upd["ai_stale"] = 1
-        if material_changed and old.get("ai") and not _settled(old):
+        # Releerlo gasta cuota: solo si cuenta algo que puede cambiar su nota, o si cambiaron las fotos con que se evaluó.
+        ai = old.get("ai") or {}
+        now_row = {**old, **{k: upd[k] for k in ("title", "description") if k in upd}, "attributes": {**(old.get("attributes") or {}), **(item.get("attributes") or {})}}
+        if (told and revision.worth(old, now_row, settled=_settled(old))) or (new_photos and (ai.get("verified") or ai.get("mirada")) and not _settled(old)):
             upd["ai_stale"] = 1
         if query and query not in (old.get("queries") or []):
             upd["queries"] = json.dumps((old.get("queries") or []) + [query], ensure_ascii=False)
-        upd["kind"] = classify(upd.get("title", old["title"]), upd.get("description", old.get("description")))
+        upd["kind"] = kind_of(upd.get("title", old["title"]), upd.get("description", old.get("description")), old.get("gate"))
         sets = ", ".join(f"{k}=:{k}" for k in upd)
         c.execute(f"UPDATE listings SET {sets} WHERE id=:id", {**upd, "id": lid})
         _commit(c)
         return get_listing(lid), False
+
+
+def kind_of(title: str | None, description: str | None, gate: str | None) -> str:
+    """Qué es el aviso: si el portero ya dijo que es una guitarra, no importa que el título no lo diga."""
+    return GUITAR if gate == "si" else classify(title, description)
+
+
+def unsorted() -> list[dict]:
+    """Avisos vigentes que no se reconocieron como guitarra y que el portero no ha resuelto. Los más nuevos primero."""
+    with _lock:
+        return [_row(r) for r in conn().execute(
+            f"SELECT * FROM listings WHERE kind<>'{GUITAR}' AND kind_user IS NULL AND hidden=0 AND (gate IS NULL OR gate='abrir') "
+            f"AND source<>'permuta' AND {IS_LOCAL} AND {NOT_SOLD} ORDER BY first_seen DESC")]
+
+
+def set_gate(lid: str, word: str) -> None:
+    with _lock:
+        c = conn()
+        c.execute("UPDATE listings SET gate=?, kind=CASE WHEN ?='si' THEN 'guitarra' ELSE kind END WHERE id=?", (word, word, lid))
+        _commit(c)
 
 
 def _clean_photos(photos: Iterable[str] | None) -> list[str]:
@@ -570,8 +621,8 @@ def known_external_ids(source: str) -> set[str]:
 def _settled(row: dict) -> bool:
     """Modelo ya identificado y lejos de interesar: más texto o fotos no cambian la decisión ni justifican cuota."""
     ai = row.get("ai") or {}
-    floor = 60 if ai.get("verified") else 45  # con ficha y fotos ya revisadas hay menos que descubrir
-    return bool(ai.get("model") and ai.get("verdict") != "sin_datos" and row.get("ai_score") is not None and row["ai_score"] < floor
+    floor = 60 if ai.get("verified") else 52 if ai.get("mirada") else 45  # con ficha y fotos ya revisadas hay menos que descubrir
+    return bool(ai.get("model") and ai.get("verdict") != "sin_datos" and row.get("ai_score") is not None and float(ai.get("raw") or row["ai_score"]) < floor
                 and not row.get("favorite") and not row.get("stage"))
 
 
@@ -625,6 +676,13 @@ def sync_notes_text(thread: list[dict]) -> str:
     return "\n".join(str(e.get("text") or "").strip() for e in thread if e.get("role") == "user" and str(e.get("text") or "").strip())
 
 
+def listings_with_notes(note_ids: list[str]) -> list[str]:
+    """Avisos que tienen alguno de estos mensajes en su hilo."""
+    with _lock:
+        rows = conn().execute("SELECT id, note_thread FROM listings WHERE note_thread LIKE '%\"id\"%'").fetchall()
+    return [r["id"] for r in rows if any(f'"{n}"' in r["note_thread"] for n in note_ids)]
+
+
 def add_note_entry(lid: str, role: str, text: str, **meta: Any) -> tuple[dict | None, dict]:
     """Agrega un mensaje (usuario o respuesta breve del LLM) al foro de notas del aviso."""
     clean = str(text or "").strip()
@@ -659,10 +717,9 @@ def delete_note_entry(lid: str, note_id: str) -> dict | None:
         row = get_listing(lid)
         if not row:
             return None
-        thread = [
-            e for e in get_note_thread(row)
-            if e.get("id") != note_id and e.get("reply_to") != note_id
-        ]
+        old = get_note_thread(row)
+        thread = [e for e in old if e.get("id") != note_id and e.get("reply_to") != note_id]
+        mark(*(f"n:{e['id']}" for e in old if e.get("id") and e not in thread), gone=True)
         notes_text = sync_notes_text(thread)
         conn().execute(
             "UPDATE listings SET note_thread=?, notes=? WHERE id=?",
@@ -726,6 +783,7 @@ def remove_auto_notes_from(source_lid: str, *, exclude_ids: set[str] | None = No
                     "UPDATE listings SET note_thread=? WHERE id=?",
                     (json.dumps(kept, ensure_ascii=False), lid),
                 )
+                mark(*(f"n:{e['id']}" for e in thread if isinstance(e, dict) and e.get("id") and e not in kept), gone=True)
                 affected.append(lid)
         if affected:
             _commit(c)
@@ -894,11 +952,11 @@ def set_model_preference(
 
 
 def clear_model_preference(key: str) -> bool:
-    """Borra la preferencia guardada para un modelo en la BD."""
+    """Borra la preferencia guardada para un modelo en la BD. Devuelve si había una."""
     with _lock:
         c = conn()
         cur = c.execute(
-            "UPDATE models SET user_nota=0, user_reason='', user_discard=0, updated_at=? WHERE key=?",
+            "UPDATE models SET user_nota=0, user_reason='', user_discard=0, updated_at=? WHERE key=? AND (user_nota<>0 OR user_discard=1)",
             (now(), key),
         )
         _commit(c)
@@ -1053,7 +1111,8 @@ def list_listings(
     if max_price is not None:
         where.append("price<=?"); args.append(max_price)
     if verdict:
-        where.append("json_extract(ai, '$.verdict')=?"); args.append(verdict)
+        some = verdict.split(",")
+        where.append(f"json_extract(ai, '$.verdict') IN ({','.join('?' * len(some))})"); args += some
     order = {
         "score": "ai_score IS NULL, ai_score DESC, first_seen DESC",
         "new": "first_seen DESC",
@@ -1093,10 +1152,9 @@ def listings_to_rank(limit: int = 500, ids: list[str] | None = None, scope: str 
 def listings_missing_detail(source: str, limit: int) -> list[dict]:
     with _lock:
         return [_row(r) for r in conn().execute(
-            f"SELECT * FROM listings WHERE source=? AND has_detail=0 AND hidden=0 AND {IS_GUITAR} "
-            # Leer el detalle obliga a puntuar de nuevo (cuota): solo vale la pena en las que tienen opción.
-            "AND (favorite=1 OR ai_score + (CASE WHEN json_extract(ai,'$.verdict')='sin_datos' THEN 15 ELSE 0 END) >= 50) "
-            "ORDER BY ai_score IS NULL, ai_score + (CASE WHEN json_extract(ai,'$.verdict')='sin_datos' THEN 35 ELSE 0 END) DESC, first_seen DESC LIMIT ?", (source, limit))]
+            f"SELECT * FROM listings WHERE source=? AND has_detail=0 AND hidden=0 AND {IS_GUITAR} AND {NOT_SOLD} "
+            # Se abren todos, de a poco y primero los que prometen: leer no gasta cuota, y solo se vuelve a puntuar si cuentan algo nuevo.
+            "ORDER BY favorite DESC, ai_score IS NULL, ai_score + (CASE WHEN json_extract(ai,'$.verdict')='sin_datos' THEN 35 ELSE 0 END) DESC, first_seen DESC LIMIT ?", (source, limit))]
 
 
 def listings_to_recheck(source: str, limit: int = 35, prioritize_ids: list[str] | None = None) -> list[dict]:
@@ -1209,18 +1267,18 @@ def finalists(limit: int = 16, floor: int = 72, scope: str = "") -> list[dict]:
     with _lock:
         return [_row(r) for r in conn().execute(
             f"""SELECT * FROM listings WHERE hidden=0 AND {IS_GUITAR} AND {NOT_SOLD}{extra} AND ai_stale=0
-                AND (ai_score>=? OR favorite=1 OR json_extract(ai,'$.decision')='ver') AND json_extract(ai,'$.verified')=1
-                ORDER BY favorite DESC, json_extract(ai,'$.decision')='ver' DESC, ai_score DESC LIMIT ?""", (floor, limit))]
+                AND (COALESCE(json_extract(ai,'$.raw'), ai_score)>=? OR favorite=1 OR json_extract(ai,'$.decision')='ver') AND json_extract(ai,'$.verified')=1
+                ORDER BY favorite DESC, json_extract(ai,'$.decision')='ver' DESC, COALESCE(json_extract(ai,'$.raw'), ai_score) DESC LIMIT ?""", (floor, limit))]
 
 
-def top_unverified(limit: int, floor: int = 60, scope: str = "") -> list[dict]:
+def top_unverified(limit: int, floor: float = 60, scope: str = "") -> list[dict]:
     """Candidatas a recomendarse que aún no se han contrastado con su ficha y sus fotos, de mejor a peor."""
     sc = _scope_sql(scope)
     extra = f" AND {sc}" if sc else ""
     with _lock:
         return [_row(r) for r in conn().execute(
             f"""SELECT * FROM listings WHERE hidden=0 AND {IS_GUITAR} AND {NOT_SOLD}{extra} AND ai_stale=0
-                AND (ai_score>=? OR favorite=1) AND json_extract(ai,'$.parts') IS NOT NULL AND json_extract(ai,'$.verified') IS NULL
+                AND (COALESCE(json_extract(ai,'$.raw'), ai_score)>=? OR favorite=1) AND json_extract(ai,'$.parts') IS NOT NULL AND json_extract(ai,'$.verified') IS NULL
                 ORDER BY favorite DESC, ai_score DESC LIMIT ?""", (floor, limit))]
 
 
@@ -1255,7 +1313,13 @@ def log_deep(lid: str) -> None:
 
 def deep_today() -> int:
     with _lock:
-        return conn().execute("SELECT COUNT(*) FROM deep_log WHERE day=?", (_today(),)).fetchone()[0]
+        return conn().execute("SELECT COUNT(*) FROM deep_log WHERE day=? AND id NOT LIKE 'mirada:%'", (_today(),)).fetchone()[0]
+
+
+def looked_today() -> int:
+    """Vistazos a las fotos de hoy: se anotan en el mismo registro, con «mirada:» por delante."""
+    with _lock:
+        return conn().execute("SELECT COUNT(*) FROM deep_log WHERE day=? AND id LIKE 'mirada:%'", (_today(),)).fetchone()[0]
 
 
 def deep_recent(days: int) -> set[str]:
@@ -1274,6 +1338,12 @@ def stats(scope: str = "") -> dict:
         total = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
         by_source = {r[0]: r[1] for r in c.execute(f"SELECT source, COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} GROUP BY source")}
         ranked = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND ai IS NOT NULL AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
+        # Hasta dónde se revisó cada uno: leído completo, con sus fotos vistas y a fondo. Mercado Libre solo se lee al abrirlo en su ventana.
+        depth = dict(c.execute(f"""SELECT COUNT(CASE WHEN has_detail=1 OR TRIM(COALESCE(description,''))<>'' THEN 1 END) read,
+            COUNT(CASE WHEN json_extract(ai,'$.mirada')>0 OR json_extract(ai,'$.verified')=1 THEN 1 END) looked,
+            COUNT(CASE WHEN json_extract(ai,'$.verified')=1 THEN 1 END) deep,
+            COUNT(CASE WHEN source='mercadolibre' AND has_detail=0 AND TRIM(COALESCE(description,''))='' THEN 1 END) unread_ml
+            FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra}""").fetchone())
         pending = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND ai_stale=1 AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
         deals = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} AND json_extract(ai,'$.verdict') IN ('ganga','muy_buena') AND ai_score>=60").fetchone()[0]
         favs = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND favorite=1{extra}").fetchone()[0]
@@ -1288,7 +1358,7 @@ def stats(scope: str = "") -> dict:
         scope=scope or "all",
         by_scope={"local": local_total, "international": intl_total},
         total=total, by_source=by_source, ranked=ranked, pending=pending, deals=deals,
-        favorites=favs, discarded=discarded, dropped=dropped, tracking=tracking, last_run=last,
+        favorites=favs, discarded=discarded, dropped=dropped, tracking=tracking, last_run=last, **depth,
     )
 
 

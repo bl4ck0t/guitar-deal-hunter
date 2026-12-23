@@ -9,9 +9,9 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 
-from . import db, fichas, ranker, scoring, scout
+from . import db, fichas, ranker, revision, scoring, scout, vara
 
-FLOOR = 60  # bajo esto el puntaje rápido ya dice que no interesa: se analiza solo si lo abres
+FLOOR = 66  # ya con sus fotos vistas, desde aquí un buen precio la puede dejar entre las finalistas; bajo eso se analiza solo si la abres
 SURE = 75  # estas no esperan al día siguiente aunque se haya usado el tope
 ID_FLOOR = 60  # prioridad mínima para identificar un aviso mal descrito
 RETRY_DAYS = 3  # si un análisis no resultó, no se insiste en cada pasada
@@ -43,12 +43,6 @@ def _hours(row: dict) -> float:
         return 1e9
 
 
-def _distrusted(settings: dict, brand: str | None) -> bool:
-    """Marcas de las que tu perfil dice que tienes malas referencias."""
-    said = " ".join(s for s in re.split(r"[.\n]", str(settings.get("buyer_profile") or "")) if re.search(r"malas (?:experiencias|referencias)|no conf[ií]o", s, re.I))
-    return bool(brand and said and re.search(rf"\b{re.escape(scout._text(brand))}\b", scout._text(said)))
-
-
 def _promising(row: dict) -> bool:
     """Confirmar el modelo sirve si, siendo lo que parece, te interesaría. La nota sin el tope de «sin datos» lo dice."""
     rows = ((row.get("ai") or {}).get("breakdown") or {}).get("rows")
@@ -73,29 +67,37 @@ def importance(row: dict, kind: str, base: float, targets: dict[str, int], sheet
         extra.append((5, "bajó de precio"))
     if kind == "evaluar" and fichas.fresh(sheets.get(scoring.model_key(row.get("ai")) or "")):
         extra.append((4, "su modelo ya está investigado"))  # cuesta un tercio
-    why = max(extra, default=(0, ""))[1] or ("puntaje alto" if kind == "evaluar" else "posible ganga mal descrita" if row["scout_info"]["bargain"] else "falta confirmar el modelo")
+    why = max(extra, default=(0, ""))[1] or ("falta confirmar el modelo" if kind == "identificar" else "puntaje alto")
+    if kind == "identificar" and why == "falta confirmar el modelo" and row["scout_info"]["bargain"]:
+        why = "posible ganga mal descrita"
     return base + sum(x[0] for x in extra), why
 
 
 def order(settings: dict, scope: str = "local") -> list[dict]:
     """Toda la cola, de la más a la menos importante. Cada fila: {row, kind, points, why, sure}."""
     tried = db.deep_recent(RETRY_DAYS)
-    sheets, targets = db.get_fichas(), wanted(settings)
+    sheets, targets, doubted = db.get_fichas(), wanted(settings), vara.distrusted(settings)
     out: list[dict] = []
+
+    def seen(row: dict) -> bool:
+        """Primero el vistazo (revision.look), que cuesta cincuenta veces menos. Tus favoritas y las que sigues no esperan."""
+        return bool(row.get("favorite") or row.get("stage") or row["ai"].get("mirada") is not None or f"mirada:{row['id']}" in tried
+                    or not row.get("photos") or not db.is_local_source(row.get("source")))
     for row in db.top_unverified(500, FLOOR, scope=scope):
-        out.append({"row": row, "kind": "evaluar", "base": float(row.get("ai_score") or 0)})
+        if seen(row):
+            out.append({"row": row, "kind": "evaluar", "base": scoring.raw(row)})
     if scope != "international":
         ids = {x["row"]["id"] for x in out}
         for row in scout.queue(db.list_listings(scope="local", limit=5000), settings, 500):
             info = scout.candidate(row, settings)
-            if row["id"] not in ids and (row.get("favorite") or info["priority"] >= ID_FLOOR and _promising(row)):
+            if row["id"] not in ids and row.get("ai") and seen(row) and (row.get("favorite") or info["priority"] >= ID_FLOOR and _promising(row)):
                 # Sin modelo no hay nota: se estima cuánto promete, siempre por debajo de una que ya se sabe que calza.
                 out.append({"row": {**row, "scout_info": info}, "kind": "identificar", "base": min(72.0, 40 + info["priority"] * .3)})
     for x in out:
         x["points"], x["why"] = importance(x["row"], x["kind"], x.pop("base"), targets, sheets)
-        if _distrusted(settings, (x["row"].get("ai") or {}).get("brand")) and not x["row"].get("favorite"):
+        if doubted((x["row"].get("ai") or {}).get("brand")) and not x["row"].get("favorite"):
             x["points"] -= 15
-        x["sure"] = bool(x["row"].get("favorite")) or (x["row"].get("ai_score") or 0) >= SURE
+        x["sure"] = bool(x["row"].get("favorite")) or scoring.raw(x["row"]) >= SURE
     out.sort(key=lambda x: (-x["points"], x["row"]["id"]))
     # Varias del mismo modelo se turnan con el resto: si no, cinco iguales se llevan el día.
     count: dict[str, int] = {}
@@ -116,15 +118,15 @@ def order(settings: dict, scope: str = "local") -> list[dict]:
 
 
 def allowance(settings: dict) -> dict:
-    """Cuántas quedan hoy. Si Google no tiene cuota, internet lo paga tu plan de Claude: se hace la mitad."""
+    """Cuántas quedan hoy. Si lo tiene que pagar tu plan de Claude, se hace la mitad."""
     day, why = max(0, int(settings.get("deep_per_day") or 0)), ""
     level = ranker.web_quota(settings) if day else "ok"
     if level == "scarce":
-        day, why = math.ceil(day / 2), "Google está sin cuota, así que hoy va a media marcha para cuidar tu plan de Claude."
+        day, why = math.ceil(day / 2), "ChatGPT y Google están sin cuota, así que hoy va a media marcha para cuidar tu plan de Claude."
     elif level == "none":
-        day, why = 0, "En pausa hasta que se renueve la cuota."
+        why = "En pausa hasta que se renueve la cuota."
     used = db.deep_today()
-    return {"per_day": day, "used": used, "left": max(0, day - used), "why": why, "paused": level == "none"}
+    return {"per_day": day, "used": used, "left": 0 if level == "none" else max(0, day - used), "why": why, "paused": level == "none"}
 
 
 def plan(settings: dict, scope: str = "local", limit: int | None = None) -> dict:
@@ -135,15 +137,18 @@ def plan(settings: dict, scope: str = "local", limit: int | None = None) -> dict
     quota = allowance(settings)
     step = max(2, math.ceil(quota["per_day"] / 3))  # repartidas en el día, para que lo recién llegado también alcance cupo
     rows = queue[:min(step, quota["left"])]
-    if quota["per_day"] and quota["used"] < 2 * quota["per_day"]:
+    if quota["per_day"] and not quota["paused"] and quota["used"] < 2 * quota["per_day"]:
         rows += [x for x in queue[len(rows):] if x["sure"]][:step - len(rows)]
     return {"rows": rows, "total": len(queue), **{k: quota[k] for k in ("per_day", "used", "why")}}
 
 
 def status(settings: dict) -> dict:
     """Para mostrar en Ajustes: avance de hoy, qué viene y en qué se han ido los tokens."""
-    queue, quota = order(settings), allowance(settings)
+    queue, looks, quota = order(settings), revision.waiting(settings), allowance(settings)
     since = (datetime.now() - timedelta(days=6)).strftime("%Y-%m-%d")
-    return {**quota, "pending": len(queue),
-            "next": [{"id": x["row"]["id"], "title": (x["row"].get("ai") or {}).get("display_title") or x["row"]["title"], "why": x["why"]} for x in queue[:5]],
+    counts = db.stats("local")
+    return {**quota, "pending": len(queue), "looks": {**revision.allowance(settings), "pending": len(looks)},
+            "coverage": {k: counts[k] for k in ("total", "ranked", "read", "looked", "deep", "unread_ml")},
+            "next": [{"id": row["id"], "title": (row.get("ai") or {}).get("display_title") or row["title"], "why": why}
+                     for row, why in [*((x["row"], x["why"]) for x in queue[:3]), *((l, "revisar sus fotos") for l in looks[:5 - min(3, len(queue))])]],
             "use": db.ai_use(since)}

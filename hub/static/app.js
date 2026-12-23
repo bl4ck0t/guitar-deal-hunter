@@ -1,4 +1,4 @@
-import { TABS, BAD, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, BAD, dealOf, matchesDeal, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -7,11 +7,12 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const clp = (n) => (n == null ? "—" : new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(n));
+const mil = (n) => (Math.abs(n) >= 1e6 ? `$${(Math.abs(n) / 1e6).toLocaleString("es-CL", { maximumFractionDigits: 1 })} M` : `$${Math.round(Math.abs(n) / 1000)} mil`);
 const img = (u) => (u ? `/img?u=${encodeURIComponent(u)}` : "");
 
 const VERDICT = {
-  ganga: "Ganga", muy_buena: "Muy buena", buena: "Buena", precio_justo: "Precio justo",
-  cara: "Cara", sospechosa: "Sospechosa", sin_datos: "Faltan datos", no_es_guitarra: "No es guitarra",
+  ganga: "Ganga", muy_buena: "Muy buen precio", buena: "Buen precio", precio_justo: "Precio justo",
+  cara: "Precio alto", sospechosa: "Sospechosa", sin_datos: "Faltan datos", no_es_guitarra: "No es guitarra",
 };
 const STAGE = { interesa: "Me interesa", contactado: "Contactado", negociando: "Negociando", visita: "Visita agendada", comprada: "Comprada" };
 const SRC = {
@@ -54,8 +55,11 @@ const state = {
   baseListings: { local: null, international: null },
   detailCache: new Map(),
   noteDrafts: new Map(),
+  rawRows: [],
   visibleRows: [],
+  gridRows: [],
   gridShown: 0,
+  onPodium: new Set(),
   dedupe: localStorage.dedupe !== "0",
   importRows: [],
   importSearches: [],
@@ -166,7 +170,7 @@ function prewarmTopPhotos(rows) {
         try { await fetch(src, { credentials: "same-origin" }); } catch {}
       }
     };
-    const concurrency = state.cloud ? 3 : 4;
+    const concurrency = state.cloud ? 3 : 2; // el navegador abre 6 conexiones con el PC: deben quedar libres para lo que toques
     for (let i = 0; i < concurrency; i++) worker();
   };
   if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 2500 });
@@ -261,7 +265,7 @@ function applyRuntimeMode(info) {
     if (aiTitle) aiTitle.textContent = "IA en el celular";
     if (aiDesc) aiDesc.textContent = state.aiBridgeOnline
       ? "IA del PC disponible. Gemini puede atender otras tareas y servir de respaldo."
-      : "Gemini en la nube. Para usar ChatGPT o Claude, habilita las consultas desde el iPhone en Ajustes del PC.";
+      : "Gemini en la nube. Para usar ChatGPT, habilita las consultas desde el iPhone en Ajustes del PC.";
     const db = state.cloudDb || {};
     const dbErr = db.last_error || "";
     const dbBroken = !db.enabled || !db.ok;
@@ -374,13 +378,19 @@ function verdictChip(v) {
 }
 
 const sure = (ai) => ["alta", "media"].includes(ai?.price_basis?.certeza); // hay precios reales que respaldan el precio justo
-// El presupuesto no cambia la nota: es solo este indicador.
-function reachChip(l) {
-  const { budget_max_clp: cash = 0, trade_max_clp: trade = 0 } = state.money || {};
-  if (!cash || !(l.price >= 10000)) return "";
-  if (l.price <= cash) return `<span class="reach in" title="Hasta ${clp(cash)} en efectivo">✓ En presupuesto</span>`;
-  if (l.price <= trade && !l.ai?.parts?.sin_permuta && !isInternational(l)) return `<span class="reach mid" title="Sobre tu efectivo; alcanza entregando una guitarra">⇄ Con permuta</span>`;
-  return `<span class="reach out">Fuera de presupuesto</span>`;
+// Cómo la conseguirías: qué entregas y cuánta plata pones. Verde = acepta permuta y te alcanza.
+const swapCash = (n) => (n >= 5000 ? `+ ${mil(n)}` : n <= -5000 ? `y te dan ${mil(n)}` : "mano a mano");
+function dealChip(l) {
+  const deal = dealOf(l), cap = state.money?.budget_max_clp || 0;
+  const chip = (cls, text, title = "") => `<span class="reach ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
+  if (deal?.ofrecida) return deal.piden ? chip("mid", `⇄ Te piden tu ${deal.piden}`, `Hoy no la entregas.${deal.con ? ` Podrías ofrecerle tu ${deal.con} ${swapCash(deal.pone)}` : ""}${deal.falta ? `, que pasa tu tope por ${clp(deal.falta)}` : ""}`) : chip("in", "⇄ Te la ofrecen");
+  const over = deal?.falta ? `Pasa tu tope de efectivo por ${clp(deal.falta)}` : "";
+  if (deal?.acepta === false) return chip("out", "Solo venta", ["El vendedor no acepta permuta", over].filter(Boolean).join(". "));
+  if (deal?.con) return chip(deal.falta ? (deal.acepta ? "mid" : "out") : deal.acepta ? "in" : "maybe", `⇄ ${deal.con} ${swapCash(deal.pone)}`,
+    [deal.acepta ? "Acepta permuta" : "No dice si acepta permuta: pregúntale", over].filter(Boolean).join(". "));
+  if (deal?.acepta) return chip("in", "⇄ Acepta permuta");
+  if (!cap || !realPrice(l)) return "";
+  return l.price <= cap ? chip("in", "✓ En presupuesto", `Hasta ${clp(cap)} en efectivo`) : chip("out", "Fuera de presupuesto");
 }
 
 const abbrPriceChip = (l, interactive = false) =>
@@ -394,7 +404,7 @@ function delta(l) {
   const fair = l.ai?.fair_price_clp;
   if (!fair || !realPrice(l)) return "";
   const pct = Math.round(((l.price - fair) / fair) * 100);
-  if (Math.abs(pct) < 2) return `<span class="delta">≈ precio justo</span>`;
+  if (Math.abs(pct) < 2) return ""; // la etiqueta de precio ya lo dice
   return `<span class="delta ${pct < 0 ? "down" : "up"}">${pct > 0 ? "+" : ""}${pct}%</span>`;
 }
 
@@ -404,7 +414,7 @@ const MARKET_META = {
     eyebrow: "✦ RADAR DE GUITARRAS · CHILE",
     title: "Ofertas locales",
     sub: "Oportunidades en Chile (Facebook Marketplace, Mercado Libre y permutas) filtradas según tu setup y gustos.",
-    placeholder: "Pregunta por tus avisos locales, compara modelos o pide consejo… (Ctrl+K)",
+    placeholder: "Pregunta, compara modelos o pide consejo…",
     chips: [
       "¿Cuáles son las 3 mejores compras hoy en Chile?",
       "¿Cuál podría revender con ganancia?",
@@ -422,7 +432,7 @@ const MARKET_META = {
     eyebrow: "✦ RADAR DE GUITARRAS · TODO EL MUNDO",
     title: "Ofertas internacionales",
     sub: "Oportunidades de todo el mundo (Reverb global, Japón, Europa, Reino Unido, EE. UU. y más) con costo estimado puesto en Chile.",
-    placeholder: "Pregunta por tus avisos internacionales, compara importaciones o pide consejo… (Ctrl+K)",
+    placeholder: "Pregunta por una importación o compara…",
     chips: [
       "¿Cuáles son las 3 mejores importaciones hoy?",
       "¿Qué japonesas o europeas valen la pena traer?",
@@ -474,7 +484,6 @@ function syncMarketChrome() {
   regEl.value = f.region || "";
   $("#f-q").value = f.q || "";
   $("#f-q-clear")?.classList.toggle("hidden", !f.q);
-  $("#f-verdict").value = f.verdict || "";
   if ($("#f-reach")) $("#f-reach").value = f.reach || "";
   $("#f-min").value = f.min_price || "";
   $("#f-max").value = f.max_price || "";
@@ -545,11 +554,25 @@ function setView(v) {
   $$(".view").forEach((s) => s.classList.toggle("hidden", s.id !== (deals ? "view-deals" : `view-${v}`)));
   window.scrollTo(0, 0);
   if (deals) { syncMarketChrome(); loadDeals({ revalidate: true }); }
-  if (v === "searches") loadSearches();
-  if (v === "settings") loadSettings();
-  if (v === "imports") loadImports();
-  if (v === "trades") loadTrades();
-  if (v === "setup") loadSetup();
+  const load = { searches: loadSearches, settings: loadSettings, imports: loadImports, trades: loadTrades, setup: loadSetup }[v];
+  if (load) announce(v, load());
+}
+
+// La pestaña que todavía espera sus datos lo dice, y si no llegan también: vacía parece que la app se pegó.
+function announce(v, loading) {
+  const heading = $(`#view-${v} .page-heading`);
+  let note = $(".view-note", heading);
+  if (!note) {
+    note = document.createElement("div");
+    note.className = "view-note";
+    note.setAttribute("role", "status");
+    heading.append(note);
+  }
+  const turn = note.turn = (note.turn || 0) + 1;
+  const say = (text) => { if (note.turn === turn) note.textContent = text; };
+  const slow = setTimeout(() => say("Cargando…"), 400);
+  loading.then(() => say(""), () => say("No se pudo cargar. Abre otra vez esta pestaña para reintentar."))
+    .finally(() => clearTimeout(slow));
 }
 
 // ------------------------------------------------------------------ pestañas del ranking
@@ -574,21 +597,37 @@ function tabHint(k) {
 
 const listingBrand = (l) => String(l?.brand || "").trim();
 
-function matchesReach(l, reach) {
-  if (!reach) return true;
-  const { budget_max_clp: cash = 0, trade_max_clp: trade = 0 } = state.money || {};
-  if (!cash) return true;
-  if (!realPrice(l)) return false;
-  if (reach === "cash") return l.price <= cash;
-  if (reach === "trade") return l.price <= cash || (l.price <= trade && !l.ai?.parts?.sin_permuta && !isInternational(l));
-  return true;
-}
+const DEALS = { acepta: "⇄ Aceptan permuta", alcanza: "✓ Me alcanza", ideal: "⇄ Aceptan y me alcanza" };
+const matchesReach = (l, want) => matchesDeal(l, want, state.money?.budget_max_clp);
 
-function brandRows() {
+function brandRows(rows = state.listings) {
   const b = state.filters.brand;
   const r = state.filters.reach;
-  if (!b && !r) return state.listings;
-  return state.listings.filter((l) => (!b || listingBrand(l) === b) && matchesReach(l, r));
+  if (!b && !r) return rows;
+  return rows.filter((l) => (!b || listingBrand(l) === b) && matchesReach(l, r));
+}
+
+// Juicio del precio: se pueden marcar varios. El número es cuántas hay en la pestaña, con los demás filtros puestos.
+const PRICE_KEYS = ["ganga", "muy_buena", "buena", "precio_justo", "cara", "sospechosa", "sin_datos"];
+const pricesOn = () => new Set((state.filters.verdict || "").split(",").filter(Boolean));
+function renderPriceChips() {
+  const box = $("#price-chips"), on = pricesOn();
+  box.classList.toggle("hidden", Boolean(state.filters.discarded));
+  const rows = brandRows(applyClientFilters(state.rawRows, { ...state.filters, verdict: "", sort: "new" }, state.market));
+  const chips = PRICE_KEYS.map((key) => {
+    const n = tabCount(rows.filter((l) => l.ai?.verdict === key), state.tab, groupTwins());
+    if (!n && !on.has(key) && ["sospechosa", "sin_datos"].includes(key)) return "";
+    return `<button type="button" class="price-chip p-${key}${on.has(key) ? " on" : ""}" data-price="${key}" aria-pressed="${on.has(key)}" ${n || on.has(key) ? "" : "disabled"}>${esc(VERDICT[key])} <b>${n}</b></button>`;
+  }).join("");
+  box.innerHTML = chips + (on.size ? `<button type="button" class="price-clear" data-price="">✕ Todos los precios</button>` : "");
+}
+
+function togglePrice(key) {
+  const on = pricesOn();
+  if (!key) on.clear(); else if (!on.delete(key)) on.add(key);
+  state.filters.verdict = PRICE_KEYS.filter((k) => on.has(k)).join(",");
+  state.listings = applyClientFilters(state.rawRows, state.filters, state.market);
+  renderDeals();
 }
 
 function renderBrandSelect() {
@@ -617,7 +656,7 @@ function renderBrandSelect() {
   const askInput = $("#ask-q");
   if (askInput) {
     askInput.placeholder = cur
-      ? `Pregunta por tus avisos de ${cur}, compara modelos o pide consejo… (Ctrl+K)`
+      ? `Pregunta por tus avisos de ${cur}…`
       : (MARKET_META[state.market]?.placeholder || askInput.placeholder);
   }
   updateCsvHref();
@@ -641,12 +680,10 @@ function renderActiveFilters() {
   if (!bar) return;
   const chips = [];
   if (f.brand) chips.push(["brand", `Marca: ${f.brand}`]);
-  if (f.reach === "cash") chips.push(["reach", "✓ En presupuesto"]);
-  if (f.reach === "trade") chips.push(["reach", "⇄ Efectivo o permuta"]);
+  if (DEALS[f.reach]) chips.push(["reach", DEALS[f.reach]]);
   if (f.q) chips.push(["q", `Búsqueda: «${f.q}»`]);
   if (f.source) chips.push(["source", `Fuente: ${SRC[f.source]?.[1] || f.source}`]);
   if (f.region && state.market === "international") chips.push(["region", `Región: ${f.region}`]);
-  if (f.verdict) chips.push(["verdict", `Veredicto: ${VERDICT[f.verdict] || f.verdict}`]);
   if (f.min_price) chips.push(["min_price", `Desde ${clp(Number(f.min_price))}`]);
   if (f.max_price) chips.push(["max_price", `Hasta ${clp(Number(f.max_price))}`]);
   if (f.favorites) chips.push(["favorites", "★ Favoritos"]);
@@ -704,7 +741,7 @@ function renderTabs() {
     if (rect.left < bounds.left) nav.scrollLeft += rect.left - bounds.left;
     else if (rect.right > bounds.right) nav.scrollLeft += rect.right - bounds.right;
   }
-  const brandPrefix = state.filters.brand ? `Solo ${state.filters.brand} · ` : "";
+  const brandPrefix = [state.filters.brand && `Solo ${state.filters.brand}`, state.market === "international" && "Internacional"].filter(Boolean).map((x) => `${x} · `).join("");
   $("#rank-hint").textContent = off
     ? `${brandPrefix}Viendo los descartados por el filtro de guitarras eléctricas.`
     : `${brandPrefix}${tabHint(state.tab)}`;
@@ -712,15 +749,12 @@ function renderTabs() {
 
 function renderScout() {
   const rows = rankedRows(brandRows(), "descubrir", {}, true);
-  const active = state.tab === "descubrir" || state.tab === "revisar";
-  const show = state.market === "local" && !state.filters.discarded && rows.length && (active || state.tab === "para_mi");
+  const show = state.market === "local" && !state.filters.discarded && rows.length && ["descubrir", "revisar"].includes(state.tab);
   $("#scout-bar").classList.toggle("hidden", !show);
   if (!show) return;
   const low = rows.filter((l) => l.scout.bargain).length;
   $("#scout-title").textContent = "Por descubrir · " + rows.length + (low ? " · " + low + " con precio bajo" : "");
   $("#scout-preview").textContent = rows.slice(0, 3).map((l) => displayTitle(l)).join("   ·   ");
-  $("#scout-open").classList.toggle("hidden", state.tab === "descubrir");
-  $("#scout-run").classList.toggle("hidden", !active);
   $("#scout-run").textContent = state.cloud ? "Investigar en PC" : "Investigar candidatas";
   $("#scout-run").title = "Revisa una tanda del radar local según tu presupuesto y las pistas disponibles. Puede usar cuota de IA.";
 }
@@ -736,7 +770,7 @@ function identificationHTML(ai) {
     + "<small>" + esc(r.llm) + " · " + Number(r.photos || 0) + " fotos nítidas · certeza " + esc(r.certeza) + "</small></section>";
 }
 
-function renderDeals() { renderBrandSelect(); renderActiveFilters(); renderTabs(); renderScout(); renderPodium(); renderGrid(); }
+function renderDeals() { renderBrandSelect(); renderActiveFilters(); renderTabs(); renderPriceChips(); renderScout(); renderPodium(); renderGrid(); }
 
 // ------------------------------------------------------------------ ofertas
 function renderStatsData(s, scope = state.market) {
@@ -744,24 +778,14 @@ function renderStatsData(s, scope = state.market) {
   const lc = $("#count-local"), ic = $("#count-international");
   if (lc) lc.textContent = s.by_scope?.local ?? "";
   if (ic) ic.textContent = s.by_scope?.international ?? "";
-  let totalSub;
-  if (scope === "local") {
-    const fb = s.by_source?.facebook || 0, ml = s.by_source?.mercadolibre || 0, pm = s.by_source?.permuta || 0;
-    totalSub = `Avisos locales · ${fb} FB / ${ml} ML${pm ? ` / ${pm} permuta${pm === 1 ? "" : "s"}` : ""}`;
-  } else {
-    const parts = Object.entries(s.by_source || {})
-      .filter(([, n]) => n > 0)
-      .sort((a, b) => b[1] - a[1])
-      .map(([src, n]) => `${n} ${SRC[src]?.[1] || src}`);
-    totalSub = `Avisos internacionales${parts.length ? ` · ${parts.slice(0, 4).join(" / ")}${parts.length > 4 ? " …" : ""}` : ""}`;
-  }
-  const lastLabel = scope === "international" ? "Última captura" : "Última búsqueda";
+  const parts = Object.entries(s.by_source || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1])
+    .map(([src, n]) => `${n} ${SRC[src]?.[1] || src}`);
+  const num = (n) => Number(n || 0).toLocaleString("es-CL");
   $("#stats").innerHTML = `
-    <div class="stat clickable" data-stat-act="all" title="Mostrar todos los avisos sin filtros"><div class="v">${s.total}</div><div class="l">${esc(totalSub)}</div></div>
-    <div class="stat"><div class="v">${s.ranked}</div><div class="l">Avisos analizados</div></div>
-    <div class="stat hl clickable" data-stat-act="deals" title="Avisos ≥60 pts con descuento comprobado por precios reales (certeza alta o media)"><div class="v">${s.deals}</div><div class="l">Buen precio comprobado</div></div>
-    <div class="stat clickable${state.filters.favorites ? " active" : ""}" data-stat-act="fav" title="Filtrar solo tus favoritos"><div class="v">${s.favorites}</div><div class="l">Favoritos</div></div>
-    <div class="stat"><div class="v" style="font-size:18px;padding-top:6px">${s.last_run ? timeAgo(s.last_run) : "nunca"}</div><div class="l">${lastLabel}</div></div>`;
+    <button type="button" class="stat" data-stat-act="all" title="${esc(parts.join(" · "))}. Clic: ver todos, sin filtros"><b>${num(s.total)}</b> avisos vigentes</button>
+    <span class="stat" title="Todos parten con una nota según su texto. Después, de a poco y por importancia, se revisan las fotos y se investigan a fondo"><b>${num(s.ranked)}</b> con nota${scope === "local" ? ` · <b>${num(s.looked)}</b> con fotos revisadas · <b>${num(s.deep)}</b> a fondo` : ""}</span>
+    <button type="button" class="stat${state.filters.favorites ? " active" : ""}" data-stat-act="fav" title="Ver solo tus favoritos"><b>${num(s.favorites)}</b> favorito${s.favorites === 1 ? "" : "s"}</button>
+    <span class="stat">${scope === "international" ? "Última captura" : "Última búsqueda"} <b>${s.last_run ? timeAgo(s.last_run) : "nunca"}</b></span>`;
   const btn = $("#btn-rank");
   btn.textContent = s.pending ? `✦ Rankear pendientes (${s.pending})` : "✦ Todo rankeado";
   btn.disabled = !s.pending || state.jobRunning;
@@ -813,6 +837,7 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const changed = query !== rankingQuery;
   rankingQuery = query;
   const paint = (rows) => {
+    state.rawRows = rows;
     state.listings = applyClientFilters(rows, state.filters, scope);
     renderDeals();
   };
@@ -1098,42 +1123,30 @@ function fxChip(l) {
 
 function renderPodium() {
   const f = state.filters;
-  const filtered = f.q || f.source || f.region || f.verdict || f.min_price || f.max_price || f.favorites || f.hidden || f.discarded || f.dropped || f.stage;
-  // El podio conserva el criterio de la pestaña aunque el usuario ordene la grilla por precio.
-  const rows = rankedRows(brandRows(), state.tab, { ...f, sort: "score" }, true)
-    .filter((l) => l.ai && !BAD.includes(l.ai.verdict));
-  const top = rows.filter((l) => state.tab === "bajaron" || l.ai.verdict !== "cara");
-  if ((state.market === "international" && top.length < 3) || (f.brand && top.length === 0)) {
-    top.push(...rows.filter((l) => l.ai.verdict === "cara" && (f.brand || l.ai_score >= 60)));
-  }
-  top.length = Math.min(3, top.length);
-  const marketTag = state.market === "international" ? "Internacional" : "Chile";
-  const scopeLabel = f.brand ? `${f.brand} · ${marketTag}` : marketTag;
-  $("#podium-wrap").classList.toggle("hidden", Boolean(filtered) || top.length === 0 || state.tab === "revisar" || state.tab === "descubrir");
-  $("#podium-title").textContent = state.tab === "gangas"
-    ? `Gangas destacadas · ${scopeLabel}`
-    : state.tab === "bajaron"
-      ? `Mayores rebajas recientes · ${scopeLabel}`
-      : `Selección de Guitar Hub · ${scopeLabel}`;
-  $("#podium-subtitle").textContent = state.tab === "gangas"
-    ? "Primero las comprobadas, ordenadas por descuento"
-    : state.tab === "bajaron"
-      ? "Ordenadas por porcentaje de rebaja desde la última revisión"
-      : state.tab === "para_mi" ? "Prioridad a tus permutas y a las recomendaciones finales"
-      : ["permuta", "todas"].includes(state.tab) ? "Primero tus permutas, luego las de mayor puntaje"
-      : "Ordenadas por puntaje";
+  const filtered = f.q || f.source || f.region || f.min_price || f.max_price || f.favorites || f.hidden || f.discarded || f.dropped || f.stage;
+  // Las tres primeras de la misma lista que sigue abajo, aunque la grilla se ordene por precio.
+  const top = rankedRows(brandRows(), state.tab, { ...f, sort: "score" }, groupTwins())
+    .filter((l) => l.ai && !BAD.includes(l.ai.verdict)).slice(0, 3);
+  const show = !filtered && top.length > 0 && state.tab !== "revisar" && state.tab !== "descubrir";
+  $("#podium-wrap").classList.toggle("hidden", !show);
+  // La grilla sigue desde la cuarta: así ninguna sale dos veces.
+  state.onPodium = new Set(show && (!f.sort || f.sort === "score") ? top.map((l) => l.id) : []);
+  $("#podium-title").textContent = f.discarded ? "Descartados" : state.tab === "para_mi" ? "Las mejores para ti" : TABS[state.tab][0];
   $("#podium").innerHTML = top.map((l, i) => podHTML(l, `#${i + 1}`)).join("");
 }
+
+// Qué guitarra es lo cuenta la IA; para qué rol te sirve lo pone el programa, con la misma vara para todas. Si ya se analizó a fondo, su análisis lo explica.
+const gist = (ai) => [ai.headline || ai.summary, ai.verified ? "" : ai.level?.sirve].filter(Boolean).join(" ");
 
 const podHTML = (l, tag) => `
     <article class="pod" data-id="${esc(l.id)}">
       <span class="pod-rank">${esc(tag)}</span>
       <div class="pod-photo"><div class="noimg">🎸</div>${l.photos?.[0] ? framed(l.photos[0]) : ""}</div>
       <div class="pod-body">
-        <div style="display:flex;align-items:center;gap:10px">${ring(l.ai_score)}${verdictChip(l.ai.verdict)}</div>
+        <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
-        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${delta(l)}${reachChip(l)}</div>
-        <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(llmName(l.ai))}: ${DECISION[l.ai.decision][0].toLowerCase()}.</b> ${esc(l.ai.decision_why || "")}` : esc(l.ai.headline || l.ai.summary || "")}</div>
+        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l.ai.verdict)}${delta(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
+        <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
       </div>
     </article>`;
 
@@ -1143,7 +1156,13 @@ const framed = (url, lazy = true) => {
   return `<div class="frame"><img class="frame-bg" aria-hidden="true" ${attrs} onerror="this.remove()"><img class="frame-img" ${attrs} onerror="this.parentNode.remove()"></div>`;
 };
 
-const DECISION = { ver: ["Vale la pena verla"], preguntar: ["Pregunta antes"], pasar: ["Mejor pasar"] };
+const DECISION = { ver: ["Vale la pena verla", "★ ", "yes"], preguntar: ["Pregunta antes", "", "maybe"], pasar: ["Mejor pasar", "", ""] };
+// Cuánto se ha revisado este aviso. Lo que falta se hace solo, de la más importante a la menos.
+function checkedChip(ai, score) {
+  if (ai.verified) return `<span class="ver yes" title="Contrastada con datos investigados en internet y sus fotos">✓ Analizada a fondo</span>`;
+  if (ai.mirada) return `<span class="ver" title="Modelo, estado y fotos revisados. Falta investigarla a fondo">✓ Fotos revisadas</span>`;
+  return score >= 60 ? `<span class="ver" title="Nota preliminar, solo con el texto del aviso">Preliminar</span>` : "";
+}
 const llmName = (ai) => (ai.decided_by || ai.llm || "Guitar Hub").replace(/^./, (c) => c.toUpperCase());
 
 function twinBadge(l) {
@@ -1190,11 +1209,11 @@ function cardHTML(l) {
     <div class="card-body">
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
-      ${ai ? verdictChip(ai.verdict) : `<span class="pending">Pendiente de análisis</span>`}
+      ${ai ? `<div class="chip-row">${verdictChip(ai.verdict)}${dealChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
-        <span class="price">${clp(l.price)}</span>${abbrPriceChip(l)}${fxChip(l)}${delta(l)}${reachChip(l)}
+        <span class="price">${clp(l.price)}</span>${abbrPriceChip(l)}${fxChip(l)}${delta(l)}
       </div>
       <div class="card-meta-row">
         ${ai?.fair_price_clp ? (() => {
@@ -1206,9 +1225,9 @@ function cardHTML(l) {
           const tip = tipParts.length ? ` title="${esc(tipParts.join(" · "))}"` : "";
           return `<span class="fair"${tip}>${isLanded ? "justo imp." : "justo"} ${clp(ai.fair_price_clp)}${sure(ai) ? "" : " · est."}</span>`;
         })() : ""}
-        ${ai && DECISION[ai.decision] ? `<span class="ver yes" title="${esc(`${llmName(ai)}: ${ai.decision_why || ""}`)}">★ ${esc(DECISION[ai.decision][0])}</span>` : ai && (l.ai_score || 0) >= 60 ? (ai.verified ? `<span class="ver yes" title="Contrastada con datos investigados en internet y sus fotos">✓ Verificada</span>` : `<span class="ver" title="Nota preliminar, solo con el texto del aviso">Preliminar</span>`) : ""}
+        ${ai && DECISION[ai.decision] ? `<span class="ver ${DECISION[ai.decision][2]}" title="${esc(`${llmName(ai)}: ${ai.decision_why || ""}`)}">${DECISION[ai.decision][1]}${esc(DECISION[ai.decision][0])}</span>` : ai ? checkedChip(ai, l.ai_score || 0) : ""}
       </div>
-      ${ai ? `<div class="card-sum">${esc(ai.headline || ai.summary)}</div>` : ""}
+      ${ai ? `<div class="card-sum">${esc(gist(ai))}</div>` : ""}
       <div class="card-foot"><span>${isInternational(l) ? "🌍" : "📍"} ${esc(l.location || "Sin ubicación")}</span><span>${timeAgo(l.posted_at || l.first_seen)}</span></div>
     </div>
   </article>`;
@@ -1220,7 +1239,7 @@ function ensureGridObserver() {
   const more = $("#grid-more");
   if (!more) return;
   _gridObserver = new IntersectionObserver((entries) => {
-    if (entries.some((e) => e.isIntersecting) && state.gridShown < state.visibleRows.length) {
+    if (entries.some((e) => e.isIntersecting) && state.gridShown < state.gridRows.length) {
       appendGridBatch();
     }
   }, { rootMargin: "420px" });
@@ -1229,7 +1248,7 @@ function ensureGridObserver() {
 
 function appendGridBatch() {
   const grid = $("#grid");
-  const rows = state.visibleRows;
+  const rows = state.gridRows;
   if (!grid || state.gridShown >= rows.length) return;
   const slice = rows.slice(state.gridShown, state.gridShown + GRID_BATCH);
   grid.insertAdjacentHTML("beforeend", slice.map(cardHTML).join(""));
@@ -1240,7 +1259,7 @@ function appendGridBatch() {
 function updateGridMore() {
   const more = $("#grid-more");
   if (!more) return;
-  const total = state.visibleRows.length;
+  const total = state.gridRows.length;
   const left = total - state.gridShown;
   more.classList.toggle("hidden", left <= 0);
   if (left > 0) {
@@ -1252,14 +1271,15 @@ function updateGridMore() {
 function renderGrid() {
   const grid = $("#grid");
   const rows = visible();
-  state.visibleRows = rows;
   state.gridShown = 0;
+  state.visibleRows = rows; // el detalle se recorre completo, podio incluido
+  state.gridRows = rows.filter((l) => !state.onPodium.has(l.id));
   grid.innerHTML = "";
   appendGridBatch();
+  updateGridMore();
   ensureGridObserver();
   const empty = $("#empty");
   if (rows.length) return empty.classList.add("hidden");
-  updateGridMore();
   empty.classList.remove("hidden");
   const anyFilter = Object.entries(state.filters).some(([k, v]) => k !== "sort" && v);
   const brand = state.filters.brand;
@@ -1271,6 +1291,12 @@ function renderGrid() {
         ${brandTotal && state.tab !== "todas" ? `<button type="button" class="btn primary" data-goto-tab="todas">Ver todas las ${esc(brand)} (${brandTotal})</button>` : ""}
         <button type="button" class="btn ghost" data-clear-brand>Ver todas las marcas</button>
       </p>`;
+    return;
+  }
+  if (state.filters.verdict) {
+    empty.innerHTML = `<div class="big">🎸</div><h3>Ninguna con ese precio aquí</h3>
+      <p>Prueba con otro precio o en la pestaña «Todas».</p>
+      <p style="margin-top:12px"><button type="button" class="btn primary" data-price="">Ver todos los precios</button></p>`;
     return;
   }
   if (state.listings.length) {
@@ -1379,8 +1405,10 @@ async function setStage(stage) {
 
 async function notifyDeals(since) {
   if (localStorage.notify !== "1" || !("Notification" in window) || Notification.permission !== "granted") return;
-  const rows = await api("/api/listings?sort=score&limit=50");
-  const fresh = rows.filter((l) => l.first_seen >= since && (l.ai?.score >= 80 || (["ganga", "muy_buena"].includes(l.ai?.verdict) && l.ai.score >= 65))); // barata pero fuera de tu perfil: no avisar
+  const rows = await api("/api/listings?scope=local&sort=new&limit=200");
+  const good = (l) => ["ganga", "muy_buena"].includes(l.ai?.verdict) || (dealOf(l)?.acepta && !dealOf(l).falta && !dealOf(l).piden);
+  const fresh = rows.filter((l) => isGuitar(l) && l.first_seen >= since && (l.ai_score >= 80 || (l.ai_score >= 65 && good(l)))) // barata pero fuera de lo que buscas: no avisar
+    .sort((a, b) => b.ai_score - a.ai_score);
   if (!fresh.length) return;
   const n = new Notification(fresh.length === 1 ? "🎸 Nueva oportunidad" : `🎸 ${fresh.length} nuevas oportunidades`,
     { body: fresh.slice(0, 3).map((l) => `${clp(l.price)} · ${l.title}`).join("\n") });
@@ -1411,15 +1439,14 @@ function updateProviderControls() {
   const smart = mode === "smart";
   fields.prefer_claude_via_google.closest("label").classList.toggle("hidden", mode === "google");
   $("#provider-mode-hint").textContent = smart
-    ? "Cada agente parte con la suscripción que más le conviene y pasa a otra si falta cuota. Los avisos, sus fotos y tus preferencias se envían a ChatGPT, Claude y Google con las sesiones de este PC."
+    ? "Parte con ChatGPT y pasa a Gemini si falta cuota. Los avisos, sus fotos y tus preferencias se envían a esos servicios con las sesiones de este PC."
     : mode === "google" ? "Usa Gemini a través de Antigravity en este PC."
     : "Gemini filtra avisos y analiza fotos. Puedes incluir Claude en las decisiones finales con la cuota de tu plan Google.";
   $("#agent-plan").classList.toggle("hidden", !smart);
-  $("#legacy-box").classList.toggle("hidden", smart);
   fields.cloud_ai_bridge.disabled = !smart;
   if (!smart) fields.cloud_ai_bridge.checked = false;
   $("#bridge-hint").textContent = smart
-    ? "Las consultas compatibles pasan por tu servidor y este PC antes de llegar a ChatGPT o Claude. Las sesiones se quedan en el PC."
+    ? "Las consultas compatibles pasan por tu servidor y este PC antes de llegar a ChatGPT. La sesión se queda en el PC."
     : "Selecciona el modo Inteligente para habilitar esta opción.";
 }
 
@@ -1439,7 +1466,7 @@ function updateAiBadges(settings, balances) {
   const cloud = state.cloud;
   const claude = settings?.llm_provider === "google_hybrid" && settings.prefer_claude_via_google;
   const label = cloud ? (state.aiBridgeOnline ? "IA del PC disponible" : "Gemini · Nube")
-    : smart ? "Auto · ChatGPT + Claude + Gemini" : claude ? "Auto · Google + Claude" : "Gemini · Auto";
+    : smart ? "Auto · ChatGPT + Gemini" : claude ? "Auto · Google + Claude" : "Gemini · Auto";
   $("#ask-model-label").textContent = label;
   $("#trade-model-label").textContent = label;
   const windows = quotaWindows(smart ? codexBalance(balances) : balances?.gemini);
@@ -1535,7 +1562,7 @@ function analysisHTML(l) {
   if (status === "cargando") return `<p class="muted" style="margin:6px 0"><span class="spinner"></span> ${l.ai?.verified ? "Redactando análisis…" : "Investigando modelo y revisando fotos…"}</p>`;
   if (status) return `<p class="err-text">${esc(status)}</p><button class="btn sm" data-act="explain">Reintentar</button>`;
   if (l.ai && l.ai.verdict !== "no_es_guitarra") return `<div class="ana-empty">
-    <p class="muted" style="margin:0;font-size:12.5px">${l.ai.verified ? "Análisis desarrollado bajo demanda (queda guardado)." : "Nota preliminar: pulsa para revisar fotos, investigar el modelo y redactar el análisis completo."}</p>
+    <p class="muted" style="margin:0;font-size:12.5px">${l.ai.verified ? "El análisis escrito se hace cuando lo pides y queda guardado." : l.ai.mirada ? "Modelo y fotos ya revisados. Falta investigarla a fondo: pulsa si no quieres esperar su turno." : "Nota preliminar: pulsa para revisar fotos, investigar el modelo y redactar el análisis completo."}</p>
     <button class="btn sm" data-act="explain">✦ Analizar a fondo</button>
   </div>`;
   return "";
@@ -1553,15 +1580,38 @@ function closeModal() {
   state.current = null;
 }
 
+// Cada forma de conseguirla: una cosa tuya más plata. La destacada es la que deja la menor diferencia.
+function dealHTML(l) {
+  const deal = dealOf(l), { budget_max_clp: cap = 0, entregas: mine = [] } = state.money || {};
+  if (!deal) return "";
+  const says = deal.ofrecida ? (deal.piden ? ["mid", `Te la ofrecen por tu ${deal.piden}, que hoy no entregas`] : ["in", "Te la ofrecen en permuta"])
+    : deal.acepta ? ["in", "Acepta permuta"] : deal.acepta === false ? ["out", "Solo venta"] : ["maybe", "No dice si acepta permuta: pregúntale"];
+  const way = (name, value, cash, best) => {
+    const over = cap && cash > cap ? cash - cap : 0;
+    return `<li class="${best ? "best" : ""}${over ? " over" : ""}"><span><b>${esc(name)}</b>${value ? `<small>${clp(value)}</small>` : ""}</span>
+      <span><b>${value ? (cash >= 5000 ? `+ ${clp(cash)}` : cash <= -5000 ? `te dan ${clp(-cash)}` : "mano a mano") : clp(cash)}</b><small>${over ? `pasa tu tope por ${clp(over)}` : "te alcanza"}</small></span></li>`;
+  };
+  const known = (!deal.ofrecida || deal.piden) && realPrice(l); // si te piden algo que no entregas, esto es lo que podrías ofrecer
+  // Si lo tuyo vale mucho más que la guitarra, nadie te va a pagar la diferencia: esa opción no se muestra.
+  const ways = known && deal.acepta !== false ? mine.filter((x) => x.short === deal.con || l.price - x.value > -0.5 * l.price)
+    .map((x) => way(`Tu ${x.name}`, x.value, l.price - x.value, x.short === deal.con)) : [];
+  if (known && (deal.acepta === false || (cap && l.price <= cap))) ways.push(way("Solo con plata", 0, l.price, false));
+  return `<section class="deal-box"><h4>Cómo la consigues</h4><span class="reach ${says[0]}">${esc(says[1])}</span>
+    ${ways.length ? `<ul>${ways.join("")}</ul>` : ""}
+    ${deal.ofrecida || realPrice(l) ? "" : "<p>El aviso no tiene un precio real: pregúntale cuánto pide.</p>"}
+    ${deal.pide ? `<p>Según el aviso, recibe: «${esc(deal.pide)}»</p>` : ""}</section>`;
+}
+
 // Por qué tiene esa nota: cada parte y cuánto sumó.
-function breakdownHTML(b) {
+function breakdownHTML(ai) {
+  const b = ai?.breakdown;
   if (!b) return "";
   const n = (v) => String(Math.round(v));
-  return `<div class="why"><h4>De dónde sale la nota</h4>
+  return `<details class="modal-acc"><summary><span>De dónde sale la nota</span><small class="muted">${Math.round(ai.score)} puntos</small></summary><div class="modal-acc-body"><div class="why">
     ${b.rows.map(([name, v, max]) => `<div class="why-row"><span>${esc(name)}</span><div class="why-bar"><i style="width:${(v / max) * 100}%"></i></div><b>${n(v)}<small>/${max}</small></b></div>`).join("")}
     ${b.extra.map(([name, v]) => `<div class="why-row extra ${v < 0 ? "neg" : "pos"}"><span>${esc(name)}</span><b>${v > 0 ? "+" : "−"}${n(Math.abs(v))}</b></div>`).join("")}
-    ${b.cap != null ? `<div class="why-row extra neg"><span>Tope para este caso (tu perfil o falta de datos)</span><b>máx. ${n(b.cap)}</b></div>` : ""}
-  </div>`;
+    ${b.cap != null ? `<div class="why-row extra neg"><span>${esc(b.cap_why || "Según tu perfil o falta de datos")}</span><b>máx. ${n(b.cap)}</b></div>` : ""}
+  </div></div></details>`;
 }
 
 const seenText = (s) => s ? [s.cuerdas && `${s.cuerdas} cuerdas`, s.puente && `puente ${s.puente}`, s.mastil && `mástil ${s.mastil}`, s.pastillas, s.danos].filter(Boolean).join(" · ") : "";
@@ -1582,16 +1632,20 @@ function teamHTML(l) {
   if ("ok" in f) rows.push(["Investigador", f.ok ? `Especificaciones con ${f.src.length} fuente${f.src.length === 1 ? "" : "s"}` : "No halló fuentes confiables del modelo"]);
   if (f.precios?.length) rows.push(["Tasador", `Usadas afuera: ${f.precios.filter((p) => /^https:/.test(p.url)).map((p) =>
     `<a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.version)}">US$${Number(p.usd)}${p.vendida ? " vendida" : ""}${p.anio ? ` (≈${Number(p.anio)})` : " (sin fecha)"}${p.misma ? "" : ", otra versión"}${p.anio && p.anio < new Date().getFullYear() - 2 ? ", viejo: no cuenta" : ""}</a>`).join(" · ")}`]);
+  if (ai.mirada && !ai.verified) rows.push(["Vistazo", `${esc(seenText(ai.seen)) || "Revisó modelo y estado"} · ${Number(ai.mirada)} foto${ai.mirada === 1 ? "" : "s"}`]);
   if (ai.verified) rows.push(["Evaluador", esc(seenText(ai.seen)) || (ai.n_photos ? `Revisó ${Number(ai.n_photos)} fotos` : "Sin fotos nítidas")]);
   for (const r of ai.revisiones || []) rows.push([`Revisión: ${esc(r.agente)}`, `<i>${esc(r.pregunta)}</i><br>${esc(r.respuesta)}`]);
   return rows.length ? `<details class="team"><summary>Informe de cada agente (${rows.length})</summary><dl class="attrs">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl></details>` : "";
 }
 
+const ROOM = { alta: ["Mucho margen para negociar", "pos"], media: ["Algo de margen para negociar", "mid"], baja: ["Poco margen para negociar", "warn"] };
+const SELLS = { alta: "rápido", media: "normal", baja: "lento" };
+const KEEPS = { A: "mucho", B: "normal", C: "poco" };
+
 function buyPlanCompactHTML(l) {
   const bp = l.buy_plan;
   if (!bp) return "";
-  const palCls = bp.palanca === "alta" ? "pos" : bp.palanca === "media" ? "mid" : "warn";
-  const palLabel = bp.palanca === "alta" ? "Palanca alta" : bp.palanca === "media" ? "Palanca media" : "Palanca baja";
+  const [palLabel, palCls] = ROOM[bp.palanca] || ROOM.baja;
   return `<div class="econ-strip" data-mtab="economista" role="button" tabindex="0" title="Abrir vista completa del Economista">
     <div class="econ-strip-top">
       <span class="econ-strip-tag">💼 Economista</span>
@@ -1599,9 +1653,9 @@ function buyPlanCompactHTML(l) {
       <span class="econ-strip-more">Ver detalle →</span>
     </div>
     <div class="econ-strip-nums">
-      <div><small>Abrir en</small><b class="pos">${clp(bp.abrir_en)}</b></div>
-      <div><small>Tope máx.</small><b>${clp(bp.tope_max)}</b></div>
-      <div><small>Reventa rápida</small><b>${clp(bp.reventa_rapida)}</b></div>
+      <div><small>Parte ofreciendo</small><b class="pos">${clp(bp.abrir_en)}</b></div>
+      <div><small>No pagues más de</small><b>${clp(bp.tope_max)}</b></div>
+      <div><small>Si la revendes rápido</small><b>${clp(bp.reventa_rapida)}</b></div>
     </div>
   </div>`;
 }
@@ -1623,18 +1677,18 @@ function buyPlanHTML(l) {
       </div>
     </div>`;
   }
-  const palCls = bp.palanca === "alta" ? "pos" : bp.palanca === "media" ? "mid" : "warn";
-  const palLabel = bp.palanca === "alta" ? "Palanca alta" : bp.palanca === "media" ? "Palanca media" : "Palanca baja";
+  const [palLabel, palCls] = ROOM[bp.palanca] || ROOM.baja;
   const ask = l.price || 0;
   const openDisc = ask > 0 && bp.abrir_en < ask ? `−${Math.round(((ask - bp.abrir_en) / ask) * 100)}%` : "";
 
   const facts = [
-    ["Segmento", esc(bp.segmento)],
-    Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2 ? ["Rango Chile", `${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`] : null,
-    bp.nueva_clp ? ["Nueva tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
-    b.usd?.length ? ["Usada afuera", `US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} Chile` : ""}`] : (b.avisos ? ["Avisos Chile", `${b.avisos} (mediana ${clp(b.mediana)})`] : null),
-    ["Liquidez / Ret.", `<span class="study-pill liq-${esc(bp.liquidez)}">${esc(bp.liquidez)}</span> · Retención <b>${esc(bp.retencion)}</b>`],
-    ["Certeza", `${esc(bp.certeza)}${bp.dias_publicada != null ? ` · ${bp.dias_publicada}d publicada` : ""}`],
+    ["Tipo", esc(bp.segmento)],
+    Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2 ? ["Se piden en Chile", `${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`] : null,
+    bp.nueva_clp ? ["Nueva en tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
+    b.usd?.length ? ["Usada afuera", `US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} Chile` : ""}`] : (b.avisos ? ["Avisos en Chile", `${b.avisos}, cerca de ${clp(b.mediana)}`] : null),
+    ["Se vende", `<span class="study-pill liq-${esc(bp.liquidez)}">${esc(SELLS[bp.liquidez] || bp.liquidez)}</span>${bp.dias_publicada != null ? ` · ${bp.dias_publicada === 1 ? "1 día publicada" : `${bp.dias_publicada} días publicada`}` : ""}`],
+    ["Mantiene su valor", esc(KEEPS[bp.retencion] || bp.retencion)],
+    ["Seguridad del dato", esc(bp.certeza)],
   ].filter(Boolean);
 
   return `<div class="econ-card">
@@ -1647,19 +1701,19 @@ function buyPlanHTML(l) {
     </div>
     <div class="econ-kpis">
       <div class="econ-kpi primary">
-        <small>Abrir oferta en</small>
+        <small>Parte ofreciendo</small>
         <b>${clp(bp.abrir_en)}</b>
-        <span>${openDisc ? `${openDisc} vs pedido` : "oferta base"}</span>
+        <span>${openDisc ? `${openDisc} de lo que piden` : "lo que piden"}</span>
       </div>
       <div class="econ-kpi">
-        <small>Tope máximo</small>
+        <small>No pagues más de</small>
         <b>${clp(bp.tope_max)}</b>
-        <span>${bp.tope_nueva ? "acotado bajo nueva" : "límite disciplinado"}</span>
+        <span>${bp.tope_nueva ? "según el precio de una nueva" : "su valor justo"}</span>
       </div>
       <div class="econ-kpi">
-        <small>Reventa rápida</small>
+        <small>Si la revendes rápido</small>
         <b>${clp(bp.reventa_rapida)}</b>
-        <span>salida en efectivo</span>
+        <span>en efectivo</span>
       </div>
     </div>
     <p class="econ-verdict">${esc(bp.veredicto)}</p>
@@ -1671,7 +1725,7 @@ function buyPlanHTML(l) {
 function fichaHTML(l) {
   const f = l.ficha;
   const host = (u) => { try { return new URL(u).hostname.replace("www.", ""); } catch { return ""; } };
-  const look = seenText(l.ai?.verified ? l.ai.seen : l.seen);
+  const look = seenText({ ...(l.ai?.seen || l.seen), ...(l.seen?.revisado ? l.seen : {}) });
   const seen = look ? `<p class="seen"><b>En las fotos de este aviso:</b> ${esc(look)}</p>` : "";
   if (!f) return `<div class="ficha">${seen}<p class="muted">Aún no se investiga este modelo.</p></div>`;
   if (!f.ok) return `<div class="ficha">${seen}<p class="warn">No encontré fuentes confiables de este modelo: confirma las especificaciones con el vendedor.</p></div>`;
@@ -1851,7 +1905,7 @@ function renderModal() {
       <div class="price-block">
         ${ring(l.ai_score, true)}
         <div style="flex:1;min-width:0">
-          <div class="price-row"><span class="price">${clp(l.price)}</span>${abbrPriceChip(l, true)}${fxChip(l)}${delta(l)} ${ai ? verdictChip(ai.verdict) : ""} ${reachChip(l)}</div>
+          <div class="price-row"><span class="price">${clp(l.price)}</span>${abbrPriceChip(l, true)}${fxChip(l)}${delta(l)} ${ai ? verdictChip(ai.verdict) : ""} ${dealChip(l)}</div>
           ${valueBar(l.price, ai?.fair_price_clp, intl && ai?.fair_basis === "landed")}
           ${hist.length > 1 ? (() => {
             const prev = hist[hist.length - 2].price, nowP = hist[hist.length - 1].price;
@@ -1918,16 +1972,18 @@ function renderModal() {
         if (activeTab === "resumen") {
           const decisionBox = ai && DECISION[ai.decision]
             ? `<div class="decision d-${ai.decision}"><b>${esc(llmName(ai))}: ${DECISION[ai.decision][0]}</b><span>${esc(ai.decision_why)}</span></div>`
-            : ai?.summary
-              ? `<p class="ai-summary" style="margin:0">${esc(ai.summary)}</p>`
+            : ai && gist(ai)
+              ? `<p class="ai-summary" style="margin:0">${esc(gist(ai))}</p>`
               : `<p class="muted" style="margin:0;font-size:13px">Este aviso aún no fue analizado. Pulsa <b>Rankear pendientes</b>.</p>`;
           tabBody = `<div class="mtab-pane">
             ${identRow}
             ${identificationHTML(ai)}
             ${decisionBox}
+            ${dealHTML(l)}
             ${buyPlanCompactHTML(l)}
             ${ai ? `<div class="lists">${list("A favor", (ai.pros || []).slice(0, 4), "pros")}${list("En contra", (ai.cons || []).slice(0, 4), "cons")}</div>` : ""}
             ${ai?.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
+            ${breakdownHTML(ai)}
             ${ai && ai.verdict !== "no_es_guitarra" ? `<div class="resumen-foot">
               ${hasFullAna
                 ? `<button type="button" class="btn sm ghost" data-mtab="ficha">📖 Leer análisis completo y ficha →</button>`
@@ -1940,7 +1996,6 @@ function renderModal() {
             ${buyPlanHTML(l)}
             ${ai?.negotiation ? `<div class="nego"><b>💬 Táctica sugerida:</b> ${esc(ai.negotiation)}</div>` : ""}
             ${list("Preguntas clave para negociar", ai?.questions_for_seller, "block")}
-            ${breakdownHTML(ai?.breakdown)}
             ${hist.length > 1 ? `<div class="block"><h4>Historial de precio</h4><div class="hist">${hist.map((h) => `<span>${clp(h.price)} <span class="muted">(${new Date(h.at).toLocaleDateString("es-CL")})</span></span>`).join(" → ")}</div></div>` : ""}
           </div>`;
         } else if (activeTab === "ficha") {
@@ -2280,29 +2335,33 @@ async function openMl(url) {
 
 // ------------------------------------------------------------------ búsquedas
 async function loadSearches() {
-  const rows = await api("/api/searches");
+  const [rows, settings] = await Promise.all([api("/api/searches"), api("/api/settings")]);
   const ml = (q) => `https://listado.mercadolibre.cl/instrumentos/guitarras/electricas/usado/${encodeURIComponent(q.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-"))}`;
-  const settings = await api("/api/settings");
   const fb = (s) => `https://www.facebook.com/marketplace/${settings.fb_city || "santiago"}/search/?query=${encodeURIComponent(s.query)}`;
   $("#search-list").innerHTML = rows.map((s) => {
     const res = s.last_result?.by_source || {};
-    const resLines = Object.entries(res).map(([src, r]) =>
+    const resLines = !s.enabled ? "" : Object.entries(res).map(([src, r]) =>
       r.error ? `<span class="err">${SRC[src]?.[1] || src}: ${esc(r.error)}</span>` : `<span>${SRC[src]?.[1] || src}: ${r.found} avisos, ${r.new} nuevos</span>`).join("");
     return `<div class="srow ${s.enabled ? "" : "off"}" data-id="${s.id}">
       <div>
         <h4>${esc(s.query)}</h4>
         <div class="sub">
           ${s.sources.map((x) => `<span class="badge ${SRC[x]?.[0]}" style="background:var(--surface-2)">${SRC[x]?.[1]}</span>`).join("")}
-          <span>${s.last_run ? `última: ${timeAgo(s.last_run)}` : "nunca ejecutada"}</span>
+          <span>${!s.enabled ? "en pausa" : s.last_run ? `última: ${timeAgo(s.last_run)}` : "nunca ejecutada"}</span>
         </div>
       </div>
       <div class="btns">
         ${!state.cloud ? `<button class="btn sm" data-sact="run" ${state.jobRunning ? "disabled" : ""}>↻ Ejecutar</button>` : ""}
-        <a class="btn sm ghost" href="${ml(s.query)}" target="_blank" rel="noopener" title="Abre esta búsqueda; el Hub guarda los avisos que veas">Abrir en ML ↗</a>
-        <a class="btn sm ghost" href="${fb(s)}" target="_blank" rel="noopener">Abrir en FB ↗</a>
-        <button class="btn sm ghost" data-sact="toggle">${s.enabled ? "Pausar" : "Activar"}</button>
-        <button class="btn sm ghost" data-sact="edit">Editar</button>
-        <button class="btn sm ghost danger" data-sact="del">Eliminar</button>
+        <details class="action-more">
+          <summary class="btn sm ghost" title="Más acciones" aria-label="Más acciones para ${esc(s.query)}">⋯</summary>
+          <div class="action-menu">
+            <a href="${ml(s.query)}" target="_blank" rel="noopener" title="El Hub guarda los avisos que veas">Abrir en Mercado Libre ↗</a>
+            <a href="${fb(s)}" target="_blank" rel="noopener">Abrir en Facebook ↗</a>
+            <button type="button" data-sact="toggle">${s.enabled ? "Pausar" : "Activar"}</button>
+            <button type="button" data-sact="edit">Editar</button>
+            <button type="button" class="danger-item" data-sact="del">Eliminar</button>
+          </div>
+        </details>
       </div>
       ${resLines ? `<div class="res">${resLines}</div>` : ""}
     </div>`;
@@ -2336,7 +2395,7 @@ function applySettingsForm(s) {
     const t = f.elements.trade_max_clp;
     if (t) {
       t.readOnly = !!s.trade_auto;
-      t.title = s.trade_auto ? "Se calcula solo: tu presupuesto + lo que valen las guitarras que marcaste «para permuta» en Mi setup" : "";
+      t.title = s.trade_auto ? "Se calcula solo: tu efectivo máximo más lo que vale la mejor de tus cosas para permutar (se marcan en Mi setup)" : "";
     }
   }
   state.money = s;
@@ -2381,6 +2440,8 @@ const REGIME_LABEL = {
   vendedor: ["Mercado de vendedor", "warn"],
 };
 
+const STUDY_HEAD = `<thead><tr><th>Tipo</th><th title="Cuánto vale usada respecto a una nueva">Usada vs. nueva</th><th>Se piden en Chile</th><th title="Qué tan rápido se vende y cuánto se suele regatear">Se vende / regateo</th><th>Mantiene su valor</th><th>Avisos</th></tr></thead>`;
+
 function renderStudyRows(segs) {
   return segs.map((s) => {
     const pct = Math.round((s.used_ratio || 0.7) * 100);
@@ -2392,11 +2453,11 @@ function renderStudyRows(segs) {
     const grade = s.retention_grade || "B";
     const spread = s.bid_ask_discount ? `-${Math.round(s.bid_ask_discount * 100)}%` : "—";
     return `<tr title="${esc(s.note || "")}">
-      <td><b>${esc(s.label)}</b>${s.ai_updated ? ' <span class="study-ai-dot" title="Calibrado por IA">✦</span>' : ""}${s.note ? `<div class="study-note-sub">${esc(s.note)}</div>` : ""}</td>
+      <td><b>${esc(s.label)}</b>${s.ai_updated ? ' <span class="study-ai-dot" title="Con precios de tiendas buscados por la IA">✦</span>' : ""}${s.note ? `<div class="study-note-sub">${esc(s.note)}</div>` : ""}</td>
       <td>${pct}% <span class="muted">(máx ${cap}%)</span></td>
       <td>${esc(band)}</td>
-      <td><span class="study-pill liq-${esc(liq)}">${esc(liq)}</span> <span class="muted">${esc(spread)}</span></td>
-      <td><span class="study-grade g-${esc(grade)}">${esc(grade)}</span></td>
+      <td><span class="study-pill liq-${esc(liq)}">${esc(SELLS[liq])}</span> <span class="muted">${esc(spread)}</span></td>
+      <td><span class="study-grade g-${esc(grade)}">${esc(KEEPS[grade])}</span></td>
       <td>${s.local_n || 0}</td>
     </tr>`;
   }).join("");
@@ -2420,42 +2481,42 @@ async function openMarketStudyModal() {
   const findings = (diag.key_findings || []).map((x) => `<li>${esc(x)}</li>`).join("");
   const playbook = (diag.negotiation_playbook || []).map((x) => `<li>${esc(x)}</li>`).join("");
   const subParts = [
-    data.ai_at ? `Investigación IA actualizada ${ago(data.ai_at)}` : "Diagnóstico cuantitativo en vivo desde tu inventario en Chile (pulsa «Actualizar estudio IA» para añadir auditoría web de tiendas)",
-    data.dollar_clp ? `Dólar ref. ${clp(data.dollar_clp)}` : "",
+    data.ai_at ? `Con precios de tiendas, ${ago(data.ai_at)}` : "Calculado con los avisos guardados. «Actualizar con IA» agrega los precios de guitarras nuevas en tiendas.",
+    data.dollar_clp ? `Dólar a ${clp(data.dollar_clp)}` : "",
   ].filter(Boolean);
   const execText = diag.executive_summary || data.summary || "";
   const showRegimeReason = diag.regime_reason && !execText.includes(diag.regime_reason);
   const card = $("#modal-card");
   card.innerHTML = `<div class="modal-body single-col study-report-modal">
-    <button class="modal-close" data-close aria-label="Cerrar">✕</button>
+    <button class="icon-btn modal-close" data-close title="Cerrar (Esc)" aria-label="Cerrar">✕</button>
     <div class="study-report-head">
       <div>
-        <span class="eyebrow">✦ INFORME DE MERCADO · CHILE &amp; GLOBAL</span>
-        <h2>Diagnóstico comercial de guitarras usadas</h2>
+        <span class="eyebrow">✦ ESTUDIO DE MERCADO · CHILE</span>
+        <h2>Cómo está el mercado de guitarras usadas</h2>
         <p class="muted" style="margin:4px 0 0;font-size:13px">${esc(subParts.join(" · "))}</p>
       </div>
       <span class="study-regime ${regCls}">${esc(regLabel)}</span>
     </div>
     <div class="study-kpis">
       <div class="study-kpi"><small>Avisos analizados</small><b>${k.total_listings ?? 0}</b></div>
-      <div class="study-kpi"><small>Segmentos activos</small><b>${k.active_segments ?? segs.length}</b></div>
-      <div class="study-kpi"><small>Inventario &gt;45 días</small><b>${k.stale_pct ?? 0}%</b></div>
-      <div class="study-kpi"><small>Con rebaja reciente</small><b>${k.drop_pct ?? 0}%</b></div>
-      <div class="study-kpi"><small>Dispersión IQR media</small><b>${k.avg_iqr_pct ?? 0}%</b></div>
+      <div class="study-kpi"><small>Tipos de guitarra</small><b>${k.active_segments ?? segs.length}</b></div>
+      <div class="study-kpi"><small>Más de 45 días publicados</small><b>${k.stale_pct ?? 0}%</b></div>
+      <div class="study-kpi"><small>Bajaron de precio</small><b>${k.drop_pct ?? 0}%</b></div>
+      <div class="study-kpi"><small>Cuánto varían los precios</small><b>${k.avg_iqr_pct ?? 0}%</b></div>
     </div>
     <div class="study-report-box">
-      <h4>Tesis ejecutiva</h4>
+      <h4>En resumen</h4>
       <p>${esc(execText)}</p>
-      ${showRegimeReason ? `<p class="muted" style="margin:6px 0 0;font-size:13px"><b>Balance oferta/demanda:</b> ${esc(diag.regime_reason)}</p>` : ""}
+      ${showRegimeReason ? `<p class="muted" style="margin:6px 0 0;font-size:13px">${esc(diag.regime_reason)}</p>` : ""}
     </div>
     <div class="study-report-cols">
-      ${findings ? `<div class="study-report-box"><h4>Hallazgos clave de mercado</h4><ul class="study-bullets">${findings}</ul></div>` : ""}
-      ${playbook ? `<div class="study-report-box"><h4>Reglas de negociación (bid-ask)</h4><ul class="study-bullets">${playbook}</ul></div>` : ""}
+      ${findings ? `<div class="study-report-box"><h4>Lo más importante</h4><ul class="study-bullets">${findings}</ul></div>` : ""}
+      ${playbook ? `<div class="study-report-box"><h4>Cómo negociar</h4><ul class="study-bullets">${playbook}</ul></div>` : ""}
     </div>
-    <h4 style="margin:16px 0 8px">Bandas calibradas por segmento (${segs.length})</h4>
+    <h4 style="margin:16px 0 8px">Precios por tipo de guitarra (${segs.length})</h4>
     <div class="study-table-wrap">
       <table class="study-table">
-        <thead><tr><th>Segmento</th><th>Usado / Máx</th><th>Rango Chile</th><th>Liquidez / Spread</th><th>Ret.</th><th>Avisos</th></tr></thead>
+        ${STUDY_HEAD}
         <tbody>${renderStudyRows(segs)}</tbody>
       </table>
     </div>
@@ -2483,27 +2544,26 @@ async function loadMarketStudy() {
       .filter((s) => (s.local_n || 0) > 0 || s.ai_updated)
       .sort((a, b) => (b.local_n || 0) - (a.local_n || 0) || a.label.localeCompare(b.label));
     const aiTag = data.ai_at
-      ? `Auditoría IA: ${ago(data.ai_at)} · `
-      : "Telemetría en vivo + calibración base · ";
-    if (meta) meta.textContent = `${aiTag}${segs.length} segmentos activos en Chile.`;
+      ? `Con precios de tiendas, ${ago(data.ai_at)} · `
+      : "Calculado con los avisos guardados · ";
+    if (meta) meta.textContent = `${aiTag}${segs.length} tipos de guitarra en Chile.`;
     if (diagBox) {
       const topFindings = (diag.key_findings || []).slice(0, 2).map((x) => `<li>${esc(x)}</li>`).join("");
       diagBox.innerHTML = `<div class="study-diag-strip">
         <span class="study-regime ${regCls}">${esc(regLabel)}</span>
         <span class="study-mini-kpi"><b>${k.total_listings ?? 0}</b> avisos</span>
-        <span class="study-mini-kpi"><b>${k.stale_pct ?? 0}%</b> &gt;45d</span>
-        <span class="study-mini-kpi"><b>${k.drop_pct ?? 0}%</b> rebajas</span>
-        <span class="study-mini-kpi">IQR <b>${k.avg_iqr_pct ?? 0}%</b></span>
+        <span class="study-mini-kpi"><b>${k.stale_pct ?? 0}%</b> lleva más de 45 días</span>
+        <span class="study-mini-kpi"><b>${k.drop_pct ?? 0}%</b> bajó de precio</span>
       </div>${topFindings ? `<ul class="study-bullets compact">${topFindings}</ul>` : ""}`;
     }
     sum.textContent = diag.executive_summary || data.summary || "";
     if (!segs.length) {
-      box.innerHTML = `<p class="muted" style="font-size:12.5px;margin:4px 0 0">Aún no hay suficientes avisos locales clasificados por segmento.</p>`;
+      box.innerHTML = `<p class="muted" style="font-size:12.5px;margin:4px 0 0">Aún no hay suficientes avisos con precio para comparar.</p>`;
       return;
     }
     const top = segs.slice(0, 8);
     box.innerHTML = `<table class="study-table">
-      <thead><tr><th>Segmento</th><th>Usado / Máx</th><th>Rango Chile</th><th>Liquidez / Spread</th><th>Ret.</th><th>Avisos</th></tr></thead>
+      ${STUDY_HEAD}
       <tbody>${renderStudyRows(top)}</tbody>
     </table>`;
   } catch {
@@ -2541,7 +2601,7 @@ async function loadModelLibrary() {
 }
 
 const AGENT_NAMES = {
-  quick: "Puntaje rápido", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
+  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
   count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
   ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
 };
@@ -2550,15 +2610,21 @@ async function loadDeepStatus() {
   const panel = $("#deep-panel"), box = $("#deep-status");
   if (state.cloud || !panel) return;
   const d = await api("/api/analysis-status");
-  const pct = d.per_day ? Math.min(100, Math.round((d.used / d.per_day) * 100)) : 0;
+  const num = (n) => Number(n || 0).toLocaleString("es-CL"), c = d.coverage;
+  const step = (name, what, q) => {
+    const pct = q.per_day ? Math.min(100, Math.round((q.used / q.per_day) * 100)) : 0;
+    const today = q.paused || !q.per_day ? `en pausa${q.used ? ` · ${q.used} hoy` : ""}` : `${q.used} de ${q.per_day} hoy`;
+    return `<div class="deep-step"><div class="balance-window-head"><span title="${esc(what)}">${name}</span><b>${today}${q.pending ? ` · ${num(q.pending)} en espera` : " · al día"}</b></div>
+      <div class="balance-track" role="progressbar" aria-label="${name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="balance-fill" style="width:${pct}%"></div></div></div>`;
+  };
   const next = d.next.map((x) => `<li><button type="button" class="linklike" data-deep-id="${esc(x.id)}">${esc(x.title)}</button> <span class="muted">${esc(x.why)}</span></li>`).join("");
   const use = d.use.slice(0, 6).map((u) => `<tr><td>${esc(AGENT_NAMES[u.task] || u.task)}</td><td>${u.calls_today} hoy · ${u.calls}</td><td>${tokensText(u.tokens_in + u.tokens_out)}</td></tr>`).join("");
   box.innerHTML = `
-    <div class="balance-window-head"><span>Hoy</span><b>${d.used} de ${d.per_day}</b></div>
-    <div class="balance-track" role="progressbar" aria-label="Análisis a fondo de hoy" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="balance-fill" style="width:${pct}%"></div></div>
-    ${d.why ? `<p class="muted deep-why">${esc(d.why)}</p>` : ""}
-    <p class="deep-title">${d.pending ? `Siguientes, de ${d.pending} en cola` : "No queda ninguna importante sin analizar."}</p>
-    ${next ? `<ol class="deep-next">${next}</ol>` : ""}
+    <p class="muted deep-why">${num(c.total)} avisos vigentes: ${num(c.ranked)} con nota, ${num(c.read)} con su descripción completa, ${num(c.looked)} con fotos revisadas y ${num(c.deep)} investigados a fondo.${c.unread_ml ? ` ${num(c.unread_ml)} de Mercado Libre se completan al abrirlos en su ventana.` : ""}</p>
+    ${step("1. Fotos, modelo y estado", "Cuesta poco: descarta lo que no vale la pena investigar", d.looks)}
+    ${step("2. A fondo, con internet", "Precios reales, ficha del modelo y todas sus fotos", d)}
+    ${!state.money?.autopilot ? `<p class="deep-why err-text">El piloto automático está apagado: nada de esto avanza solo.</p>` : d.why ? `<p class="muted deep-why">${esc(d.why)}</p>` : ""}
+    ${next ? `<p class="deep-title">Siguientes</p><ol class="deep-next">${next}</ol>` : `<p class="deep-title">No queda ninguna importante sin revisar.</p>`}
     ${use ? `<details><summary>Uso de la IA en 7 días</summary><table class="deep-use"><thead><tr><th>Agente</th><th>Consultas</th><th>Tokens</th></tr></thead><tbody>${use}</tbody></table></details>` : ""}`;
   panel.classList.remove("hidden");
 }
@@ -2641,7 +2707,7 @@ function bindWindow() {
   box.addEventListener("click", (e) => {
     const action = e.target.closest("button")?.dataset.win;
     const send = () => window.pywebview.api.window_action(action);
-    if (!action) return;
+    if (!action || action === "close" && e.detail > 1) return; // el segundo clic sobre el ✕ de una foto o una ficha no debe cerrar la app
     if (window.pywebview?.api?.window_action) send();
     else addEventListener("pywebviewready", send, { once: true });
   });
@@ -2815,7 +2881,6 @@ function bind() {
     }
   });
 
-  $("#scout-open").addEventListener("click", () => $('#rank-tabs [data-tab="descubrir"]').click());
   $("#scout-run").addEventListener("click", () => state.cloud ? mobileRequest("identify") : startJob("/api/scout"));
   $$("[data-mobile]").forEach((button) => button.addEventListener("click", () => mobileRequest(button.dataset.mobile)));
   $("#reload-radar").addEventListener("click", async (e) => {
@@ -2872,7 +2937,7 @@ function bind() {
     loadDeals();
   });
   $("#f-region").addEventListener("change", (e) => { state.filters.region = e.target.value; loadDeals(); });
-  for (const [id, key] of [["#f-verdict", "verdict"], ["#f-sort", "sort"], ["#f-min", "min_price"], ["#f-max", "max_price"]])
+  for (const [id, key] of [["#f-sort", "sort"], ["#f-min", "min_price"], ["#f-max", "max_price"]])
     $(id).addEventListener("change", (e) => { state.filters[key] = e.target.value; loadDeals(); });
   $("#rank-tabs").addEventListener("keydown", (e) => {
     if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
@@ -2923,31 +2988,43 @@ function bind() {
       state.tab = state.rankTabs[state.market] = "todas";
       localStorage[`rankTab_${state.market}`] = "todas";
       clearAllFilters(true);
-    } else if (act === "deals") {
-      state.tab = state.rankTabs[state.market] = "gangas";
-      localStorage[`rankTab_${state.market}`] = "gangas";
-      if (state.filters.discarded) { state.filters.discarded = $("#f-discarded").checked = false; loadDeals(); } else renderDeals();
-      $("#rank-tabs")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (act === "fav") {
       state.filters.favorites = !state.filters.favorites;
       $("#f-fav").checked = state.filters.favorites;
       loadDeals();
     }
   });
+  // El panel de filtros nunca se sale de la ventana, esté donde esté el botón.
+  $(".filter-more").addEventListener("toggle", (e) => {
+    const box = $(".filter-extra", e.target);
+    box.style.left = "0px";
+    const over = box.getBoundingClientRect().right - document.documentElement.clientWidth + 12;
+    if (over > 0) box.style.left = `${-over}px`;
+  });
   const scrollTopBtn = $("#btn-scroll-top");
   if (scrollTopBtn) {
-    let scrollTick = false;
+    let scrollTick = false, lastY = 0;
     window.addEventListener("scroll", () => {
       if (scrollTick) return;
       scrollTick = true;
       requestAnimationFrame(() => {
-        scrollTopBtn.classList.toggle("hidden", window.scrollY < 700);
+        const y = window.scrollY;
+        if (y < 700 || y > lastY + 4) scrollTopBtn.classList.add("hidden");
+        else if (y < lastY - 4) scrollTopBtn.classList.remove("hidden");
+        lastY = y;
         scrollTick = false;
       });
     }, { passive: true });
     scrollTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
   }
+  $("#price-chips").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-price]");
+    if (!chip) return;
+    togglePrice(chip.dataset.price);
+    $(`#price-chips [data-price="${chip.dataset.price}"]`)?.focus({ preventScroll: true }); // la fila se vuelve a pintar
+  });
   $("#empty")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-price]")) return togglePrice("");
     if (e.target.closest("[data-clear-brand]")) {
       state.filters.brand = "";
       renderDeals();
@@ -2966,6 +3043,7 @@ function bind() {
   $("#btn-verify-top").addEventListener("click", () => startJob("/api/verify-top", { limit: 5, scope: state.market }));
   $("#job-cancel").addEventListener("click", () => api("/api/job/cancel", { method: "POST", body: {} }).then(pollJob));
   $("#ask-form").addEventListener("submit", (e) => { e.preventDefault(); const q = $("#ask-q").value.trim(); if (q.length > 2) ask(q); });
+  $("#ask-chips").addEventListener("mousedown", (e) => e.preventDefault()); // no pierde el foco: las ideas se ven solo mientras preguntas
   $("#ask-chips").addEventListener("click", (e) => { if (e.target.tagName === "BUTTON") { $("#ask-q").value = e.target.textContent; ask(e.target.textContent); } });
   $("#ask-answer").addEventListener("click", (e) => {
     if (e.target.closest(".ask-close")) return $("#ask-answer").classList.add("hidden");
@@ -3288,8 +3366,9 @@ function bind() {
     const act = e.target.closest("[data-sact]")?.dataset.sact;
     if (!row || !act) return;
     const s = state.searches.find((x) => x.id === Number(row.dataset.id));
+    e.target.closest(".action-more")?.removeAttribute("open");
     if (act === "run") startJob("/api/refresh", { search_ids: [s.id] });
-    if (act === "edit") fillSearchForm(s);
+    if (act === "edit") { fillSearchForm(s); $("#search-form").query.focus(); }
     if (act === "toggle") { await api(`/api/searches/${s.id}`, { method: "PUT", body: { ...s, enabled: !s.enabled } }); loadSearches(); }
     if (act === "del" && confirm(`¿Eliminar la búsqueda «${s.query}»? Los avisos ya encontrados se conservan.`)) {
       await api(`/api/searches/${s.id}`, { method: "DELETE" }); loadSearches();
@@ -3321,7 +3400,7 @@ function bind() {
       body[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
     }
     if (!state.cloud) {
-      body.chatgpt_enabled = body.claude_enabled = body.llm_provider === "smart";
+      body.chatgpt_enabled = body.llm_provider === "smart";
       body.cloud_ai_bridge = body.chatgpt_enabled && body.cloud_ai_bridge;
     }
     const before = state.money || {};
@@ -3376,7 +3455,7 @@ function bind() {
   $("#btn-market-study")?.addEventListener("click", () => startJob("/api/market-study/run"));
   $("#btn-market-report")?.addEventListener("click", () => openMarketStudyModal());
   $("#btn-rerank-all").addEventListener("click", () => {
-    if (confirm("Esto vuelve a analizar todos los avisos visibles con los proveedores de IA configurados. ¿Seguir?"))
+    if (confirm("Vuelve a puntuar todos los avisos desde cero. Gasta mucha cuota y casi nunca hace falta: lo nuevo y lo que cambia ya se analiza solo. ¿Seguir igual?"))
       startJob("/api/rank", { all: true });
   });
 }
@@ -3643,6 +3722,7 @@ window.addEventListener("online", () => {
 
 
 // ------------------------------------------------------------------ permutas
+const tradeCash = (n) => (n == null ? "—" : Math.abs(n) < 5000 ? "mano a mano" : n > 0 ? `te dan ${clp(n)}` : `pones ${clp(-n)}`);
 const VEREDICTO = { aceptar: ["Acepta", "good"], aceptar_si: ["Acepta con una condición", "ok"], contraofertar: ["Contraoferta", "ok"], rechazar: ["No te conviene", "bad"] };
 const money = (n) => (n == null ? "—" : `${n < 0 ? "−" : ""}${clp(Math.abs(n))}`);
 let tradeTimer = null;
@@ -3735,13 +3815,13 @@ Puedes adjuntar fotos de las dos (📷, pegarlas o arrastrarlas): las reviso par
   $("#trade-chat").scrollTop = $("#trade-chat").scrollHeight;
   const r = t?.result, c = t?.cards, cu = c?.cuentas || {};
   $("#trade-result").innerHTML = !r || !c ? "" : `
-    <div class="tcards">${tradeCard(c.mia, "Entregas", t.id)}<div class="tarrow">⇄<small>${cu.dinero_ofrecido ? `${cu.dinero_ofrecido > 0 ? "te pagan" : "pones"} ${clp(Math.abs(cu.dinero_ofrecido))}` : "sin plata"}</small></div>${tradeCard(c.otra, "Recibes", t.id)}</div>
+    <div class="tcards">${tradeCard(c.mia, "Entregas", t.id)}<div class="tarrow"><span>⇄</span><small>${cu.dinero_ofrecido ? `${cu.dinero_ofrecido > 0 ? "te pagan" : "pones"} ${clp(Math.abs(cu.dinero_ofrecido))}` : "sin plata"}</small></div>${tradeCard(c.otra, "Recibes", t.id)}</div>
     <div class="tverdict v-${(VEREDICTO[r.veredicto] || [])[1] || "ok"}">
       <div class="tverdict-head"><b>${esc((VEREDICTO[r.veredicto] || [r.veredicto])[0])}</b><span>${esc(r.titular)}</span>${r.llm ? `<small class="muted">Evaluado por ${esc(r.llm)}</small>` : ""}</div>
       <div class="tnums">
-        <div><small>Quedarían a mano con</small><b>${cu.diferencia_pareja == null ? "—" : cu.diferencia_pareja >= 0 ? `${clp(cu.diferencia_pareja)} a tu favor` : `${clp(-cu.diferencia_pareja)} que pones tú`}</b></div>
-        <div><small>Pide</small><b>${r.dinero_justo >= 0 ? `${clp(r.dinero_justo)} a tu favor` : `poner ${clp(-r.dinero_justo)}`}</b></div>
-        <div><small>Lo mínimo que te conviene</small><b>${r.minimo >= 0 ? `${clp(r.minimo)} a tu favor` : `poner hasta ${clp(-r.minimo)}`}</b></div>
+        <div><small>Lo parejo según su valor</small><b>${tradeCash(cu.diferencia_pareja)}</b></div>
+        <div><small>Propón</small><b>${tradeCash(r.dinero_justo)}</b></div>
+        <div><small>Acepta hasta</small><b>${tradeCash(r.minimo)}</b></div>
         ${cu.balance != null ? `<div><small>Así como te la ofrecen</small><b class="${cu.balance >= 0 ? "pos" : "neg"}">${cu.balance >= 0 ? "ganas" : "pierdes"} ${clp(Math.abs(cu.balance))}</b></div>` : ""}
       </div>
       <div class="lists">${list("Por qué", r.razones, "pros")}${list("Riesgos", r.riesgos, "cons")}</div>
@@ -3835,6 +3915,7 @@ state.setupPickerQuery = "";
 state.setupPickerRows = [];
 state.setupPickerLoading = false;
 
+const isGear = (g) => g?.tipo === "equipo"; // pedaleras, amplificadores…: sirven para permutar, pero no cubren roles ni se investigan
 function setupGallery(g) {
   const items = [];
   const ownNames = Array.isArray(g.fotos_propias) && g.fotos_propias.length
@@ -3909,12 +3990,14 @@ function paintSetupView(d) {
   if (!d) return;
   state.setup = d.guitars || [];
   state.roles = d.roles || [];
+  const offers = d.entregas || [];
   $("#setup-sum").innerHTML = `
     <div><small>Tu setup vale</small><b>${pesos(d.total)}</b>${d.sin_tasar ? `<span class="muted">${d.sin_tasar} sin tasar</span>` : ""}</div>
-    <div><small>Disponible para permuta</small><b>${pesos(d.en_permuta)}</b></div>
-    <div><small>Puedes comprar hasta</small><b>${pesos(d.alcance_permuta || d.presupuesto)}</b><span class="muted">${pesos(d.presupuesto)} en plata${d.en_permuta ? ` + ${pesos(d.en_permuta)} en guitarras` : ""}</span></div>`;
+    <div class="wide"><small>Entregas una de estas</small>${offers.length ? offers.map((x) => `<span>${esc(x.short)} <b class="sum-item">${clp(x.value)}</b></span>`).join("") : `<b>—</b><span class="muted">Marca «Sí, la permuto» en alguna ficha</span>`}</div>
+    <div><small>Llegas hasta</small><b>${pesos(d.alcance_permuta || d.presupuesto)}</b><span class="muted">${pesos(d.presupuesto)} en plata${offers.length ? ` + tu ${esc(offers[0].short)}` : ""}</span></div>`;
   const cnt = $("#setup-count");
-  if (cnt) cnt.textContent = `${state.setup.length} ${state.setup.length === 1 ? "guitarra" : "guitarras"} · clic en cualquiera para ver o editar`;
+  const gears = state.setup.filter(isGear).length, guitarsN = state.setup.length - gears;
+  if (cnt) cnt.textContent = `${guitarsN} ${guitarsN === 1 ? "guitarra" : "guitarras"}${gears ? ` y ${gears} equipo${gears === 1 ? "" : "s"}` : ""} · clic en cualquiera para ver o editar`;
   $("#setup-value-all").disabled = !d.sin_tasar || state.jobRunning;
   $("#setup-photos-all").disabled = state.jobRunning || !state.setup.some((g) => !setupGallery(g).length);
   $("#setup-grid").innerHTML = state.setup.map(setupCard).join("") || `<div class="empty"><h3>Sin guitarras todavía</h3><p>Agrega tu primera guitarra abajo para empezar tu colección.</p></div>`;
@@ -3944,7 +4027,7 @@ async function loadSetup(data) {
 const LEVEL_CLS = { Entrada: "l1", Intermedio: "l2", Alto: "l3", Tope: "l4" };
 function roleHTML(r, i, n, gs) {
   const rec = r.recomendaciones;
-  const free = gs.filter((g) => !(r.guitarras || []).includes(g.id));
+  const free = gs.filter((g) => !isGear(g) && !(r.guitarras || []).includes(g.id));
   const editing = state.roleEdit === r.id;
   return `<section class="role" data-rid="${esc(r.id)}">
     <header class="role-head">
@@ -4007,12 +4090,12 @@ function setupCard(g) {
   return `<article class="card scard" data-gid="${esc(g.id)}">
     <div class="thumb">
       <div class="thumb-img">
-        <div class="noimg">🎸</div>
+        <div class="noimg">${isGear(g) ? "🎛" : "🎸"}</div>
         ${cover ? setupFramed(cover.src) : ""}
       </div>
       <div class="badges">
         ${g.venta ? `<span class="badge new">$ A la venta</span>` : ""}
-        ${g.permuta === "si" || g.permuta === true ? `<span class="badge fb">⇄ Permuta</span>` : g.permuta === "muy_buena" ? `<span class="badge">⇄ Oferta muy buena</span>` : ""}
+        ${g.permuta === "si" || g.permuta === true ? `<span class="badge fb">⇄ La entregas</span>` : g.permuta === "muy_buena" ? `<span class="badge">⇄ Oferta muy buena</span>` : ""}
         ${gallery.length > 1 ? `<span class="badge photos">📷 ${gallery.length}</span>` : ""}
       </div>
       <div class="card-actions">
@@ -4029,7 +4112,7 @@ function setupCard(g) {
       </div>
       <div class="price-row">
         ${val
-          ? `<span class="price">${clp(val)}</span><span class="scard-val-tag">${g.valor_ejemplar ? "valor Hub" : "valor manual"}</span>`
+          ? `<span class="price">${clp(val)}</span><span class="scard-val-tag">${g.valor_ejemplar ? "valor Hub" : "valor tuyo"}</span>`
           : `<span class="pending">Sin tasar todavía</span>`}
         ${g.venta && g.precio_venta ? `<span class="reach in">Pub. ${clp(g.precio_venta)}${tp ? ` (${tp.diff > 0 ? "+" : ""}${tp.diff}%)` : ""}</span>` : ""}
       </div>
@@ -4037,7 +4120,7 @@ function setupCard(g) {
       ${g.notas ? `<div class="scard-notes">${esc(g.notas)}</div>` : `<div class="scard-notes muted">Sin notas todavía. Haz clic para agregar detalles, upgrades o historia.</div>`}
       <div class="card-foot scard-foot">
         <span class="scard-roles">${roles.length ? roles.map((r) => `★ ${esc(r.nombre)}`).join(" · ") : "Abrir ficha completa →"}</span>
-        <button type="button" class="btn sm ghost" data-sact="value" ${state.jobRunning ? "disabled" : ""} title="Tasar con datos del mercado">${g.valor_ejemplar ? "↻ Tasar" : "✦ Tasar"}</button>
+        ${isGear(g) ? "" : `<button type="button" class="btn sm ghost" data-sact="value" ${state.jobRunning ? "disabled" : ""} title="Tasar con datos del mercado">${g.valor_ejemplar ? "↻ Tasar" : "✦ Tasar"}</button>`}
       </div>
     </div>
   </article>`;
@@ -4123,7 +4206,7 @@ function renderSetupModal() {
     if (g.origen && low === String(g.origen).toLowerCase().trim()) return false;
     return true;
   });
-  const permLabel = g.permuta === "si" || g.permuta === true ? "Disponible para permuta" : g.permuta === "muy_buena" ? "Solo oferta muy buena" : "No se permuta";
+  const permLabel = g.permuta === "si" || g.permuta === true ? "⇄ La entregas en permuta" : g.permuta === "muy_buena" ? "Solo por una oferta muy buena" : "No la permutas";
 
   const pickerHTML = state.setupPickerOpen ? `
     <div class="setup-picker">
@@ -4156,20 +4239,20 @@ function renderSetupModal() {
             ${g.valor_permuta ? `<span class="reach mid">En permuta: ${clp(g.valor_permuta)}</span>` : ""}
           </div>
         </div>
-        <button type="button" class="btn sm primary" data-smact="value" ${state.jobRunning ? "disabled" : ""}>${g.valor_ejemplar ? "↻ Re-tasar" : "✦ Tasar ahora"}</button>
+        ${isGear(g) ? "" : `<button type="button" class="btn sm primary" data-smact="value" ${state.jobRunning ? "disabled" : ""}>${g.valor_ejemplar ? "↻ Re-tasar" : "✦ Tasar ahora"}</button>`}
       </div>
       ${val ? `
         <p class="muted" style="margin:6px 0 0;font-size:12.5px">
           ${g.valor_ejemplar
             ? `Estado ${g.estado}/10${b.usd?.length ? ` · afuera US$${[...new Set(b.usd)].join("–")}` : ""}${g.avisos_chile ? ` · ${g.avisos_chile} publicadas en Chile` : ""}${g.tasada_at ? ` · tasada ${timeAgo(g.tasada_at)}` : ""}`
-            : `Usando tu valor manual estimado (estado ${g.estado}/10).`}
+            : isGear(g) ? "Es el valor que se usa en las permutas. Lo cambias en «Editar ficha»." : `Usando tu valor manual estimado (estado ${g.estado}/10).`}
         </p>`
-      : `<p class="muted" style="margin:8px 0 0;font-size:13px">${g.tasada_at ? "No se encontraron suficientes avisos comparables para calcular un precio automático. Puedes reintentar o ingresar tu valor estimado manual en «Editar ficha»." : "Pulsa «Tasar ahora» para investigar especificaciones y precio exacto del modelo; mientras tanto el Economista usa la referencia real de su segmento en Chile."}</p>`}
-      ${(val || (Array.isArray(v.estrategias) && v.estrategias.length)) ? `
+      : `<p class="muted" style="margin:8px 0 0;font-size:13px">${isGear(g) ? "Ponle un valor en «Editar ficha» para usarlo en las permutas: los tasadores solo saben de guitarras." : g.tasada_at ? "No se encontraron suficientes avisos comparables para calcular un precio automático. Puedes reintentar o ingresar tu valor estimado manual en «Editar ficha»." : "Pulsa «Tasar ahora» para investigar especificaciones y precio exacto del modelo; mientras tanto el Economista usa la referencia real de su segmento en Chile."}</p>`}
+      ${!isGear(g) && (val || (Array.isArray(v.estrategias) && v.estrategias.length)) ? `
         <div class="strat-panel">
           <div class="strat-head">
             <span class="eyebrow" style="margin:0">💼 ESTRATEGIA DE PUBLICACIÓN · ECONOMISTA${v.estimada_segmento ? " (PRELIMINAR POR SEGMENTO)" : ""}</span>
-            ${v.perfil_comercial ? `<span class="strat-meta">${esc(v.perfil_comercial.segmento)} · liquidez <b>${esc(v.perfil_comercial.liquidez)}</b> · retención <b>${esc(v.perfil_comercial.retencion)}</b> · spread ~${v.perfil_comercial.spread_pct}%</span>` : ""}
+            ${v.perfil_comercial ? `<span class="strat-meta">${esc(v.perfil_comercial.segmento)} · se vende <b>${esc(SELLS[v.perfil_comercial.liquidez] || v.perfil_comercial.liquidez)}</b> · se regatea cerca de <b>${v.perfil_comercial.spread_pct}%</b></span>` : ""}
           </div>
           ${v.diagnostico_aviso ? `<div class="strat-diag tone-${esc(v.diagnostico_aviso.tono || "mid")}">
             <b>Tu aviso actual (${clp(g.precio_venta)} · ${v.diagnostico_aviso.diff > 0 ? "+" : ""}${v.diagnostico_aviso.diff}%):</b> ${esc(v.diagnostico_aviso.nota)}
@@ -4215,7 +4298,7 @@ function renderSetupModal() {
       </div>
     </div>` : ""}
 
-    <div class="block">
+    ${isGear(g) ? "" : `<div class="block">
       <h4>Roles que cubre en tu setup</h4>
       <div class="setup-role-toggles">
         ${state.roles.length
@@ -4225,7 +4308,7 @@ function renderSetupModal() {
             }).join("")
           : `<span class="muted" style="font-size:13px">Aún no has creado roles abajo en Mi setup.</span>`}
       </div>
-    </div>
+    </div>`}
 
     <div class="block">
       <h4>Mis notas y detalles</h4>
@@ -4239,18 +4322,21 @@ function renderSetupModal() {
       <div class="setup-form-grid">
         <label>Marca *<input name="marca" required maxlength="60" value="${esc(g.marca)}"></label>
         <label>Modelo *<input name="modelo" required maxlength="80" value="${esc(g.modelo)}"></label>
+        <label>Qué es
+          <select name="tipo"><option value="guitarra">Guitarra</option><option value="equipo" ${isGear(g) ? "selected" : ""}>Otro equipo (pedalera, amplificador…)</option></select>
+        </label>
         <label>Año<input name="anio" maxlength="12" placeholder="ej. 2015" value="${esc(g.anio || "")}"></label>
         <label>Acabado / color<input name="acabado" maxlength="60" placeholder="ej. Black Onyx, Ebony" value="${esc(g.acabado || "")}"></label>
         <label>Origen<input name="origen" maxlength="40" placeholder="ej. Japón, USA, China" value="${esc(g.origen || "")}"></label>
-        <label>Cuerdas<input name="cuerdas" type="number" min="4" max="12" placeholder="6, 7, 8…" value="${g.cuerdas || ""}"></label>
-        <label>Puente<input name="puente" maxlength="80" placeholder="ej. Edge Zero, Tune-o-matic" value="${esc(g.puente || "")}"></label>
-        <label>Pastillas / upgrades<input name="pastillas" maxlength="120" placeholder="ej. DiMarzio Air Norton / Tone Zone" value="${esc(g.pastillas || "")}"></label>
+        <label ${isGear(g) ? "hidden" : ""}>Cuerdas<input name="cuerdas" type="number" min="4" max="12" placeholder="6, 7, 8…" value="${g.cuerdas || ""}"></label>
+        <label ${isGear(g) ? "hidden" : ""}>Puente<input name="puente" maxlength="80" placeholder="ej. Edge Zero, Tune-o-matic" value="${esc(g.puente || "")}"></label>
+        <label ${isGear(g) ? "hidden" : ""}>Pastillas / upgrades<input name="pastillas" maxlength="120" placeholder="ej. DiMarzio Air Norton / Tone Zone" value="${esc(g.pastillas || "")}"></label>
         <label>Estuche / extras<input name="estuche" maxlength="80" placeholder="ej. Hardcase original J.Custom" value="${esc(g.estuche || "")}"></label>
         <label>Nº de serie<input name="serial" maxlength="60" placeholder="ej. F15xxxxx" value="${esc(g.serial || "")}"></label>
         <label>Estado (1–10)<input name="estado" type="number" min="1" max="10" value="${g.estado}"></label>
         <label>Permuta
           <select name="permuta">
-            ${[["no", "No la permuto"], ["si", "Sí, disponible para permuta"], ["muy_buena", "Solo por oferta muy buena"]].map(([k, t]) =>
+            ${[["no", "No la permuto"], ["si", "Sí, la permuto"], ["muy_buena", "Solo por una oferta muy buena"]].map(([k, t]) =>
               `<option value="${k}" ${(g.permuta === true ? "si" : g.permuta || "no") === k ? "selected" : ""}>${t}</option>`).join("")}
           </select>
         </label>
@@ -4269,7 +4355,7 @@ function renderSetupModal() {
           <button class="btn primary" type="submit">Guardar cambios</button>
           <button class="btn ghost" type="button" data-smact="cancel-edit">Cancelar</button>
         </div>
-        <button class="btn ghost danger" type="button" data-smact="delete">🗑 Eliminar guitarra</button>
+        <button class="btn ghost danger" type="button" data-smact="delete">🗑 Eliminar de mi setup</button>
       </div>
     </form>`;
 
@@ -4277,7 +4363,7 @@ function renderSetupModal() {
     <button class="icon-btn modal-close" data-sclose title="Cerrar (Esc)">✕</button>
     <div class="gallery setup-gallery">
       <div class="gallery-main${active ? " zoomable" : ""}"${active ? ' data-szoom title="Clic para ampliar la foto"' : ""}>
-        ${active ? setupFramed(active.src, false) : `<div class="noimg" style="font-size:80px;opacity:.22">🎸</div>`}
+        ${active ? setupFramed(active.src, false) : `<div class="noimg" style="font-size:80px;opacity:.22">${isGear(g) ? "🎛" : "🎸"}</div>`}
         ${active ? `<button type="button" class="gal-zoom-btn" data-szoom title="Ampliar la foto">⤢ Ampliar</button>` : ""}
         ${gal.length > 1 ? `<button type="button" class="gal-nav prev" data-sgal="-1">‹</button><button type="button" class="gal-nav next" data-sgal="1">›</button>
           <span class="gal-count">${state.setupPhotoIdx + 1} / ${gal.length}</span>` : ""}
@@ -4505,7 +4591,7 @@ function bindSetup() {
         closeSetupModal();
         await loadSetup(res);
         api("/api/settings").then((s) => { state.money = s; });
-        toast("Guitarra eliminada del setup.");
+        toast("Eliminada de tu setup.");
       } catch (err) { toast(err.message, true); }
     }
   });
@@ -4532,6 +4618,7 @@ function bindSetup() {
       e.preventDefault();
       const f = e.target;
       const patch = {
+        tipo: f.tipo.value,
         marca: f.marca.value.trim(),
         modelo: f.modelo.value.trim(),
         anio: f.anio.value.trim(),
@@ -4616,17 +4703,18 @@ function bindSetup() {
     const f = e.target;
     const prevIds = new Set(state.setup.map((x) => x.id));
     const res = await saveSetup([...state.setup, {
+      tipo: f.tipo.value,
       marca: f.marca.value.trim(),
       modelo: f.modelo.value.trim(),
       anio: (f.anio?.value || "").trim(),
       estado: Number(f.estado.value) || 8,
-      permuta: "no",
+      permuta: f.tipo.value === "equipo" ? "si" : "no",
       venta: false,
       precio_venta: 0,
       notas: "",
     }]);
     f.reset();
     const added = (res?.guitars || []).find((x) => !prevIds.has(x.id));
-    if (added) openSetupModal(added.id);
+    if (added) openSetupModal(added.id, { edit: isGear(added) }); // a un equipo le falta el valor, que lo pones tú
   });
 }

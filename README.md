@@ -1,6 +1,6 @@
 # ✦ Guitar Hub
 
-Tu centro de búsqueda de **guitarras eléctricas usadas en Chile y EE. UU.**: junta avisos de **Facebook Marketplace**, **Mercado Libre**, **Reverb**, **Sweetwater Used** y **Guitar Center Used**, guarda fotos y descripciones, calcula el costo puesto en Chile y usa tu suscripción de **Google (Antigravity CLI `agy`)** de forma inteligente y eficiente.
+Tu centro de búsqueda de **guitarras eléctricas usadas en Chile y EE. UU.**: junta avisos de **Facebook Marketplace**, **Mercado Libre**, **Reverb**, **Sweetwater Used** y **Guitar Center Used**, guarda fotos y descripciones, calcula el costo puesto en Chile y las revisa con las suscripciones que ya pagas: **ChatGPT** primero y **Google** de respaldo.
 
 > El proyecto anterior ("Deal Radar", carpetas `backend/` y `frontend/`) sigue intacto. Su README quedó en `README-radar-antiguo.md`.
 
@@ -9,45 +9,48 @@ Tu centro de búsqueda de **guitarras eléctricas usadas en Chile y EE. UU.**: j
 Doble clic en el acceso directo **Guitar Hub** del escritorio, o en `app/Guitar Hub/Guitar Hub.exe`. Abre en su propia ventana, sin consola ni navegador. Mientras esté abierta (o minimizada) el piloto automático sigue trabajando; al cerrarla, se detiene todo.
 
 - El `.exe` necesita la carpeta `_internal` que está a su lado: para moverlo, mueve la carpeta completa o usa un acceso directo. Los datos se leen de `hub-data/` del proyecto; fuera del proyecto, de `%LOCALAPPDATA%\Guitar Hub\hub-data`.
-- Necesita **Antigravity CLI (`agy`)** iniciado con tu cuenta Google y el Chromium de Playwright. Si falta Chromium: `.venv\Scripts\python -m playwright install chromium`.
-- Si algo falla al abrir, el detalle queda en `hub-data/app.log`.
+- Necesita **Codex CLI (`codex`)** iniciado con tu cuenta de ChatGPT, **Antigravity CLI (`agy`)** con tu cuenta Google y el Chromium de Playwright. Si falta Chromium: `.venv\Scripts\python -m playwright install chromium`.
+- Si algo falla, el detalle queda en `hub-data/app.log`, con la hora en que se abrió y se cerró y quién la cerró.
 - **Si cambias el código**, cierra la app y recompila: `powershell -ExecutionPolicy Bypass -File desktop\build.ps1`.
 - Alternativa sin compilar: `GuitarHub.bat` (abre en el navegador, http://127.0.0.1:8765).
 
-### Conectar Google (Antigravity CLI)
+### Conectar tus suscripciones
 
-Guitar Hub llama a la CLI `agy` usando tu sesión de Google — **no necesita API keys aparte** ni suscripciones separadas de Anthropic u OpenAI:
+El Hub no usa API keys pagadas: llama a las CLI oficiales con tu propia sesión. En **Ajustes** ves en vivo cuánto queda de cada una (ventanas de 5 horas y semanal) y qué agente la está gastando.
 
-1. En el Hub: **Ajustes → Iniciar sesión en Google** (o `agy login` en terminal).
-2. Pulsa **Probar conexión**.
-3. En **Cuota de tu plan Google** verás en vivo las ventanas de **5 horas y semanal** de **Google Gemini** y de **Claude vía Google**.
+- **ChatGPT**: `codex login` en una terminal, una sola vez. En Ajustes elige **Inteligente · ChatGPT + Gemini**.
+- **Google**: **Ajustes → Iniciar sesión en Google** (o `agy login`) y luego **Probar conexión**.
+- **Claude**: apagado. Se puede activar en Ajustes como último recurso; gasta la misma cuota que usas para trabajar.
 
-### Enrutamiento eficiente de modelos
+### Qué IA usa cada agente
 
-En modo **Auto: Google + Claude vía Google** (por defecto):
+En modo **Inteligente** todo va primero a ChatGPT, con el modelo más barato que responde bien cada cosa (`PLAN` en `ranker.py`):
 
-| Rol / agente | Modelo por defecto | Por qué |
+| Agentes | Modelo | Por qué |
 | --- | --- | --- |
-| Filtro rápido (lotes de texto) y portadas (miniaturas) | `gemini-4-hydrogen-low` | Máximo ahorro de cuota y baja latencia para alto volumen |
-| Observador ciego de fotos y mensajes al vendedor | `gemini-4-hydrogen-medium` | Buena precisión visual y redacción rápida |
-| Investigador web, tasador internacional, preguntas y parser de permutas | `gemini-helium-medium` | Búsqueda web sólida (`search_web`) con gasto equilibrado |
-| Evaluador, análisis a fondo, contador de cuerdas y recomendaciones | `gemini-helium-high` | Análisis profundo con fotos y fichas |
-| Orquestador final y juez de permutas | `claude-opus-5-5-medium` (vía Google si cuota 3p ≥ 10 %) → respaldo automático `gemini-4-neon-high` | Usa lo mejor en decisiones clave y cae solo a Google si se agota la cuota 3p |
+| Portero, puntaje rápido, portadas, mensajes, lectura de permutas, investigador y tasador web | `gpt-6-luna` | Lo masivo: halló lo mismo que los más caros |
+| Vistazo a las fotos y observador | `gpt-6.1-terra` | Ve detalles que al más barato se le pasan |
+| Evaluador, dudas con fotos, análisis a fondo, identificación, preguntas, recomendaciones, decisión final y permutas | `gpt-6.2-sol` | Lo que juzga o lees tú |
+| Vara: calce y nivel de cada modelo | `gpt-6.3-astra` | El que mejor conoce los catálogos; se paga una vez por modelo |
 
-En modo **Inteligente · ChatGPT + Claude + Gemini** (se elige en Ajustes) cada agente usa tus suscripciones en este orden (`PLAN` en `ranker.py`):
+Si ChatGPT se queda sin cuota sigue Gemini. Con menos de 15 % de ChatGPT, ese resto se guarda para lo que pidas tú: lo masivo pasa a Gemini y el trabajo de fondo espera. En modo **Solo Google Gemini** o **Google + Claude vía Google** todo usa tu plan de Google.
 
-| Agentes | Orden |
-| --- | --- |
-| Filtro, portadas, observador, mensajes, lectura de permutas | Gemini → Claude Haiku → ChatGPT |
-| Investigador y tasador web | Gemini → Claude Sonnet (Codex no busca en la web) |
-| Foto del setup, contador de cuerdas | Gemini → Claude Sonnet → ChatGPT |
-| Evaluador, dudas con fotos, análisis a fondo | Claude Sonnet → ChatGPT → Gemini |
-| Decisión final y permutas | ChatGPT → Claude Opus → Gemini |
-| Identificación, preguntas y recomendaciones | ChatGPT → Claude Sonnet → Gemini |
+### Cómo se revisa cada aviso
 
-Un proveedor sin cuota queda en pausa para no repetir intentos. Si la CLI de Claude avisa que queda poca cuota, Claude pasa al último lugar.
+De lo más barato a lo más caro; cada capa le ahorra trabajo a la siguiente (`revision.py`):
 
-En modo **Solo Google Gemini**, todas las tareas usan exclusivamente modelos Gemini. Ante cualquier error de cuota o límite (`429`, `RESOURCE_EXHAUSTED`), el enrutador cae en cascada a un modelo Google más liviano sin botar la tarea.
+1. **Reglas** (gratis): qué es, qué modelo dice ser, si acepta permuta y qué pide a cambio.
+2. **Portero**: decide lo que el filtro por palabras no reconoce, para que ninguna guitarra se pierda.
+3. **Puntaje rápido** del texto y **vara**: calce con tus roles y nivel del modelo, con la misma escala para todos los avisos.
+4. **Vistazo**: todas sus fotos en un solo mosaico; dice qué guitarra es, cómo está y cuál es la portada.
+5. **A fondo**: ficha del modelo, precio usado afuera y nueva en Chile, y evaluación con sus fotos. Unas pocas por pasada, por importancia (`cola.py`).
+6. **Decisión final**: compara las finalistas entre sí.
+
+Un aviso ya revisado solo se vuelve a pagar si cambia algo que importa.
+
+### El trato
+
+En **Mi setup** marcas qué entregarías en permuta y en **Ajustes** el efectivo máximo. `deal.py` calcula, sin IA, con cuál de tus cosas pondrías menos plata por cada guitarra. Con **prioridad a permutas**, las que las aceptan suben y las que quedan fuera de tu tope bajan.
 
 ### Por descubrir
 
@@ -85,11 +88,18 @@ Mercado Libre pide iniciar sesión a las visitas automáticas, así que el Hub n
 hub/
   config.py            rutas, defaults Google IA, supuestos importación y CDNs permitidos
   server.py            API FastAPI + interfaz web (+ endpoints /api/ai/* y /api/imports/*)
-  ranker.py            Antigravity CLI (agy), enrutador con fallback, visión, search_web y prompts
-  provider_balances.py lectura en vivo de cuotas desde `agy usage --json`
+  ranker.py            instrucciones de cada agente y reparto entre ChatGPT, Gemini y Claude
+  provider_balances.py lectura en vivo de las cuotas de ChatGPT, Google y Claude
   imports.py           importación USA, aduanas chilenas (TLC/FOB/IVA), búsqueda IA y cruce con Chile
   jobs.py              tareas en segundo plano y piloto automático
+  relevance.py         filtro gratis: guitarra eléctrica, bajo, acústica, equipo u otra cosa
+  portero.py           decide lo que ese filtro no reconoce
+  scoring.py           puntaje, topes y nombre de cada modelo
+  vara.py              calce y nivel de cada modelo, con una sola escala
+  revision.py          reglas gratis y vistazo a las fotos
+  cola.py              qué se analiza a fondo primero y cuántas por día
   equipo.py            orquestación del equipo de agentes
+  deal.py              cómo conseguirías cada guitarra con tus cosas y tu tope de efectivo
   fichas.py            fichas por modelo, dólar/euro observado (mindicador.cl) y precios
   trade.py             evaluador de permutas con chat y fotos
   misetup.py           tu colección, tasaciones y roles
@@ -97,6 +107,9 @@ hub/
   mobile.py            cola de solicitudes del celular que ejecuta el PC
   ai_bridge.py         turno de IA del celular atendido por ChatGPT en el PC
   radar_cache.py       caché del listado y envío de solo los avisos que cambiaron
+  sync.py              copia entre el PC y la nube
+  cambios.py           qué vale si cambiaste algo en el PC y en el celular: siempre lo más nuevo
+  migrate.py           arreglos de datos que se hacen una vez al abrir una versión nueva
   db.py                SQLite (hub-data/hub.db)
   static/
     app.js             vistas, eventos y estado de la sesión

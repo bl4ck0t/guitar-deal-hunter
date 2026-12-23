@@ -64,13 +64,11 @@ class GoogleRoutingTest(unittest.TestCase):
             self.assertEqual(chain[0], "gemini-4-neon-high")
 
     def test_grounded_prices_require_search_and_valid_url(self):
-        self.assertEqual(ranker.clean_prices_grounded([{"usd": 1200, "usada": True, "url": "https://reverb.com/item/96016914-x"}], used_search=False)["usd"], [])
-        got = ranker.clean_prices_grounded([
-            {"usd": 1200, "usada": True, "vendida": True, "misma": True, "fecha": 2026, "url": "https://reverb.com/item/96016914-x"},
-            {"usd": 1300, "usada": True, "vendida": False, "misma": True, "fecha": 2026, "url": "http://127.0.0.1/bad"},
-        ], used_search=True)
-        self.assertEqual(len(got["precios"]), 1)
-        self.assertEqual(got["usd_mid"], 1200)
+        row = {"monto": 1200, "dice": "$1,200 sold", "moneda": "USD", "usada": True, "vendida": True, "misma": True, "fecha": 2026, "url": "https://reverb.com/item/96016914-x"}
+        rows = [row, {**row, "monto": 1300, "dice": "$1,300", "url": "http://127.0.0.1/bad"}]
+        self.assertEqual(ranker.clean_prices(rows, ranker._proof({"_provider": "google", "_used_search": False}))["usd"], [])
+        got = ranker.clean_prices(rows, ranker._proof({"_provider": "google", "_used_search": True}))
+        self.assertEqual(([p["usd"] for p in got["precios"]], got["usd_mid"]), ([1200], 1200))
 
 
 class ImportsTest(unittest.TestCase):

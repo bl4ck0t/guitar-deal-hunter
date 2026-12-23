@@ -134,19 +134,6 @@ class MarketStudyTest(unittest.TestCase):
         self.assertLess(val["valor"], 3_200_000)
         self.assertEqual(val["muestras_segmento"], 6)
 
-    def test_extract_retail_meta_validation(self):
-        meta = ranker._extract_retail_meta(
-            {"nuevo_clp": 2_500_000, "nuevo_usd": 2499, "nuevo_url": "https://www.sweetwater.com/store/detail/PIA3761", "descontinuada": False},
-            grounded=True,
-            used_search=True,
-        )
-        self.assertEqual(meta["nuevo_clp"], 2_500_000)
-        self.assertEqual(meta["nuevo_usd"], 2499)
-        self.assertEqual(meta["nuevo_url"], "https://www.sweetwater.com/store/detail/PIA3761")
-        self.assertIs(meta["descontinuada"], False)
-        # Sin WebSearch en modo grounded, se rechaza todo
-        self.assertEqual(ranker._extract_retail_meta({"nuevo_clp": 2_500_000}, grounded=True, used_search=False), {})
-
     def test_run_study_persists_ai_calibration_and_api_returns_it(self):
         fake_res = {
             "_provider": "google",
@@ -290,6 +277,20 @@ class MarketStudyTest(unittest.TestCase):
         self.assertLessEqual(plan["tope_max"], 2_990_000)
         self.assertLess(plan["reventa_rapida"], plan["tope_max"])
         self.assertIn("días publicada", plan["palanca_razon"])
+
+    def test_buying_advice_is_one_clear_sentence_for_each_price(self):
+        def said(price, **basis):
+            listing = {"id": "x", "source": "facebook", "title": "Ibanez RG1570", "price": price, "ai": {
+                "brand": "Ibanez", "model": "RG1570", "verdict": "buena", "fair_price_clp": 1_000_000, "price_basis": {"spread_negociacion": 0.09, **basis}}}
+            plan = market_study.buying_strategy(listing, study=market_study.get_study(rows=[]))
+            for key in ("abrir_en", "tope_max"):
+                self.assertIn(f"${plan[key]:,}".replace(",", "."), plan["veredicto"])
+            self.assertNotRegex(plan["veredicto"], r"\d,\d|\$\d+k|\dM\b|\. [a-z]")
+            return plan["veredicto"]
+        self.assertTrue(said(700_000).startswith("Está 30% bajo lo que vale."))
+        self.assertTrue(said(1_000_000).startswith("El precio es justo."))
+        self.assertTrue(said(1_300_000).startswith("Piden 30% más de lo que vale."))
+        self.assertTrue(said(1_300_000, nueva_clp=1_350_000).startswith("Cuesta casi lo mismo que nueva en tienda ($1.350.000)."))
 
     def test_listing_endpoint_includes_buy_plan_and_reprice_works(self):
         row, _ = db.upsert_listing({

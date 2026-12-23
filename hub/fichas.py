@@ -6,6 +6,8 @@ se guarda, y de ahí salen los datos que la app afirma. El valor combina lo inve
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
@@ -22,34 +24,45 @@ def fresh(ficha: dict | None) -> bool:
     return bool(ficha) and "ok" in ficha and datetime.now(timezone.utc) - datetime.fromisoformat(ficha["at"]) < MAX_AGE
 
 
-def dollar() -> float:
-    """Dólar observado del día (mindicador.cl, dato público). Si no responde, el último conocido."""
-    saved = db.get_fichas(["_dolar"]).get("_dolar")
+_no_rate: dict[str, float] = {}  # moneda → cuándo falló: con el sitio caído no se espera de nuevo en cada recálculo
+
+
+def _daily(name: str, url: str, read: Callable[[dict], object]):
+    """Dato público que se consulta una vez al día. Si no responde, el último conocido."""
+    saved = db.get_fichas([f"_{name}"]).get(f"_{name}")
     if saved and datetime.now(timezone.utc) - datetime.fromisoformat(saved["at"]) < timedelta(hours=20):
         return saved["valor"]
-    try:
-        value = float(httpx.get("https://mindicador.cl/api/dolar", timeout=8, verify=photos._ssl_context()).json()["serie"][0]["valor"])
-        if 300 < value < 3000:
-            db.save_ficha("_dolar", {"valor": value})
-            return value
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError):
-        pass
-    return saved["valor"] if saved else DOLLAR_FALLBACK
+    if time.monotonic() - _no_rate.get(name, -1e9) > 1800:
+        try:
+            if value := read(httpx.get(url, timeout=4, verify=photos._ssl_context()).json()):
+                db.save_ficha(f"_{name}", {"valor": value})
+                return value
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, ZeroDivisionError, OSError):
+            pass
+        _no_rate[name] = time.monotonic()
+    return saved["valor"] if saved else None
+
+
+def _observed(name: str) -> float | None:
+    """Valor del día en pesos (mindicador.cl)."""
+    return _daily(name, f"https://mindicador.cl/api/{name}", lambda d: v if 300 < (v := float(d["serie"][0]["valor"])) < 3000 else None)
+
+
+def dollar() -> float:
+    return _observed("dolar") or DOLLAR_FALLBACK
 
 
 def euro() -> float | None:
-    """Euro observado en CLP (Mindicador). Se usa para convertir anuncios publicados en EUR."""
-    saved = db.get_fichas(["_euro"]).get("_euro")
-    if saved and datetime.now(timezone.utc) - datetime.fromisoformat(saved["at"]) < timedelta(hours=20):
-        return float(saved["valor"])
-    try:
-        value = float(httpx.get("https://mindicador.cl/api/euro", timeout=8, verify=photos._ssl_context()).json()["serie"][0]["valor"])
-        if 300 < value < 3000:
-            db.save_ficha("_euro", {"valor": value})
-            return value
-    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError):
-        pass
-    return float(saved["valor"]) if saved else None
+    """Para convertir anuncios publicados en EUR."""
+    return _observed("euro")
+
+
+def in_dollars(coin: str) -> float | None:
+    """Cuántos dólares vale una unidad de esa moneda (frankfurter.dev, con los datos del Banco Central Europeo)."""
+    if coin == "USD":
+        return 1.0
+    rates = _daily("monedas", "https://api.frankfurter.dev/v1/latest?base=USD", lambda d: {k: float(v) for k, v in d["rates"].items()})
+    return 1 / rates[coin] if rates and coin in rates else None
 
 
 def canon(key: str, ficha: dict | None) -> str:

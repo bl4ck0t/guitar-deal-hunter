@@ -1,10 +1,12 @@
 """Lectura de la respuesta línea a línea de Claude (sin llamar a Claude)."""
+import json
 import unittest
 from datetime import date
+from unittest import mock
 
 from hub import fichas, photos, scoring
 from hub.jobs import equipo
-from hub.ranker import ClaudeError, clean_prices, price_year, parallel, reach, _check_rejection, _expand, _LineReader, _seen, drop_contradicted, drop_unsupported
+from hub.ranker import ClaudeError, _proof, clean_prices, price_year, parallel, _check_rejection, _expand, _LineReader, _seen, drop_contradicted, drop_unsupported
 
 
 guarded = equipo.guarded
@@ -21,7 +23,7 @@ class LineReaderTest(unittest.TestCase):
         self.assertEqual([x["i"] for x in rows], [0, 2])
 
 
-ROW = {"cal": 8, "niv": 8, "est": 8, "base": 1_200_000, "v": "buena"}
+ROW = {"cal": 8, "niv": 8, "est": 8, "base": 1_200_000, "v": "buena", "b": "Ibanez", "m": "RG1570"}
 CFG = {"budget_max_clp": 1_800_000, "trade_max_clp": 3_500_000}
 
 
@@ -73,6 +75,12 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual((odd["verdict"], fine["verdict"]), ("buena", "ganga"))
         self.assertLess(odd["score"], fine["score"])
 
+    def test_without_a_model_there_is_no_price_to_compare(self):
+        blind = score(650_000, m=None)
+        self.assertEqual((blind["verdict"], blind["fair_price_clp"], blind["score"] <= 45), ("sin_datos", None, True))
+        seen = scoring.apply({**_expand({**ROW, "m": None}), "verified": True}, 1_000_000, CFG)  # el evaluador la vio en las fotos
+        self.assertIsNotNone(seen["fair_price_clp"])
+
     def test_same_model_shares_yardstick(self):
         p = [_expand({**ROW, "cal": c, "base": b})["parts"] for c, b in ((8, 1_200_000), (9, 1_150_000), (8, 1_250_000))]
         self.assertEqual([x["base"] for x in scoring.level(p)], [1_200_000] * 3)
@@ -89,25 +97,49 @@ class ModelCapTest(unittest.TestCase):
 
 class PriceTest(unittest.TestCase):
     YEAR = date.today().year
-    FOUND = f"Links: https://tienda.com/a https://tienda.com/b https://tienda.com/c https://reverb.com/item/2702479-x https://reverb.com/item/96016914-y {YEAR}. Sold for $1,500.00, $600 and US$700; listed $2,100, C$650, €900 and 800 USD."
+    HITS = [("https://tienda.com/a", "Sold for $600"), ("https://tienda.com/b", "US$700"), ("https://tienda.com/c", "listed 800 USD, C$650 or $1,500.00"),
+            ("https://reverb.com/item/2702479-x", "$1,500"), ("https://reverb.com/item/96016914-y", "$700, was $800"), ("https://tienda.cl/nueva", "$1.939.930 · $1.250.000")]
 
-    def p(self, usd, **k):
-        return {"usd": usd, "usada": True, "vendida": True, "misma": True, "url": "https://tienda.com/a", "fecha": self.YEAR, **k}
+    def p(self, n, **k):
+        return {"monto": n, "dice": f"${n:,} · {self.YEAR}", "moneda": "USD", "usada": True, "vendida": True, "misma": True, "url": "https://tienda.com/a", "fecha": self.YEAR, **k}
 
-    def test_only_prices_written_in_the_search_results_survive(self):
-        got = clean_prices([self.p(600), self.p(700, url="https://tienda.com/b"), self.p(800, vendida=False, url="https://tienda.com/c"), self.p(650), self.p(900), self.p(555), self.p(1500, misma=False),
-                            self.p(700, url="https://reverb.com/inventado"), self.p(2100, usada=False), {"usd": "x"}, None], self.FOUND)
-        self.assertEqual([x["usd"] for x in got["precios"]], [600, 700, 800, 1500])
+    def read(self, rows, who="chatgpt"):
+        hits = [{"url": u, "title": "x", "snippet": t} for u, t in self.HITS]
+        return clean_prices(rows, _proof({"_provider": who, "_used_search": True, "_found": json.dumps(hits)}))
+
+    def test_only_prices_the_search_returned_survive(self):
+        rows = [self.p(600), self.p(700, url="https://www.tienda.com/b/?utm=x"), self.p(800, vendida=False, url="https://tienda.com/c"), self.p(1500, misma=False, url="https://tienda.com/c"),
+                self.p(700, url="https://reverb.com/inventado"), self.p(555, dice="precio no visible"), self.p(0, monto=None), {"monto": "x"}, None]
+        got = self.read(rows)
+        self.assertEqual([(x["usd"], x["url"][-1]) for x in got["precios"]], [(600, "a"), (700, "b"), (800, "c"), (1500, "c")])
         self.assertEqual((got["usd"], got["usd_mid"], got["usd_n"]), ([600, 744], 700, 3))
-        self.assertEqual(clean_prices([self.p(1500, misma=False)], self.FOUND)["usd"], [])
+        self.assertEqual(self.read([self.p(600, misma=False)])["usd"], [])
+
+    def test_each_provider_is_checked_against_what_it_shows(self):
+        hidden = self.p(1750, url="https://tienda.com/b", dice="$1,750 · Used – Excellent · Listed a year ago", fecha=None)
+        got = self.read([hidden])["precios"][0]  # ChatGPT lee más que el extracto que entrega: basta con que el enlace haya salido
+        self.assertEqual((got["usd"], got["anio"]), (1750, price_year("https://tienda.com/b", None, "a year ago")))
+        self.assertEqual([x["usd"] for x in self.read([hidden, self.p(600)], "claude")["precios"]], [600])  # Claude muestra todo: tiene que estar la cifra
+
+    def test_the_currency_on_the_page_rules(self):
+        with mock.patch("hub.fichas._daily", return_value={"EUR": .8, "CAD": 1.3}):  # la IA dijo dólares en todas
+            rows = [self.p(1500, dice="€1,500 · used", url="https://tienda.com/c"), self.p(650, dice="C$650", url="https://tienda.com/c"), self.p(1500, dice="1,500 kr", moneda="SEK", url="https://tienda.com/c")]
+            self.assertEqual([x["usd"] for x in self.read(rows)["precios"]], [1875, 500])
+
+    def test_the_cheapest_store_sets_the_new_price(self):
+        new = {"usada": False, "vendida": False, "url": "https://tienda.cl/nueva", "moneda": "CLP"}
+        got = self.read([self.p(1_939_930, dice="$1.939.930", **new), self.p(1_250_000, dice="$1.250.000", **new), self.p(600, usada=False, misma=False)])
+        self.assertEqual((got["nuevo_clp"], got["nuevo_url"], got["usd"], "nuevo_usd" in got), (1_250_000, "https://tienda.cl/nueva", [], False))
 
     def test_old_listings_do_not_set_the_price(self):
         old, new = "https://reverb.com/item/2702479-x", "https://reverb.com/item/96016914-y"
-        self.assertEqual(price_year(old, 2026, "2026"), 2016)  # el número de aviso manda sobre lo que diga Claude
-        got = clean_prices([self.p(1500, url=old), self.p(700, url=new), self.p(800, url=new)], self.FOUND)
+        self.assertEqual(price_year(old, 2026, "2026"), 2016)  # el número de aviso manda sobre lo que diga la IA
+        years = [price_year("https://tienda.com/x-2021", 2021, t) for t in ("Used 2021", "$900 · Used · Add to Cart", "$900 · Sold Out · Add to Cart", "Listed 5 years ago · Add to Cart")]
+        self.assertEqual(years, [None, self.YEAR, None, self.YEAR - 5])  # el año del enlace es el de fabricación; lo que sigue a la venta es de hoy
+        got = self.read([self.p(1500, url=old), self.p(700, url=new), self.p(800, url=new)])
         self.assertEqual((got["usd"], got["usd_n"], len(got["precios"])), ([700, 700], 1, 3))  # y un aviso con dos precios es un solo dato
-        self.assertEqual(clean_prices([self.p(1500, url=old)], self.FOUND)["usd"], [])
-        self.assertEqual(clean_prices([self.p(600, fecha=None)], self.FOUND)["usd_n"], 0)  # sin fecha no da certeza
+        self.assertEqual(self.read([self.p(1500, url=old)])["usd"], [])
+        self.assertEqual(self.read([self.p(600, fecha=None)])["usd_n"], 0)  # sin fecha no da certeza
 
     def test_certainty_needs_real_prices_that_agree(self):
         sheet = {"precios_at": "2026-12-16T00:00:00+00:00", "usd": [600, 744], "usd_mid": 700, "usd_n": 3}
@@ -131,14 +163,6 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(len(logs), 2)
         with self.assertRaises(ClaudeError):
             parallel(guarded(agent, logs.append, "Tasador"), ["You've hit your session limit"], 1)
-
-
-class ReachTest(unittest.TestCase):
-    def test_money_is_checked_by_code(self):
-        money = {"budget_max_clp": 1_800_000, "trade_max_clp": 3_500_000}
-        got = [reach({"price": p, "ai": {"parts": {"sin_permuta": no}}}, money)[0] for p, no in
-               ((1_500_000, True), (2_600_000, True), (2_600_000, False), (4_000_000, False), (None, False))]
-        self.assertEqual(got, [True, False, None, False, None])
 
 
 class RejectionTest(unittest.TestCase):
@@ -200,6 +224,8 @@ class PriceVerdictTest(unittest.TestCase):
         self.assertEqual(v("ganga", 650, 650_000), "buena")  # precio de relleno
         self.assertEqual(v("sospechosa", 100_000, 900_000), "sospechosa")
         self.assertEqual(v("buena", 500_000, None), "buena")
+        self.assertEqual([v("buena", p, 1_000_000, False) for p in (700_000, 850_000, 930_000, 1_140_000, 1_160_000)],
+                         ["buena", "buena", "precio_justo", "precio_justo", "cara"], "con un valor solo estimado, una diferencia chica no dice nada")
 
 
 class ModelKeyTest(unittest.TestCase):

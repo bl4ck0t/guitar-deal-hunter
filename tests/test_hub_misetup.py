@@ -86,13 +86,24 @@ class MiSetupTests(unittest.TestCase):
         self.assertEqual(g["valor_efectivo"], 320000)
         self.assertEqual(g["valor_permuta_efectivo"], 360000)
         self.assertEqual(data["total"], 320000)
-        self.assertEqual(data["en_permuta"], 360000)
+        self.assertEqual([(x["short"], x["value"]) for x in data["entregas"]], [("GRG220DX", 360000)])
         self.assertIn("tu_precio", g["venta_sugerida"])
+
+        # Un equipo sirve para permutar, pero ni cubre roles ni se investiga o tasa como guitarra
+        data = self.client.put("/api/setup", json={"guitars": [
+            {"id": gid, "marca": "Ibanez", "modelo": "GRG220DX", "permuta": "si"},
+            {"marca": "Neural DSP", "modelo": "Nano Cortex", "tipo": "equipo", "permuta": "si", "valor_manual": 580000},
+            {"marca": "Boss", "modelo": "DS-1", "tipo": "cualquiera"}]}).json()
+        nano = data["guitars"][1]
+        self.assertEqual([x["tipo"] for x in data["guitars"]], ["guitarra", "equipo", "guitarra"])
+        self.assertEqual([x["short"] for x in data["entregas"]], ["Nano Cortex", "GRG220DX"])
+        self.assertEqual((nano["venta_sugerida"]["publicar"], data["sin_tasar"]), (630000, 2))
+        self.assertIn("Nano Cortex (no es guitarra, es equipo,", ranker.profile(db.get_settings()))
 
         # Eliminar guitarra limpia todo
         d = self.client.delete(f"/api/setup/{gid}")
         self.assertEqual(d.status_code, 200)
-        self.assertEqual(len(d.json()["guitars"]), 0)
+        self.assertEqual([x["modelo"] for x in d.json()["guitars"]], ["Nano Cortex", "DS-1"])
 
     def test_multi_photo_upload_cover_switch_and_reverb_candidates(self) -> None:
         res = self.client.put("/api/setup", json={

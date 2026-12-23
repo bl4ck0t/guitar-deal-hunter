@@ -13,10 +13,22 @@ const plain = (l) => `${l.title} ${l.ai?.model || ""} ${l.description || ""}`.to
 const discount = (l) => (l.ai?.fair_price_clp && realPrice(l) ? 1 - l.price / l.ai.fair_price_clp : -9);
 const BAD = ["sospechosa", "sin_datos", "no_es_guitarra"];
 
+// El trato lo calcula el servidor (hub/deal.py): si acepta permuta, qué entregas tú, cuánta plata pones y cuánto pasa tu tope.
+const dealOf = (l) => l?.trato || l?.ai?.trato || null;
+
 function acceptsTrade(l) {
-  const t = plain(l);
-  if (/\b(no|sin|ni)\s+(acepto\s+|hago\s+|se\s+)?(permut|cambio)|\bsol[oa]\s+(la\s+)?venta\b|\bno\s+trades?\b|\bnot\s+interested\s+in\s+trades?\b|\bcash\s+only\b/.test(t)) return false;
-  return /\bpermut|\bv\s?[o/]\s?p\b|\bvop\b|\bparte de pago\b|\bopen\s+to\s+trades?\b|\baccept(?:s|ing)?\s+trades?\b|\btrades?\s+(?:welcome|considered)\b|\bwill\s+trade\b|\bfs\/ft\b|\bft\/fs\b/.test(t);
+  const deal = dealOf(l);
+  if (deal) return deal.acepta === true;
+  const t = plain(l); // tiendas y avisos de afuera
+  if (/\bno\s+trades?\b|\bnot\s+interested\s+in\s+trades?\b|\bcash\s+only\b/.test(t)) return false;
+  return /\bopen\s+to\s+trades?\b|\baccept(?:s|ing)?\s+trades?\b|\btrades?\s+(?:welcome|considered)\b|\bwill\s+trade\b|\bfs\/ft\b|\bft\/fs\b/.test(t);
+}
+
+function matchesDeal(l, want, cash) {
+  if (!want) return true;
+  const deal = dealOf(l);
+  const fits = deal?.ofrecida ? !deal.piden : realPrice(l) && (deal ? !deal.falta : !cash || l.price <= cash);
+  return (want === "alcanza" || acceptsTrade(l)) && (want === "acepta" || fits);
 }
 function extendedRange(l) {
   // Lo contado manda: tu corrección, y si no, las cuerdas que contaron los agentes en las fotos y la ficha.
@@ -31,20 +43,24 @@ function extendedRange(l) {
 }
 
 const TABS = {
-  para_mi: ["★ Mejores para mí", "Primero tus permutas y las recomendaciones finales. Luego se ordenan por puntaje.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
-  gangas: ["Gangas", "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo. Primero las comprobadas, ordenadas por descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
+  para_mi: ["★ Mejores para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  gangas: ["Bajo su valor", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
   descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
   siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
-  permuta: ["Aceptan permuta", "El aviso menciona permuta, parte de pago o trades.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
+  permuta: ["Aceptan permuta", "El vendedor acepta permuta. De mayor a menor puntaje.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
   nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
   revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
   todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
 };
 
-const rank = (l) => l.ai?.decided_rank ?? 99; // el orden en que la decisión final dejó a las finalistas
+// El número de la tarjeta es siempre el orden de la lista. Si empatan: la decisión final, la que pide menos plata y la más nueva.
+const rank = (l) => l.ai?.decided_rank ?? 99;
+const cash = (l) => dealOf(l)?.pone ?? (realPrice(l) ? l.price : 1e12);
+const byScore = (a, b) => (b.ai_score ?? -1) - (a.ai_score ?? -1) || rank(a) - rank(b) || cash(a) - cash(b)
+  || String(b.first_seen || "").localeCompare(String(a.first_seen || ""));
 
-// Las ofertas directas conservan prioridad en tu selección y en Permutas. Los demás filtros son estrictos.
+// Lo que te ofrecen en permuta siempre está en tu selección y en Permutas. Los demás filtros son estrictos.
 const offered = (l) => l.source === "permuta";
 const inTab = (k) => (l) => ((k === "para_mi" || k === "permuta") && offered(l)) || TABS[k][2](l);
 // Los avisos guardan el país, pero el menú agrupa Europa y Australia/NZ (db._region_sql).
@@ -76,6 +92,7 @@ function applyClientFilters(rows, f, scope) {
   const tokens = norm(f.q).split(/\s+/).filter(Boolean);
   const minP = f.min_price !== "" && f.min_price != null ? Number(f.min_price) : null;
   const maxP = f.max_price !== "" && f.max_price != null ? Number(f.max_price) : null;
+  const prices = f.verdict ? f.verdict.split(",") : null; // uno o varios juicios de precio
   const out = [];
   for (const l of rows || []) {
     if (l.hidden && !f.hidden) continue;
@@ -85,7 +102,7 @@ function applyClientFilters(rows, f, scope) {
       } else if (l.source !== f.source) continue;
     }
     if (scope === "international" && f.region && sellerRegion(l) !== f.region.toUpperCase()) continue;
-    if (f.verdict && (l.ai?.verdict || "") !== f.verdict) continue;
+    if (prices && !prices.includes(l.ai?.verdict)) continue;
     if (minP != null && Number.isFinite(minP) && (l.price == null || l.price < minP)) continue;
     if (maxP != null && Number.isFinite(maxP) && (l.price == null || l.price > maxP)) continue;
     if (f.favorites && !l.favorite) continue;
@@ -110,7 +127,7 @@ function applyClientFilters(rows, f, scope) {
   } else if (sort === "discount") {
     out.sort((a, b) => discount(b) - discount(a) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
   } else {
-    out.sort((a, b) => (b.ai_score ?? -1) - (a.ai_score ?? -1) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+    out.sort(byScore);
   }
   return out;
 }
@@ -190,21 +207,16 @@ function tabCount(base, tab, group) {
 function rankedRows(base, tab, filters, group) {
   if (filters.discarded) return base; // los descartados se miran aparte
   const rows = rowsInTab(base, tab, group);
-  const top = (l) => (offered(l) && ["para_mi", "permuta", "todas"].includes(tab) ? 0 : 1);
   if (filters.sort && filters.sort !== "score") return rows;
   if (tab === "descubrir" || tab === "revisar") {
-    return rows.sort((a, b) => (b.scout?.priority || 0) - (a.scout?.priority || 0) || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+    return rows.sort((a, b) => (b.scout?.priority || 0) - (a.scout?.priority || 0) || byScore(a, b));
   }
   if (tab === "gangas") {
     const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
-    return rows.sort((a, b) => top(a) - top(b) || backed(a) - backed(b) || discount(b) - discount(a));
+    return rows.sort((a, b) => backed(a) - backed(b) || discount(b) - discount(a));
   }
-  if (tab === "bajaron") return rows.sort((a, b) => top(a) - top(b) || lastDrop(b) - lastDrop(a) || (b.ai_score ?? 0) - (a.ai_score ?? 0));
-  // Primero las que te ofrecen en permuta; después las que recomienda la decisión final; el resto, por puntaje.
-  const first = (l) => (l.ai?.decision === "ver" ? rank(l) : 100);
-  return rows.sort((a, b) => top(a) - top(b)
-    || (tab === "para_mi" ? first(a) - first(b) : 0)
-    || (b.ai_score ?? -1) - (a.ai_score ?? -1));
+  if (tab === "bajaron") return rows.sort((a, b) => lastDrop(b) - lastDrop(a) || byScore(a, b));
+  return rows.sort(byScore);
 }
 
-export { TABS, BAD, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };
+export { TABS, BAD, dealOf, matchesDeal, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };

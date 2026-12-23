@@ -111,7 +111,8 @@ class SearchTests(_TempDbMixin, unittest.TestCase):
         self.assertFalse(stale(good, 70, description="¡Buen estado,  POCO uso!"))
         self.assertFalse(stale(good, 70, photos=["https://x/1.jpg", "https://x/2.jpg"], has_detail=False))
         self.assertTrue(stale({**good, "verified": 1}, 70, photos=["https://x/1.jpg", "https://x/2.jpg"]))
-        self.assertFalse(stale(low, 20, description=long, has_detail=True))
+        self.assertFalse(stale({"brand": "Ibanez", **low}, 20, description="Vendo por viaje, con funda y cable. Entrego en metro Baquedano", has_detail=True))
+        self.assertTrue(stale(low, 20, description=long, has_detail=True))  # algo así no se esperaba de una guitarra económica
         self.assertTrue(stale({"model": None, "verdict": "sin_datos"}, 20, description=long, has_detail=True))
 
     def test_mercado_libre_opens_the_window_that_saves_by_itself(self):

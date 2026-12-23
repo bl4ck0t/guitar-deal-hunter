@@ -13,7 +13,7 @@ import threading
 import traceback
 from pathlib import Path
 
-from . import db, fichas, jobs, photos, ranker, scoring
+from . import db, deal, fichas, jobs, photos, ranker, scoring
 from .config import DATA_DIR
 from .photos import TRADE_HOST, size as photo_size
 
@@ -38,8 +38,17 @@ def save_photos(tid: int, start: int, items: list[str]) -> list[str]:
             raise ValueError("Solo se aceptan fotos JPEG, PNG o WebP de hasta 8 MB.")
         name = f"{n}{kind[1]}"
         (folder / name).write_bytes(data)
+        photos.keep(f"permuta:{tid}/{name}", data)
         names.append(name)
     return names
+
+
+def remove(tid: int) -> None:
+    """Borra la permuta, sus fotos y la guitarra que había entrado a la búsqueda por ella."""
+    import shutil
+    db.delete_trade(tid)
+    db.update_listing(f"permuta:{tid}", hidden=1)
+    shutil.rmtree(PHOTO_DIR / str(tid), ignore_errors=True)
 
 
 def photo_path(tid: int, name: str) -> Path | None:
@@ -117,6 +126,7 @@ número de serie y señales de réplica, y úsalas en riesgos y en el valor. No 
 Decide considerando, en este orden: 1) valor real de cada una y qué tan seguro es (con certeza baja, sé prudente y dilo); 2) cuál le sirve más según su perfil y sus gustos: perder
 una guitarra que ya cumple un rol suyo cuesta más que su precio; 3) liquidez: la que menos se vende pierde valor si después quiere venderla; 4) riesgos concretos (réplica, número de serie,
 daños, piezas cambiadas); 5) el dinero: arma la mejor contraoferta realista, no la máxima teórica.
+limites (si viene) = lo que hoy sí entrega y lo máximo que pone en plata. Si mia no está en esa lista, dilo en titular. Nunca propongas que ponga más que ese tope: si para quedar a mano hace falta más, no le conviene.
 veredicto: aceptar (conviene tal cual) | aceptar_si (conviene con una condición concreta, dila en titular) | contraofertar (conviene con otro monto: dinero_justo) | rechazar.
 dinero_justo: CLP que él debería recibir (negativo si debe poner). minimo: lo mínimo a su favor con lo que todavía le conviene cerrar (puede ser negativo).
 titular: una frase. razones y riesgos: máximo 4 cada uno, concretos. preguntas: lo que debe preguntar o revisar antes de cerrar (máximo 4). mensaje: texto corto y amable para enviarle a la otra
@@ -150,6 +160,12 @@ def accounts(mine: dict, theirs: dict, cash: int) -> dict:
 def card(g: dict, settings: dict, log, *, force_reprice: bool = False) -> dict:
     """Identifica, investiga y tasa una guitarra. Reutiliza lo ya investigado."""
     out = {"marca": g["marca"], "modelo": g["modelo"], "estado": g["estado"], "detalles": g["detalles"]}
+    said = set(re.findall(r"[a-z0-9]+", scoring._norm_ascii(f"{g['marca']} {g['modelo']}")))
+    gear = next((x for x in settings.get("my_guitars") or [] if x.get("tipo") == "equipo" and deal.value(x)
+                 and set(re.findall(r"[a-z0-9]+", scoring._norm_ascii(x["modelo"]))) <= said), None)
+    if gear:  # un equipo tuyo vale lo que anotaste en Mi setup: los investigadores solo saben de guitarras
+        log(f"  «{gear['marca']} {gear['modelo']}»: uso el valor que tiene en Mi setup.")
+        return {**out, "valor_clp": deal.value(gear), "valor_ejemplar": deal.value(gear), "certeza": "media", "foto": gear.get("foto")}
     key = scoring.model_key({"brand": g["marca"], "model": g["modelo"], "verdict": "buena"})
     if not key:
         log(f"  ⚠ No pude normalizar la clave de modelo para «{g.get('marca')} {g.get('modelo')}».")
@@ -237,6 +253,7 @@ def _judge(trade: dict, cards: dict, parsed: dict, settings: dict, blocks: list[
             "ficha": ranker.ficha_text(c.get("ficha"))}
     ask = {"perfil": ranker.profile(settings), "conversacion": [{"quien": m["role"], "texto": m["text"]} for m in trade["messages"]],
            "mia": brief(cards["mia"]), "otra": brief(cards["otra"]), "cuentas": cards["cuentas"], "faltan": parsed.get("faltan"),
+           **({"limites": {"entrega_una_de": [x["name"] for x in deal.offers(settings)], "efectivo_max": settings.get("budget_max_clp")}} if settings.get("trade_first") else {}),
            **({"fotos_de": parsed.get("fotos")} if blocks else {})}
     res = ranker._call(_with_photos(ask, blocks), model=settings.get("final_model") or "gemini-4-neon-high", system=JUDGE_SYSTEM, schema=JUDGE_SCHEMA,
                        thinking=True, effort="high", timeout=900, images=bool(blocks), task="final")
@@ -295,6 +312,8 @@ def _work(tid: int, settings: dict) -> None:
     finally:
         with _lock:
             _running.discard(tid)
+        if db.get_trade(tid):
+            db.mark(f"t:{tid}")
 
 
 def to_search(tid: int, trade: dict) -> str | None:
@@ -308,10 +327,8 @@ def to_search(tid: int, trade: dict) -> str | None:
     same = [l for l in db.list_listings(limit=5000) if l["source"] in ("facebook", "mercadolibre") and not l.get("hidden")
             and scoring.model_key(l.get("ai")) == c["key"]]
     if same:  # ya está en la búsqueda: solo se anota
-        tag = f"Te la ofrecen en permuta (permuta #{tid})."
         for l in same:
-            if tag not in (l.get("notes") or ""):
-                db.update_listing(l["id"], notes=((l.get("notes") or "") + "\n" + tag).strip())
+            db.upsert_auto_note(l["id"], f"permuta:{tid}", "También te la ofrecen en una permuta.", llm="Auto · permutas")
         trade["en_busqueda"] = {"id": same[0]["id"], "nueva": False}
         db.save_trade(tid, trade)
         return same[0]["id"]
@@ -368,6 +385,7 @@ def send(tid: int | None, text: str, images: list[str] | None = None) -> dict:
             raise
         trade["messages"].append({"role": "usuario", "text": text or "(fotos)", "at": db.now(), **({"fotos": names} if names else {})})
         db.save_trade(tid, trade)
+        db.mark(f"t:{tid}")
         _running.add(tid)
     threading.Thread(target=_work, args=(tid, db.get_settings()), daemon=True, name=f"permuta-{tid}").start()
     return {**db.get_trade(tid), "id": tid}

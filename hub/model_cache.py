@@ -11,21 +11,18 @@ import hashlib
 import json
 import re
 import unicodedata
+from functools import lru_cache
 from statistics import median
 
-from . import db, fichas, imports, scoring
+from . import db, fichas, imports, revision, scoring
 
 # Señales de que este ejemplar tiene algo especial que conviene que revise la IA y no la caché rápida.
 _COMPLEX_RE = re.compile(
-    r"\b(?:upgrade(?:s)?|upgradeada|modificad[ao]s?|pastillas?\s+cambiadas?|c[aá]psulas?\s+cambiadas?|"
+    r"(?:\b(?:upgrade(?:s)?|upgradeada|modificad[ao]s?|pastillas?\s+cambiadas?|c[aá]psulas?\s+cambiadas?|"
     r"repintad[ao]|para\s+reparar|da[ñn]ad[ao]|quebrad[ao]|fisura|grieta|rot[ao]|proyecto|"
     r"luthier|custom\s+shop|sin\s+pastillas|cuerpo\s+solo|m[aá]stil\s+solo|neck\s+only|body\s+only|"
-    r"pack\s+guitarra|\+\s*(?:ampli(?:ficador)?|amp|pedal(?:es|era)?|interfaz)|zurda|left[- ]?handed)\b",
-    re.I,
-)
-_NO_TRADE_RE = re.compile(
-    r"\b(?:no|sin|ni)\s+(?:acepto\s+|hago\s+|se\s+)?(?:permut|cambio)|\bsol[oa]\s+(?:la\s+)?venta\b|"
-    r"\bno\s+trades?\b|\bcash\s+only\b|\bnot\s+interested\s+in\s+trades?\b",
+    r"r[eé]plicas?|copia|clon|imitaci[oó]n|no\s+original|tipo|estilo|busco|compro|"
+    r"pack|combo|zurda|left[- ]?handed)|(?:\+|\by|\bcon|\bmas|\bm[aá]s)\s*(?:ampli(?:ficador)?|amp|pedal(?:es|era)?|interfaz))\b",
     re.I,
 )
 _BRAND_ALIASES = {
@@ -36,11 +33,6 @@ _BRAND_ALIASES = {
 
 def _norm(s: str | None) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", str(s or "").lower()) if not unicodedata.combining(c))
-
-
-def _compact_codes(text: str) -> str:
-    """Compacta códigos separados con espacio o guión: «EC-1000» / «RG 5170B» → «ec1000» / «rg5170b»."""
-    return re.sub(r"(?<=[a-z])[\s-]+(?=\d{2,})", "", _norm(text))
 
 
 def _brand_family(brand: str | None) -> str:
@@ -60,17 +52,10 @@ def _brands_in_text(text: str) -> set[str]:
 
 
 def profile_hash(settings: dict) -> str:
-    """Huella del perfil y setup actual: si cambia el perfil, el calce en caché caduca automáticamente."""
-    blob = json.dumps(
-        {
-            "p": (settings.get("buyer_profile") or "").strip(),
-            "g": settings.get("my_guitars") or [],
-            "r": settings.get("my_roles") or [],
-        },
-        sort_keys=True,
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    """Huella de lo que decide el calce. Tasar una guitarra tuya o cambiarle la foto no bota lo ya evaluado."""
+    from . import vara
+    mine = sorted(str(scoring.build_key(g.get("marca"), g.get("modelo"))) for g in settings.get("my_guitars") or [] if g.get("tipo") != "equipo")
+    return hashlib.sha256(json.dumps([vara.mark(settings), mine]).encode()).hexdigest()[:16]
 
 
 def sync_catalog(rows: list[dict], raw_fichas: dict[str, dict], settings: dict) -> dict[str, dict]:
@@ -131,76 +116,83 @@ def sync_catalog(rows: list[dict], raw_fichas: dict[str, dict], settings: dict) 
     return db.get_models_map()
 
 
-def _model_code(entry: dict) -> str | None:
-    """Extrae el código alfanumérico distintivo del modelo (ej. «rg5170b», «ec1000», «js32», «rgdr4327r»)."""
-    compact = _compact_codes(f"{entry.get('model') or ''} {entry.get('std_name') or ''}")
-    codes = [
-        w for w in re.findall(r"[a-z0-9]+", compact)
-        if re.search(r"[a-z]", w) and re.search(r"\d{2,}", w) and not re.fullmatch(r"(?:19|20)\d\d", w) and len(w) >= 3
-    ]
-    if not codes:
-        return None
-    # Prefiere el código más específico (más largo).
-    return max(codes, key=len)
+# Palabras que separan versiones de un mismo modelo: si el aviso nombra una que la biblioteca no, puede ser otra guitarra.
+_VERSIONS = {name: re.compile(rx) for name, rx in {
+    "se": r"\bse\b(?! (?:vend|remat|perm|camb|ofre|busc|regal|entreg|envi|acept|us)\w*)", "s2": r"\bs2\b", "méxico": r"\bmim\b|\bmexic\w*", "japón": r"\bmij\b|\bcij\b|\bjapan\w*|\bjapon\w*", "eeuu": r"\busa\b|\bamerican[ao]?\b", "player": r"\bplayer\b",
+    "ii": r"\bii\b|\b2\b", "plus": r"\bplus\b", "deluxe": r"\bdeluxe\b", "ultra": r"\bultra\b", "elite": r"\belite\b", "professional": r"\bprofessional\b|\bpro\b", "performer": r"\bperformer\b",
+    "special": r"\bspecial\b", "studio": r"\bstudio\b", "custom": r"\bcustom\b(?! shop)", "custom shop": r"\bcustom shop\b", "standard": r"\bstandard\b", "classic": r"\bclassic\b", "junior": r"\bjunior\b|\bjr\b",
+    "vintage": r"\bvintage\b|\bvintera\b|\bavri\b|\breissue\b", "affinity": r"\baffinity\b|\bbullet\b", "squier": r"\bsquier\b", "ltd": r"\bltd\b", "e-ii": r"\be-?ii\b", "prestige": r"\bprestige\b", "premium": r"\bpremium\b",
+    "j.custom": r"\bj[. -]?custom\b", "genesis": r"\bgenesis\b", "firma": r"\bsignature\b|\bkirk\b|\bpetrucci\b|\bsatriani\b|\bvai\b", "hsh": r"\bhsh\b", "hss": r"\bhss\b", "hh": r"\bhh\b", "sss": r"\bsss\b",
+    "floyd": r"\bfr\b|\bfloyd\b", "ht": r"\bht\b|\bhardtail\b", "evertune": r"\bevertune\b", "multiescala": r"\bms\b|\bmulti-?(?:escala|scale)\b|\bfanned\b",
+    "zurda": r"\bzurd[ao]\b|\blefty\b|\bleft[- ]?hand", "barítono": r"\bbariton\w*", "7": r"\b7\b|\bsiete\b", "8": r"\b8\b|\bocho\b"}.items()}
+# Las que cambian la guitarra aunque el código sea el mismo: tienen que venir en el aviso, no basta con que las diga la biblioteca.
+_DISTINCT = {"se", "s2", "squier", "genesis", "custom shop", "j.custom", "floyd", "ht", "evertune", "multiescala", "zurda", "barítono", "7", "8"}
+# Lo que un título puede agregar sin cambiar qué guitarra es.
+_PLAIN = frozenset("""guitarra guitarras guitar electrica electricas electrico electric serie series vendo vende venta ventas permuto permuta permutas cambio vop vp v o p u y e a de del la el los las
+    un una en con sin se solo remato oferta urgente conversable impecable excelente buen buena perfecto perfecta estado condiciones muy como nueva nuevo casi poco uso usada usado original cuerdas 6 seis color
+    negra negro black blanca blanco white roja rojo red azul blue verde green amarilla amarillo yellow gris gray grey cafe brown natural dorada gold plateada silver morada purple rosada pink mate matte satin gloss
+    burst sunburst case hardcase estuche funda bolso bag gigbag""".split())
+
+
+@lru_cache(maxsize=8192)
+def _versions(text: str) -> frozenset[str]:
+    flat = _norm(text)
+    return frozenset(k for k, rx in _VERSIONS.items() if rx.search(flat))
+
+
+def same_version(title: str, name: str, *, has_code: bool) -> bool:
+    """¿El título y el modelo de la biblioteca nombran la misma versión? Con un código igual, importa lo que el título agrega y lo que cambia la guitarra."""
+    ours, theirs = _versions(title), _versions(name)
+    return ours <= theirs and not (theirs - ours) & _DISTINCT if has_code else ours == theirs
+
+
+@lru_cache(maxsize=8192)
+def _words(text: str) -> frozenset[str]:
+    out = frozenset(scoring._key_words(text))
+    return out - {"esp"} if "ltd" in out else out
+
+
+@lru_cache(maxsize=8192)
+def _own_code(name: str) -> str | None:
+    """El código que nombra al modelo por sí solo («rg5170b», «ec1000»). «Custom 22» no: también hay una SE."""
+    codes = [w for w in scoring._key_words(name) if scoring._is_code(w) and re.search(r"[a-z]", w) and not re.match(r"[a-z]{5,}\d", w)]
+    return max(codes, key=len, default=None)
+
+
+def is_model(listing: dict, entry: dict) -> bool:
+    """¿El aviso es, sin ninguna duda, ese modelo de la biblioteca? Si el título dice algo más, o el precio no calza, lo lee la IA: son unos 500 tokens."""
+    title, desc = str(listing.get("title") or ""), str(listing.get("description") or "").strip()
+    price, base = listing.get("price") or 0, entry.get("base_clp") or 0
+    name = f"{entry.get('std_name') or ''} {entry.get('model') or ''}"
+    code, words = _own_code(name), _words(title)
+    if code not in words if code else desc or words - _PLAIN != _words(name) - _PLAIN:
+        return False
+    if _COMPLEX_RE.search(title) or _COMPLEX_RE.search(desc[:400]):
+        return False
+    if price >= scoring.FAKE_PRICE and base and not .4 * base <= price <= 2 * base:  # a ese precio suele ser otra versión
+        return False
+    return not code or same_version(title, name, has_code=True)
 
 
 def match_cached_model(listing: dict, catalog: dict[str, dict], p_hash: str) -> dict | None:
-    """Devuelve un modelo de la biblioteca SOLO si el aviso coincide de forma clara e inequívoca (0 falsos positivos)."""
-    if not catalog or listing.get("notes") or (listing.get("note_thread") or []):
+    """El modelo de la biblioteca que corresponde al aviso, solo si coincide de forma clara e inequívoca."""
+    if not catalog or listing.get("notes") or listing.get("note_thread") or not (brands := _brands_in_text(str(listing.get("title") or ""))):
         return None
-    title = str(listing.get("title") or "").strip()
-    desc = str(listing.get("description") or "").strip()
-    if len(title) < 6:
-        return None
-    if _COMPLEX_RE.search(title) or _COMPLEX_RE.search(desc[:400]):
-        return None
+    hits = [e for e in catalog.values() if e.get("profile_hash") == p_hash and e.get("cal") is not None and e.get("niv") is not None and e.get("base_clp")
+            and _brand_family(e.get("brand")) in brands and is_model(listing, e)]
+    # Si calzan dos modelos distintos, mejor no adivinar.
+    return hits[0] if len(hits) == 1 else None
 
-    title_brands = _brands_in_text(title)
-    if not title_brands:
-        return None
-    compact_title = _compact_codes(title)
-    title_tokens = set(re.findall(r"[a-z0-9]+", compact_title))
-    title_has_genesis = "genesis" in title_tokens
-    norm_title = _norm(title)
 
-    hits: list[tuple[int, int, dict]] = []  # (specificity, sample_count, entry)
-    for entry in catalog.values():
-        if entry.get("profile_hash") != p_hash:
-            continue
-        if entry.get("cal") is None or entry.get("niv") is None or not entry.get("base_clp"):
-            continue
-        bf = _brand_family(entry.get("brand"))
-        if not bf or bf not in title_brands:
-            continue
-        entry_genesis = "genesis" in _norm(f"{entry.get('std_name') or ''} {entry.get('model') or ''}")
-        if entry_genesis != title_has_genesis:
-            continue
-
-        code = _model_code(entry)
-        std_norm = _norm(entry.get("std_name"))
-        if code and code in title_tokens:
-            # Si es una serie con variantes de 7/8 cuerdas, exige que coincidan las cuerdas si aparecen en el modelo.
-            if re.search(r"\b7\b", std_norm) and not re.search(r"(?:7|siete)", norm_title):
-                continue
-            if re.search(r"\b8\b", std_norm) and not re.search(r"(?:8|ocho)", norm_title):
-                continue
-            hits.append((len(code) + 20, int(entry.get("sample_count") or 1), entry))
-        elif std_norm and len(std_norm) >= 10 and std_norm in norm_title:
-            hits.append((len(std_norm), int(entry.get("sample_count") or 1), entry))
-
-    if not hits:
-        return None
-    hits.sort(key=lambda x: (-x[0], -x[1]))
-    # Si empatan dos modelos distintos con igual especificidad, mejor no adivinar: que lo evalúe la IA.
-    if len(hits) >= 2 and hits[0][0] == hits[1][0] and hits[0][2]["key"] != hits[1][2]["key"]:
-        return None
-    return hits[0][2]
+def known_text(name: str) -> dict:
+    """Textos de un aviso puntuado solo por su modelo: no se repite lo que se dijo de otra guitarra (sus golpes, su dueño, su permuta)."""
+    line = f"{re.sub(r' +', ' ', name).strip() or 'Modelo conocido'}: nota según su modelo; este aviso todavía no se ha leído a fondo."
+    return {"headline": line, "summary": line, "pros": [], "cons": [], "red_flags": []}
 
 
 def build_cached_ai(listing: dict, entry: dict, settings: dict, *, rate: float | None = None, market_factor: float = 1.0) -> dict:
     """Construye el análisis completo de un aviso nuevo reutilizando la evaluación memorizada del modelo (0 tokens IA)."""
-    txt = f"{listing.get('title') or ''} {(listing.get('description') or '')[:500]}"
-    no_trade = bool(_NO_TRADE_RE.search(txt))
+    no_trade = revision.trade(listing) is False
     base_parts = {
         "cal": float(entry["cal"]),
         "niv": float(entry["niv"]),
@@ -226,11 +218,7 @@ def build_cached_ai(listing: dict, entry: dict, settings: dict, *, rate: float |
         "brand": entry.get("brand"),
         "model": entry.get("model"),
         "origin": entry.get("origin"),
-        "headline": entry.get("headline") or f"{entry.get('std_name') or 'Modelo conocido'} (desde biblioteca).",
-        "summary": entry.get("headline") or "",
-        "pros": list(entry.get("pros") or [])[:2],
-        "cons": list(entry.get("cons") or [])[:2],
-        "red_flags": [],
+        **known_text(entry.get("std_name") or f"{entry.get('brand') or ''} {entry.get('model') or ''}"),
         "llm": "Caché · modelo conocido",
         "from_cache": True,
         "at": db.now(),

@@ -527,14 +527,8 @@ def _default_commercial_profile(seg_id: str, base: dict[str, Any], loc: dict[str
     return liq, spread, grade
 
 
-def _fmt_clp_short(val: int | float | None) -> str:
-    if not val:
-        return "—"
-    v = int(round(val))
-    if v >= 1_000_000:
-        m = v / 1_000_000
-        return f"${m:.2f}M".replace(".00", "")
-    return f"${round(v / 1000)}k"
+def _clp(val: int | float) -> str:
+    return f"${int(round(val)):,}".replace(",", ".")
 
 
 def _build_quantitative_diagnosis(merged_segs: dict[str, dict[str, Any]], saved: dict[str, Any]) -> dict[str, Any]:
@@ -567,31 +561,31 @@ def _build_quantitative_diagnosis(merged_segs: dict[str, dict[str, Any]], saved:
     # Régimen cuantitativo del mercado
     if weighted_stale >= 30 or weighted_drop >= 10:
         quant_regime = "comprador"
-        quant_reason = f"Inventario lento ({weighted_stale}% sobre 45 días, {weighted_drop}% con rebajas): el comprador tiene palanca clara para contraofertar 8%–14% bajo el publicado."
+        quant_reason = f"Se vende lento: {weighted_stale}% lleva más de 45 días publicado y {weighted_drop}% ya bajó de precio. Puedes ofrecer entre 8% y 14% menos de lo que piden."
     elif len(overpriced) >= 4 and weighted_stale < 15:
         quant_regime = "vendedor"
-        quant_reason = "Oferta ajustada y precios pedidos por sobre referencia histórica: conviene exigir respaldo de precio nueva en tienda antes de pagar prima."
+        quant_reason = "Hay poca oferta y se pide más de lo habitual: antes de pagar, compara con lo que cuesta nueva en tienda."
     else:
         quant_regime = "equilibrado"
-        quant_reason = f"Liquidez estable ({total_n} avisos activos en {len(active)} segmentos, dispersión IQR media {avg_iqr}%): los cierres reales se concentran 6%–10% bajo el precio pedido."
+        quant_reason = "Ni muy lento ni muy rápido: lo normal es cerrar entre 6% y 10% bajo lo que piden."
 
     quant_findings: list[str] = []
     if overpriced:
-        top_o = ", ".join(f"{s['label']} (+{round(p * 100)}% sobre banda)" for p, s in overpriced[:3])
-        quant_findings.append(f"Prima de precio pedido (asking inflation) detectada en: {top_o}. Aplica techo de tienda nueva antes de negociar.")
+        top_o = ", ".join(f"{s['label']} (+{round(p * 100)}%)" for p, s in overpriced[:3])
+        quant_findings.append(f"Se piden más caras de lo que suelen valer: {top_o}. Compara con el precio nueva antes de ofrecer.")
     if stale_leaders:
-        top_st = ", ".join(f"{s['label']} ({s['stale_pct']}% >45 días)" for s in stale_leaders[:3])
-        quant_findings.append(f"Mayor inventario pegado (alta palanca de contraoferta): {top_st}.")
+        top_st = ", ".join(f"{s['label']} ({s['stale_pct']}% lleva más de 45 días)" for s in stale_leaders[:3])
+        quant_findings.append(f"Las que más tardan en venderse, donde más puedes negociar: {top_st}.")
     if liquid_leaders:
-        top_lq = ", ".join(f"{s['label']} (mediana {_fmt_clp_short(s['local_median'])}, n={s['local_n']})" for s in liquid_leaders[:3])
-        quant_findings.append(f"Segmentos con mejor profundidad y referencia más confiable en Chile: {top_lq}.")
+        top_lq = ", ".join(f"{s['label']} (cerca de {_clp(s['local_median'])}, {s['local_n']} avisos)" for s in liquid_leaders[:3])
+        quant_findings.append(f"Con más avisos para comparar, así que su precio es el más confiable: {top_lq}.")
     if avg_iqr >= 35:
-        quant_findings.append(f"Alta dispersión de precios (IQR medio {avg_iqr}%): conviven avisos muy inflados con oportunidades reales en el cuartil inferior (P25).")
+        quant_findings.append("Por el mismo tipo de guitarra se piden precios muy distintos: entre las más baratas hay oportunidades reales.")
 
     quant_playbook = [
-        "Regla de costo de reposición: ninguna guitarra de producción actual usada (8/10) justifica pagar >75%–78% de su precio nueva en tienda chilena con garantía.",
-        "Descuento bid-ask real: en gamas altas/boutique (liquidez baja), el precio de cierre suele estar 10%–15% por debajo del publicado; en gama media líquida, 6%–9%.",
-        "Evita sesgo de supervivencia: los avisos caros en Reverb o Facebook pasan meses visibles y distorsionan la percepción; prioriza el cuartil P25–mediana y ventas cerradas.",
+        "Una guitarra usada en buen estado que todavía se fabrica no vale más de 75% a 78% de lo que cuesta nueva, con garantía, en una tienda chilena.",
+        "Las de gama alta se venden lento y suelen cerrar 10% a 15% bajo lo publicado; las de gama media, 6% a 9%.",
+        "Los avisos caros pasan meses a la vista y hacen parecer que ese es el precio. Guíate por los más baratos y por lo que ya se vendió.",
     ]
 
     ai_diag = saved.get("diagnosis") if isinstance(saved.get("diagnosis"), dict) else {}
@@ -600,7 +594,7 @@ def _build_quantitative_diagnosis(merged_segs: dict[str, dict[str, Any]], saved:
         "source": "ai+telemetry" if ai_diag.get("executive_summary") else "telemetry",
         "market_regime": regime,
         "regime_reason": str(ai_diag.get("regime_reason") or quant_reason),
-        "executive_summary": str(ai_diag.get("executive_summary") or saved.get("summary") or f"Mercado chileno analizado sobre {total_n} avisos vigentes en {len(active)} segmentos activos (inventario >45 días: {weighted_stale}%, rebajas recientes: {weighted_drop}%, dispersión IQR media: {avg_iqr}%)."),
+        "executive_summary": str(ai_diag.get("executive_summary") or saved.get("summary") or f"{total_n} avisos vigentes con precio, en {len(active)} tipos de guitarra. {weighted_stale}% lleva más de 45 días publicado y {weighted_drop}% bajó de precio hace poco."),
         "key_findings": [str(x) for x in (ai_diag.get("key_findings") or quant_findings)[:6] if str(x).strip()],
         "negotiation_playbook": [str(x) for x in (ai_diag.get("negotiation_playbook") or quant_playbook)[:5] if str(x).strip()],
         "kpis": {
@@ -790,7 +784,7 @@ def selling_strategies(
             "cierre_max": fast_close_hi,
             "tiempo": fast_time,
             "modo": "venta",
-            "tactica": "Entra bajo la mediana para cerrar sin esperas; aclara «solo efectivo/transferencia, precio firme».",
+            "tactica": "Más barata que las parecidas, para vender sin esperar. Aclara «solo efectivo o transferencia, precio firme».",
         },
         {
             "id": "equilibrada",
@@ -801,11 +795,11 @@ def selling_strategies(
             "cierre_max": opt_close_hi,
             "tiempo": opt_time,
             "modo": "venta",
-            "tactica": f"Incorpora el margen real de regateo en Chile (~{round(spread * 100)}%) para cerrar en torno al valor justo.",
+            "tactica": f"Deja espacio para que te regateen cerca de {round(spread * 100)}% y termines vendiendo a su valor justo.",
         },
         {
             "id": "paciente",
-            "nombre": "Venta paciente · máx. profit",
+            "nombre": "Venta paciente · a mejor precio",
             "icono": "💎",
             "publicar": pat_ask,
             "cierre_min": pat_close_lo,
@@ -814,9 +808,9 @@ def selling_strategies(
             "modo": "venta",
             "tope_tienda": tope_tienda,
             "tactica": (
-                "Acotada bajo el precio de tienda nueva para no perder credibilidad; ideal si no te urge vender."
+                "Queda bajo el precio de una nueva en tienda, para que te tomen en serio. Ideal si no te urge vender."
                 if tope_tienda
-                else "Sin apuro: apunta al comprador específico que busca este ejemplar y acepta esperar ofertas serias."
+                else "Sin apuro: espera a quien busque justo esta guitarra."
             ),
         },
         {
@@ -828,7 +822,7 @@ def selling_strategies(
             "cierre_max": trade_ask,
             "tiempo": "Según cruce",
             "modo": "permuta",
-            "tactica": "Estándar del mercado chileno (+10–12% sobre efectivo) para cruzar diferencias con otras guitarras.",
+            "tactica": "En permuta se acostumbra valorarla cerca de 10% más que en efectivo.",
         },
     ]
 
@@ -837,15 +831,15 @@ def selling_strategies(
         ask_i = int(round(float(current_ask)))
         diff_pct = round(((ask_i - v) / v) * 100)
         if n_clp and not vintage and ask_i >= n_clp * 0.95:
-            est_match, msg, tone = "sobre_tienda", "Sobre o pegado al precio nueva en tienda: riesgo alto de quedar sin interesados.", "neg"
+            est_match, msg, tone = "sobre_tienda", "Cuesta casi lo mismo que nueva en tienda: difícil que alguien se interese.", "neg"
         elif ask_i <= fast_ask * 1.02:
-            est_match, msg, tone = "rapida", "Calza con «Venta rápida»: muy competitiva, debiera moverse pronto.", "pos"
+            est_match, msg, tone = "rapida", "Precio de venta rápida: debería moverse pronto.", "pos"
         elif ask_i <= opt_ask * 1.05:
-            est_match, msg, tone = "equilibrada", "Calza con «Venta óptima»: buen equilibrio entre velocidad y margen de negociación.", "pos"
+            est_match, msg, tone = "equilibrada", "Buen precio para vender sin apuro y con espacio para negociar.", "pos"
         elif ask_i <= pat_ask * 1.06:
-            est_match, msg, tone = "paciente", "Calza con «Venta paciente (máx. profit)»: requiere paciencia hasta encontrar al comprador indicado.", "mid"
+            est_match, msg, tone = "paciente", "Precio de venta paciente: puede tardar hasta que aparezca quien la busque.", "mid"
         else:
-            est_match, msg, tone = "muy_caro", "Por sobre incluso la estrategia paciente: espera meses de espera o contraofertas fuertes.", "neg"
+            est_match, msg, tone = "muy_caro", "Está más cara que la venta paciente: espera meses publicada u ofertas mucho más bajas.", "neg"
         diagnostico = {"estrategia": est_match, "diff": diff_pct, "nota": msg, "tono": tone}
 
     return {
@@ -919,7 +913,7 @@ def buying_strategy(
     if liq == "baja":
         extra_disc += 0.02
         if not reasons:
-            reasons.append("mercado poco líquido")
+            reasons.append("este tipo de guitarra se vende lento")
 
     if extra_disc >= 0.06:
         palanca = "alta"
@@ -950,13 +944,13 @@ def buying_strategy(
 
     ratio = ask / tope_ref if tope_ref else 1.0
     if n_clp and not vintage and ask >= n_clp * 0.92:
-        veredicto = f"Precio pegado a tienda nueva (${n_clp:,}). No pagues sobre ${tope_max:,}; abre firme en ${abrir_en:,}.".replace(",", ".")
+        veredicto = f"Cuesta casi lo mismo que nueva en tienda ({_clp(n_clp)}). Parte ofreciendo {_clp(abrir_en)} y no pagues más de {_clp(tope_max)}."
     elif ratio <= 0.85:
-        veredicto = f"Bajo valor de mercado (−{round((1 - ratio) * 100)}%). Conviene verificar estado y cerrar cerca de ${abrir_en:,}–${tope_max:,} antes que vuele.".replace(",", ".")
+        veredicto = f"Está {round((1 - ratio) * 100)}% bajo lo que vale. Confirma el estado y cierra entre {_clp(abrir_en)} y {_clp(tope_max)} antes de que se venda."
     elif ratio <= 1.03:
-        veredicto = f"En zona justa. Abre en ${abrir_en:,} aprovechando el margen habitual (~{round(open_disc * 100)}%) y fija tope en ${tope_max:,}.".replace(",", ".")
+        veredicto = f"El precio es justo. Parte ofreciendo {_clp(abrir_en)} y no pases de {_clp(tope_max)}."
     else:
-        veredicto = f"Sobre valor justo (+{round((ratio - 1) * 100)}%). Contraoferta firme en ${abrir_en:,}; si no baja hacia ${tope_max:,}, mejor pasar.".replace(",", ".")
+        veredicto = f"Piden {round((ratio - 1) * 100)}% más de lo que vale. Ofrece {_clp(abrir_en)}; si no baja a {_clp(tope_max)}, mejor pasar."
 
     return {
         "abrir_en": abrir_en,
@@ -964,7 +958,7 @@ def buying_strategy(
         "reventa_rapida": reventa_rapida,
         "ahorro_objetivo": max(0, ask - abrir_en),
         "palanca": palanca,
-        "palanca_razon": " · ".join(reasons) if reasons else f"spread habitual del segmento (~{round(spread * 100)}%)",
+        "palanca_razon": " · ".join(reasons) if reasons else f"lo habitual en este tipo de guitarra: cerca de {round(spread * 100)}%",
         "veredicto": veredicto,
         "dias_publicada": days,
         "segmento": pb.get("segmento") or seg_ctx.get("label") or "Mercado general",
@@ -995,9 +989,10 @@ MARCO TÉCNICO DE COMERCIO QUE DEBES APLICAR:
 INVESTIGACIÓN WEB (usa search_web en 4 a 6 búsquedas concretas):
 - Verifica precios NUEVOS actuales en tiendas chilenas y globales para los segmentos con mayor peso en el inventario (Ibanez Prestige, PIA/JEM, J.Custom, ESP E-II, LTD 1000, Fender USA, Gibson Studio/Standard, Jackson, PRS SE, Strandberg, etc.).
 
+Los textos los lee alguien que no es economista: frases cortas en español corriente de Chile, sin siglas ni palabras en inglés («IQR», «P25», «spread», «bid-ask», «landed», «asking»).
 Devuelve SOLO un objeto JSON válido (sin markdown ni texto fuera del JSON) con esta estructura exacta:
 {
-  "summary": "2 a 3 frases ejecutivas en español de Chile con la tesis macro actual.",
+  "summary": "2 a 3 frases con lo principal del mercado hoy.",
   "diagnosis": {
     "market_regime": "comprador|equilibrado|vendedor",
     "regime_reason": "1 a 2 frases explicando el balance de oferta/demanda, tipo de cambio y liquidez en Chile.",
@@ -1057,7 +1052,7 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
             for k in top_segs
         ],
     }
-    log("Estudio de mercado: investigando precios nuevos en tiendas, arbitraje de reposición y curvas de depreciación…")
+    log("Estudio de mercado: buscando precios de guitarras nuevas en tiendas y comparando con las usadas…")
     res = ranker._call(
         json.dumps(ask, ensure_ascii=False),
         model=settings.get("research_model") or "gemini-helium-medium",
@@ -1144,5 +1139,5 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
         "segments": clean_segs,
     }
     db.save_ficha(STUDY_KEY, saved)
-    log(f"Estudio de mercado guardado: {len(clean_segs)} segmentos calibrados con {len(sources)} fuentes.")
+    log(f"Estudio de mercado guardado: {len(clean_segs)} tipos de guitarra, {len(sources)} fuentes.")
     return {**get_study(), "ok": True, "updated_segments": len(clean_segs)}

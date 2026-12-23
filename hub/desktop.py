@@ -5,6 +5,7 @@ En desarrollo:  python -m hub.desktop      Compilar:  desktop\\build.ps1
 from __future__ import annotations
 
 import ctypes
+import faulthandler
 import os
 import socket
 import sys
@@ -19,7 +20,7 @@ if getattr(sys, "frozen", False):
 
 import webview  # noqa: E402
 
-from .config import DATA_DIR, HOST, PORT  # noqa: E402
+from .config import APP_VERSION, DATA_DIR, HOST, PORT  # noqa: E402
 
 TITLE = "Guitar Hub"
 URL = f"http://{HOST}:{PORT}"
@@ -37,6 +38,18 @@ _server = None
 _thread: threading.Thread | None = None
 
 
+def _note(text: str) -> None:
+    print(f"{time.strftime('%d-%m %H:%M:%S')}  {text}")
+
+
+def _open_log(path: Path) -> None:
+    """Sin consola: los mensajes van a un archivo. Se conserva lo anterior, para saber por qué se cerró la última vez."""
+    if path.exists() and path.stat().st_size > 300_000:
+        path.replace(path.with_name("app-anterior.log"))
+    sys.stdout = sys.stderr = open(path, "a", encoding="utf-8", buffering=1)
+    faulthandler.enable(sys.stderr)  # si se cae una librería también queda el rastro
+
+
 _frame = None  # hay que conservarlo: es quien atiende los mensajes de la ventana
 
 
@@ -47,6 +60,8 @@ class Controls:
 
     def window_action(self, action: str) -> None:
         code = {"minimize": 0xF020, "maximize": 0xF030, "restore": 0xF120, "close": 0xF060}.get(action)
+        if action == "close":
+            _note("botón ✕ de la ventana")
         if code and self._hwnd:  # la misma orden que da el menú de la ventana: conserva animaciones y avisos de cierre
             ctypes.WinDLL("user32").PostMessageW(ctypes.c_void_p(self._hwnd), 0x112, ctypes.c_void_p(code), None)
 
@@ -109,6 +124,7 @@ def _configure_webview(window) -> None:
     from Microsoft.Web.WebView2.Core import (
         CoreWebView2PermissionKind as Kind,
         CoreWebView2PermissionState as State,
+        CoreWebView2ProcessFailedKind as Failed,
         CoreWebView2WebResourceContext as ResCtx,
     )
     from System import Action
@@ -116,6 +132,11 @@ def _configure_webview(window) -> None:
     def on_request(_, args):
         if args.PermissionKind == Kind.Notifications and str(args.Uri).startswith(URL + "/"):
             args.State = State.Allow
+
+    def on_failed(sender, args):
+        _note(f"falló el navegador interno: {args.ProcessFailedKind} ({args.Reason})")
+        if args.ProcessFailedKind == Failed.RenderProcessExited:  # la pantalla quedaría en blanco: el servidor sigue vivo, basta con cargarla de nuevo
+            sender.Reload()
 
     def attach():
         form = window.native
@@ -126,6 +147,7 @@ def _configure_webview(window) -> None:
                 core.Settings.IsNonClientRegionSupportEnabled = True  # el encabezado mueve la ventana (CSS app-region)
                 core.AddScriptToExecuteOnDocumentCreatedAsync("window.ghFrame = true")
             core.PermissionRequested += on_request
+            core.ProcessFailed += on_failed
             # pywebview 6 intercepta CADA request/response en el hilo UI de WinForms vía Pythonnet + GIL.
             # Guitar Hub no usa esos eventos; desconectarlos deja la UI y las fotos a velocidad nativa Chromium.
             if browser is not None:
@@ -193,6 +215,7 @@ def _quit() -> None:
     """Al cerrar la ventana principal termina todo, aunque siga abierta la de Mercado Libre."""
     from . import ml_window
 
+    _note("se cierra la ventana")
     threading.Thread(target=ml_window.close, daemon=True).start()  # sin esperar: podría trabarse con una página cargando
     _shutdown()
     if sys.stdout:
@@ -216,8 +239,9 @@ def main() -> None:
     if _already_open():
         return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if getattr(sys, "frozen", False):  # sin consola: los mensajes van a un archivo, que parte limpio en cada inicio
-        sys.stdout = sys.stderr = open(DATA_DIR / "app.log", "w", encoding="utf-8", buffering=1)
+    if getattr(sys, "frozen", False):
+        _open_log(DATA_DIR / "app.log")
+    _note(f"se abre {APP_VERSION}")
     webview.settings["ALLOW_DOWNLOADS"] = True  # botón Exportar
     window = webview.create_window(TITLE, html=_page("Iniciando Guitar Hub…"), width=1360, height=900, min_size=(900, 600),
                                    background_color="#05060a", text_select=True, js_api=controls)

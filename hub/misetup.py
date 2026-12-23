@@ -16,10 +16,12 @@ from typing import Any
 
 import httpx
 
-from . import db, fichas, jobs, photos, trade
+from . import config, db, deal, fichas, jobs, photos, trade
 
 PERMUTA = ("si", "muy_buena", "no")  # sí / solo por una oferta muy buena / no
+TIPOS = ("guitarra", "equipo")  # un equipo (pedalera, amplificador) sirve para permutar: no cubre roles ni se investiga como guitarra
 EDITABLE = (
+    "tipo",
     "marca",
     "modelo",
     "anio",
@@ -160,6 +162,39 @@ def guitars() -> list[dict]:
     return s["my_guitars"]
 
 
+PHOTO_FIELDS = ("fotos_propias", "foto_propia", "cover_mode", "foto_auto")
+
+
+def _store(gs: list[dict], *, yours: bool = True) -> None:
+    """Guarda tu setup. Lo que cambiaste tú queda marcado con su hora, para que al sincronizar gane lo más nuevo.
+    En la nube todo cambio parte de algo que tocaste en el celular; en el PC, los agentes no marcan (`yours=False`)."""
+    def told(g: dict) -> list:
+        return [g.get(k) or None for k in (*EDITABLE, *PHOTO_FIELDS)]
+    old = {g["id"]: g for g in db.get_settings().get("my_guitars") or []}
+    db.update_settings({"my_guitars": gs})
+    if yours or config.IS_CLOUD:
+        db.mark(*(f"g:{g['id']}" for g in gs if g["id"] not in old or told(g) != told(old[g["id"]])))
+        db.mark(*(f"g:{i}" for i in old.keys() - {g["id"] for g in gs}), gone=True)
+
+
+def adopt(theirs: list[dict], changed: set[str], gone: set[str]) -> None:
+    """Trae al PC lo que hiciste con tu setup en el celular. Las tasaciones y fichas de este PC se conservan."""
+    mine, new, out = guitars(), {g["id"]: g for g in theirs if g.get("id") in changed}, []
+    for g in [*mine, *(x for i, x in new.items() if i not in {m["id"] for m in mine})]:
+        if g["id"] in gone:
+            continue
+        if it := new.get(g["id"]):
+            newer = str(it.get("tasada_at") or "") > str(g.get("tasada_at") or "")
+            fresh = _normalize_guitar(it, {**g, **({k: it[k] for k in VALUED if k in it} if newer else {})})
+            g = {**{k: v for k, v in fresh.items() if k not in PHOTO_FIELDS}, **{k: it[k] for k in PHOTO_FIELDS if k in it}}
+        out.append(g)
+    db.update_settings({"my_guitars": out, "my_roles": [{**r, "guitarras": [x for x in r.get("guitarras") or [] if x not in gone]} for r in roles()]})
+
+
+def gear(g: dict) -> bool:
+    return g.get("tipo") == "equipo"
+
+
 def effective_value(g: dict) -> int:
     """Valor vigente de la guitarra: tasación del Hub si existe; si no, valor manual ingresado por el usuario."""
     return int(g.get("valor_ejemplar") or g.get("valor_manual") or 0)
@@ -176,6 +211,8 @@ def sale(g: dict, study: dict | None = None) -> dict:
     from .scoring import fair_price
 
     v = effective_value(g)
+    if gear(g):  # el estudio de mercado es de guitarras: solo se compara tu precio con el valor que le pusiste
+        return {"publicar": int(round(v * 1.08, -4)), "rapida": int(round(v * .9, -4)), "justo": int(round(v, -4)), "estimada_segmento": False} if v else {}
     mk = f"{g.get('marca') or ''} {g.get('modelo') or ''}".strip().lower()
     ficha_hint = {"nombre": f"{g.get('marca') or ''} {g.get('modelo') or ''}".strip(), "origen": g.get("origen"), "anios": g.get("anio")}
     seg_ctx = market_study.segment_context(ficha_hint, mk, study, title=f"{g.get('marca') or ''} {g.get('modelo') or ''} {g.get('anio') or ''}") if (v or study is not None) else None
@@ -273,7 +310,8 @@ def save_photo(gid: str, data_url: str, *, make_cover: bool = True) -> dict:
     for extra in names[10:]:
         (folder / extra).unlink(missing_ok=True)
     _sync_own_fields(g, names[:10])
-    db.update_settings({"my_guitars": gs})
+    photos.keep(f"setup:{fname}", data)
+    _store(gs)
     return view()
 
 
@@ -288,6 +326,7 @@ def _save_web_image_locally(gid: str, url: str) -> str | None:
     folder.mkdir(parents=True, exist_ok=True)
     fname = f"{gid}_{secrets.token_hex(3)}{ext}"
     (folder / fname).write_bytes(raw)
+    photos.keep(f"setup:{fname}", raw)
     return fname
 
 
@@ -431,7 +470,7 @@ def delete_photo(gid: str, name: str) -> dict:
             g.pop("foto_auto", None)
         if not names and g.get("cover_mode") == "own":
             g["cover_mode"] = "auto"
-    db.update_settings({"my_guitars": gs})
+    _store(gs)
     return view()
 
 
@@ -493,7 +532,7 @@ def set_cover_photo(
             }
     else:
         raise ValueError("Debes indicar una foto propia o una URL de referencia.")
-    db.update_settings({"my_guitars": gs})
+    _store(gs)
     return view()
 
 
@@ -763,7 +802,7 @@ def _candidates(g: dict, log) -> list[dict]:
         add_group(r["title"], r["source"], r["photos"], mine=True)
 
     # 2. Cooperación con el Agente Investigador: fotos de producto directo desde wiki / catálogo oficial (`ficha["src"]`)
-    ficha_cands, _sheet, fkey = _ficha_photo_candidates(g, allow_research=True, log=log)
+    ficha_cands, _sheet, fkey = ([], None, None) if gear(g) else _ficha_photo_candidates(g, allow_research=True, log=log)
     if ficha_cands:
         log(f"Agente de fotos: {len(ficha_cands)} fotos oficiales extraídas de la ficha ({ficha_cands[0]['source']}).")
         for c in ficha_cands[:5]:
@@ -882,7 +921,7 @@ def find_photos(ids: list[str] | None, log) -> dict:
                         x["cover_mode"] = "auto"
                 else:
                     x["foto_auto"] = {"url": None, "at": db.now()}
-        db.update_settings({"my_guitars": cur})
+        _store(cur, yours=False)
         ok_saved = bool(saved_local_name or (got and photos.allowed(got.get("url") or "")))
         done += ok_saved
         log(
@@ -903,7 +942,8 @@ def _normalize_guitar(it: dict, prev: dict) -> dict:
     g["marca"] = str(g.get("marca") or "").strip()[:60]
     g["modelo"] = str(g.get("modelo") or "").strip()[:80]
     if not g["marca"] or not g["modelo"]:
-        raise ValueError("Cada guitarra necesita marca y modelo.")
+        raise ValueError("Falta la marca o el modelo.")
+    g["tipo"] = g["tipo"] if g.get("tipo") in TIPOS else "guitarra"
     g["anio"] = str(g.get("anio") or "").strip()[:12]
     g["acabado"] = str(g.get("acabado") or "").strip()[:60]
     g["origen"] = str(g.get("origen") or "").strip()[:40]
@@ -963,15 +1003,14 @@ def view() -> dict:
     s = db.get_settings()
     study = market_study.get_study()
     total = sum(effective_value(g) for g in gs)
-    offer = sum(trade_value(g) for g in gs if g.get("permuta") in (True, "si"))
     return {
         "guitars": [_enrich_guitar(g, study=study) for g in gs],
         "total": total,
-        "en_permuta": offer,
+        "entregas": deal.offers(s),
         "roles": _roles_view(gs),
         "presupuesto": s.get("budget_max_clp") or 0,
         "alcance_permuta": s.get("trade_max_clp") or 0,
-        "sin_tasar": sum(not g.get("valor_ejemplar") for g in gs),
+        "sin_tasar": sum(not g.get("valor_ejemplar") for g in gs if not gear(g)),
     }
 
 
@@ -979,7 +1018,7 @@ def save(items: list[dict]) -> dict:
     """Guarda la lista completa del setup. Conserva fotos y tasación si marca y modelo no cambiaron."""
     old = {g["id"]: g for g in guitars()}
     out = [_normalize_guitar(it, old.get(it.get("id") or "", {})) for it in items[:40]]
-    db.update_settings({"my_guitars": out})
+    _store(out)
     jobs.recompute()  # el alcance con permuta cambia el indicador de presupuesto
     return view()
 
@@ -993,7 +1032,7 @@ def update_guitar(gid: str, patch: dict) -> dict:
     prev = gs[idx]
     merged = {**prev, **patch, "id": gid}
     gs[idx] = _normalize_guitar(merged, prev)
-    db.update_settings({"my_guitars": gs})
+    _store(gs)
     jobs.recompute()
     return view()
 
@@ -1009,14 +1048,17 @@ def delete_guitar(gid: str) -> dict:
         (folder / fn).unlink(missing_ok=True)
     new_gs = [g for g in gs if g["id"] != gid]
     new_roles = [{**r, "guitarras": [x for x in (r.get("guitarras") or []) if x != gid]} for r in roles()]
-    db.update_settings({"my_guitars": new_gs, "my_roles": new_roles})
+    _store(new_gs)
+    db.update_settings({"my_roles": new_roles})
     jobs.recompute()
     return view()
 
 
 def value(ids: list[str] | None, log) -> dict:
     """Tasa tus guitarras (todas las sin tasar, o las que pidas) con los mismos agentes de las permutas."""
-    todo = [g for g in guitars() if (g["id"] in ids if ids else not g.get("valor_ejemplar"))]
+    todo = [g for g in guitars() if not gear(g) and (g["id"] in ids if ids else not g.get("valor_ejemplar"))]
+    if ids and not todo:
+        raise ValueError("Los equipos no se tasan solos: ponle tú su valor.")
     settings, done = db.get_settings(), 0
     for n, g in enumerate(todo, 1):
         jobs.check_cancel()
@@ -1093,7 +1135,7 @@ def value(ids: list[str] | None, log) -> dict:
                                 "at": db.now(),
                             }
                 done += bool(got["valor_ejemplar"])
-        db.update_settings({"my_guitars": cur})
+        _store(cur, yours=False)
         log(
             f"{g['marca']} {g['modelo']}: "
             + (f"vale unos ${got['valor_ejemplar']:,}".replace(",", ".") if got["valor_ejemplar"] else c.get("error") or "sin precios suficientes")
@@ -1151,23 +1193,25 @@ def roles() -> list[dict]:
     return db.get_settings().get("my_roles") or []
 
 
-def save_roles(items: list[dict]) -> dict:
+def save_roles(items: list[dict], *, synced: bool = False) -> dict:
     """Crear, editar, ordenar y borrar roles: llega la lista completa en su orden. Las recomendaciones se conservan;
-    si cambiaste el nombre o la descripción quedan marcadas como desactualizadas."""
+    si cambiaste el nombre o la descripción quedan marcadas como desactualizadas. `synced`: los editaste en el celular."""
     old = {r["id"]: r for r in roles()}
     ids = {g["id"] for g in guitars()}
     out = []
     for it in items[:20]:
         prev = old.get(it.get("id") or "")
         r = {
-            "id": prev["id"] if prev else secrets.token_hex(4),
+            "id": prev["id"] if prev else str(it["id"]) if synced and re.fullmatch(r"[0-9a-f]{8}", str(it.get("id"))) else secrets.token_hex(4),
             "nombre": str(it.get("nombre") or "").strip()[:80],
             "descripcion": str(it.get("descripcion") or "").strip()[:600],
             "guitarras": [x for x in dict.fromkeys(it.get("guitarras") or []) if x in ids],
         }
         if not r["nombre"]:
             raise ValueError("Cada rol necesita un nombre.")
-        if prev and prev.get("recomendaciones"):
+        if synced and isinstance(rec := it.get("recomendaciones"), dict) and str(rec.get("at") or "") > str(((prev or {}).get("recomendaciones") or {}).get("at") or ""):
+            r["recomendaciones"] = rec
+        elif prev and prev.get("recomendaciones"):
             r["recomendaciones"] = {
                 **prev["recomendaciones"],
                 "desactualizada": prev["recomendaciones"].get("desactualizada")
@@ -1175,6 +1219,8 @@ def save_roles(items: list[dict]) -> dict:
             }
         out.append(r)
     db.update_settings({"my_roles": out})
+    if not synced:
+        db.mark("s:my_roles")
     return view()
 
 
@@ -1288,4 +1334,6 @@ def recommend(ids: list[str] | None, log) -> dict:
                 x["recomendaciones"] = {**got, "at": db.now(), "desactualizada": False}
                 done += 1
         db.update_settings({"my_roles": cur})
+        if config.IS_CLOUD:
+            db.mark("s:my_roles")
     return {"roles": done}

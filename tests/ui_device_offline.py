@@ -13,12 +13,16 @@ SHOTS = os.environ.get("GUITAR_HUB_SHOTS")  # carpeta opcional para mirar las ca
 LISTING = {
     "id": "fb-1", "source": "facebook", "title": "Ibanez RG5170B", "brand": "Ibanez",
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
-    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba"},
+    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas»."}},
     "description": "De prueba", "attributes": {}, "url": "#",
     "scout": {"priority": 50, "bargain": True, "reason": "Precio bajo y pistas en el aviso. Confirma el modelo."},
 }
 TRADE = {**LISTING, "id": "p-1", "source": "permuta", "external_id": "1", "title": "Aristides 080S",
          "brand": "Aristides", "ai_score": 94, "price": 1050000, "scout": None}
+MORE = [{**LISTING, "id": f"fb-{n}", "title": f"Ibanez RG{n}", "ai_score": score, "price": price, "scout": None,
+         "ai": {"verdict": verdict, "fair_price_clp": 1000000}}
+        for n, score, price, verdict in [(2, 80, 1000000, "precio_justo"), (3, 75, 1200000, "cara"), (4, 70, 700000, "ganga"), (5, 65, 950000, "buena")]]
+ROWS = [LISTING, TRADE, *MORE]
 
 
 def exercise(browser, width, height):
@@ -36,7 +40,7 @@ def exercise(browser, width, height):
                      "cloud_db": {"enabled": True, "ok": True}},
         "/api/app/apk/info": {}, "/api/provider-balances": {}, "/api/settings": {"budget_max_clp": 1200000},
         "/api/stats": {"total": 2, "ranked": 2, "deals": 1, "favorites": 0, "dropped": 0, "discarded": 0},
-        "/api/listings": [LISTING, TRADE], "/api/listings/fb-1": LISTING, "/api/listings/p-1": TRADE,
+        "/api/listings": ROWS, **{f"/api/listings/{l['id']}": l for l in ROWS},
         "/api/job": {"current": None, "history": []},
         "/api/trades": [{"id": 1, "title": "Mi permuta", "status": "lista"}],
         "/api/trades/1": {"id": 1, "messages": [{"role": "usuario", "fotos": ["a.jpg", "b.jpg"], "text": "(fotos)"}]},
@@ -49,10 +53,12 @@ def exercise(browser, width, height):
         api["/api/job"]["mobile"] = {"online": False, "job": None}
     api["/api/app"].update(ai_bridge_online=mobile, cloud_configured=True)
     api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
-                                buyer_profile="", trade_max_clp=3340000)
+                                buyer_profile="", trade_max_clp=3340000, autopilot=True)
     api["/api/models"] = {}
     api["/api/market-study"] = {}
     api["/api/analysis-status"] = {"per_day": 12, "used": 3, "left": 9, "why": "", "paused": False, "pending": 40,
+                                   "looks": {"per_day": 48, "used": 24, "left": 24, "why": "", "paused": False, "pending": 79},
+                                   "coverage": {"total": 1533, "ranked": 1479, "read": 1200, "looked": 84, "deep": 80, "unread_ml": 5},
                                    "next": [{"id": "fb-1", "title": "Primera <en> la cola", "why": "recién publicada"}],
                                    "use": [{"task": "verify", "calls": 5, "calls_today": 2, "tokens_in": 40000, "tokens_out": 1500, "tokens_today": 9000}]}
     api["/api/ai/status"] = {"connected": True, "message": "Google simulado"}
@@ -145,12 +151,14 @@ def exercise(browser, width, height):
             page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('IA del PC disponible')")
             data = save()
             assert not {"chatgpt_enabled", "claude_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
-                        "cloud_url", "cloud_sync_token", "legacy_cli_fallback"}.intersection(data)
+                        "cloud_url", "cloud_sync_token"}.intersection(data)
             return
         wait_for("#provider-balances [role=progressbar]")
         wait_for("#deep-status [aria-valuenow='25']")
+        wait_for("#deep-status [aria-valuenow='50']")
         deep = page.locator("#deep-status").inner_text()
-        assert "3 de 12" in deep and "40 en cola" in deep and "Primera <en> la cola" in deep, deep
+        for said in ("3 de 12", "40 en espera", "24 de 48", "79 en espera", "1.533", "Primera <en> la cola"):
+            assert said in deep, (said, deep)
         assert bridge.is_disabled() and not bridge.is_checked() and not mobile_search.is_checked()
         assert "Sin datos recientes." in page.locator("#provider-balances").inner_text()
         assert page.locator("#provider-balances [role=progressbar]").count() == 2
@@ -163,8 +171,8 @@ def exercise(browser, width, height):
             "windows": [{"label": "5 horas", "remaining_percent": 61}, {"label": "Semana", "remaining_percent": None}],
         }
         data = save()
-        assert data["llm_provider"] == "smart" and data["chatgpt_enabled"] is True and data["claude_enabled"] is True
-        assert page.locator("#agent-plan").is_visible() and page.locator("#legacy-box").is_hidden()
+        assert data["llm_provider"] == "smart" and data["chatgpt_enabled"] is True and data["claude_enabled"] is False
+        assert page.locator("#agent-plan").is_visible()
         assert data["trade_max_clp"] == 3340000
         assert data["cloud_ai_bridge"] is True and data["mobile_refresh_enabled"] is True
         wait_for("#provider-balances [aria-valuenow='61']")
@@ -186,6 +194,7 @@ def exercise(browser, width, height):
         for w, h in [(1346, 860), (1310, 860), (1060, 700), (886, 600), (700, 480)]:
             page.set_viewport_size({"width": w, "height": h})
             wait_for("#grid .card")
+            assert "Superstrat japonesa. Para tu rol «Tocatas»." in page.locator("#podium").inner_text()
             check_width()
             page.evaluate("document.querySelector('#btn-cloud-sync').classList.remove('hidden')")
             covered = page.evaluate("""() => {
@@ -235,15 +244,42 @@ def exercise(browser, width, height):
         check_width()
         activate("[data-tab=para_mi]")
 
+    def shown():
+        return page.evaluate("[...document.querySelectorAll('#podium-wrap:not(.hidden) .pod, #grid .card')].map(x => x.dataset.id)")
+
+    def check_prices():
+        """El filtro por juicio de precio: uno o varios a la vez, con su cuenta, sobre la pestaña en que estés."""
+        def n(key):
+            return page.locator(f"[data-price={key}] b").inner_text()
+        assert [n(k) for k in ("ganga", "muy_buena", "buena", "precio_justo", "cara")] == ["1", "0", "3", "1", "1"]
+        assert page.locator("[data-price=muy_buena]").is_disabled()
+        activate("[data-price=ganga]")
+        assert shown() == ["fb-4"] and page.locator("[data-price=ganga]").get_attribute("aria-pressed") == "true"
+        assert page.locator("[data-tab=todas] b").inner_text() == "1", "las pestañas cuentan con el filtro puesto"
+        activate("[data-price=cara]")
+        assert shown() == ["fb-3", "fb-4"], "se suman, en el mismo orden de siempre"
+        assert n("buena") == "3", "el número de cada precio no depende de los otros precios marcados"
+        check_width()
+        activate("[data-tab=permuta]")
+        assert not shown() and "Ninguna con ese precio" in page.locator("#empty").inner_text()
+        activate("#empty [data-price]")
+        assert shown() == ["p-1"]
+        activate("[data-tab=para_mi]")
+        activate("[data-price=cara]")
+        activate("#price-chips .price-clear")
+        assert len(shown()) == len(ROWS) and page.locator("#price-chips .on").count() == 0
+
     try:
         page.goto(ORIGIN)
         wait_for("#grid .card")
-        assert page.locator("#grid .card").count() == 2
-        assert page.locator("#podium .pod").first.get_attribute("data-id") == "p-1"
+        # Un solo orden: las tres primeras arriba y la lista sigue desde la cuarta, sin repetir.
+        assert shown() == ["p-1", "fb-1", "fb-2", "fb-3", "fb-4", "fb-5"], shown()
+        assert page.locator("#podium .pod").count() == 3
         assert page.locator(".tab[data-view=international]").is_hidden()
         check_width()
         check_mobile_search()
         check_scout()
+        check_prices()
         page.evaluate("document.querySelector('[data-tab=para_mi]').focus()")
         key("End")
         assert page.evaluate("document.activeElement.dataset.tab") == "todas"
@@ -251,9 +287,9 @@ def exercise(browser, width, height):
         key("Home")
         key("ArrowRight")
         assert page.evaluate("document.activeElement.dataset.tab") == "gangas"
-        assert page.locator("#grid .card").count() == 1
-        assert page.locator("[data-tab=gangas] b").inner_text() == "1"
-        activate("#grid .card")
+        assert shown() == ["fb-4", "fb-1"]
+        assert page.locator("[data-tab=gangas] b").inner_text() == "2"
+        activate("#podium .pod")
         wait_for("#modal .gal-zoom-btn")
         activate("#modal [data-mtab=notas]")
         page.evaluate("""() => {
@@ -290,7 +326,7 @@ def exercise(browser, width, height):
         assert page.locator("#notes").input_value() == "Borrador de prueba"
         activate("#modal [data-close]")
         activate("[data-tab=para_mi]")
-        activate("#grid [data-id=p-1]")
+        activate("#podium [data-id=p-1]")
         activate("#modal [data-mtab=notas]")
         assert page.locator("#notes").input_value() == ""
         activate("#modal [data-mtab=resumen]")
@@ -315,11 +351,22 @@ def exercise(browser, width, height):
         page.reload()
         wait_for("#deals-freshness")
         page.wait_for_function("document.querySelector('#deals-freshness').textContent.includes('guardados')")
-        assert page.locator("#grid .card").count() == 2
+        assert len(shown()) == len(ROWS)
         assert "guardados" in page.locator("#deals-freshness").inner_text()
         failing.clear()
         page.evaluate("window.dispatchEvent(new Event('online'))")
         page.locator("#deals-freshness").wait_for(state="hidden")
+        # Una pestaña que espera sus datos lo dice, y si no llegan también: vacía parecería pegada.
+        api["/api/searches"] = []
+        stuck.add("/api/searches")
+        activate('.tabs [data-view="searches"]')
+        wait_for("#view-searches .view-note:has-text('Cargando')")
+        stuck.clear()
+        waiting.pop().abort()
+        wait_for("#view-searches .view-note:has-text('No se pudo cargar')")
+        activate('.tabs [data-view="searches"]')
+        page.locator("#view-searches .view-note").wait_for(state="hidden")
+        activate('.tabs [data-view="local"]')
         # Servidor dormido: los avisos guardados aparecen igual, y si la sesión venció se borran.
         stuck.update(api)
         page.reload()
@@ -331,7 +378,7 @@ def exercise(browser, width, height):
         for route in waiting:
             route.fulfill(json=api[urlsplit(route.request.url).path])
         wait_for("#auth-gate")
-        assert page.locator("#grid .card").count() == 0
+        assert not shown()
         page.wait_for_function("""async () => { const r = indexedDB.open('guitar-hub-cache-v1');
           await new Promise(ok => r.onsuccess = ok);
           const q = r.result.transaction('kv').objectStore('kv').count();

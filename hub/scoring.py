@@ -11,9 +11,12 @@ from statistics import median
 
 FAKE_PRICE = 10_000  # bajo esto, el precio de una guitarra es de relleno o está abreviado en miles
 TOO_CHEAP = .5
+GUESS_ERROR = .15
 PRICE_MAX = 5.0  # «Mejores para mí» es calidad y gusto: el precio solo desempata (las gangas tienen su pestaña) y el presupuesto no resta
 PRICED = ("ganga", "muy_buena", "buena", "precio_justo", "cara")
-MAX_BY_VERDICT = {"sin_datos": 45, "sospechosa": 24, "no_es_guitarra": 10}
+MAX_BY_VERDICT = {"sin_datos": (45, "Falta saber qué guitarra es"), "sospechosa": (24, "Aviso sospechoso"), "no_es_guitarra": (10, "No es una guitarra eléctrica")}
+# La comparación entre finalistas suma o resta poco y a la vista: así el número de la tarjeta es siempre el orden de la lista.
+DECIDED = {"ver": ("Recomendada al compararla con las demás", 4), "pasar": ("Otra finalista la supera", -6)}
 
 
 def clean_parts(r: dict) -> dict | None:
@@ -45,13 +48,18 @@ def fair_price(base: int | None, est: float) -> int | None:
     return int(round(base * condition_factor(est), -4)) or None
 
 
-def price_verdict(verdict: str, price: int | None, fair: int | None) -> str:
-    """La etiqueta de precio también sale de la cuenta: así nunca contradice al precio justo."""
+def price_verdict(verdict: str, price: int | None, fair: int | None, sure: bool = True) -> str:
+    """La etiqueta de precio también sale de la cuenta: así nunca contradice al precio justo.
+
+    Sin ventas que lo respalden, el valor lo estimó la IA y suele errar en 15% o más: solo se llama bueno o caro lo que se aleja más que eso.
+    """
     if verdict not in PRICED or not fair or not price:
         return verdict
     if price < FAKE_PRICE:
         return "buena" if verdict in ("ganga", "muy_buena") else verdict
     off = round(1 - price / fair, 3)
+    if not sure:
+        return "buena" if off >= GUESS_ERROR else "precio_justo" if off >= -GUESS_ERROR else "cara"
     return "ganga" if off >= .25 else "muy_buena" if off >= .095 else "buena" if off >= 0 else "precio_justo" if off >= -.08 else "cara"
 
 
@@ -65,15 +73,20 @@ def apply(
     fair_abroad_usd: int | None = None,
 ) -> dict:
     """Devuelve el análisis con puntaje, precio justo, etiqueta y desglose recalculados."""
+    from . import deal
     p = {**ai["parts"], **(ai.get("level") or {})}
-    base_fair = fair_price(p["base"], p["est"])
+    # «Sin datos» es no saber qué modelo es: ahí no hay con qué comparar el precio. Si el modelo se pudo tasar, se sabe.
+    # Si la IA dudó de que fuera una eléctrica, tampoco: queda así hasta que lo confirmen la descripción o las fotos.
+    known = bool(ai.get("verified") or (ai.get("model") or "model" not in ai) and not ai.get("dijo_no_guitarra"))
+    given = "sin_datos" if ai["verdict"] in PRICED and not known else "precio_justo" if ai["verdict"] == "sin_datos" and p["base"] and known else ai["verdict"]
+    base_fair = fair_price(p["base"], p["est"]) if given != "sin_datos" else None
     fair = fair_override if fair_override else base_fair
     real = price if price and price >= FAKE_PRICE else None
     # A menos de la mitad de su valor casi nunca es una ganga: suele ser otra versión (Sterling por Music Man) o una estafa.
     too_cheap = bool(real and fair and real < fair * TOO_CHEAP)
     half = PRICE_MAX / 2
     price_pts = half if too_cheap else max(0.0, min(PRICE_MAX, half + 2 * PRICE_MAX * (1 - real / fair))) if real and fair else half
-    # price_basis llega cuando ya se cruzó con el mercado. Si no hay respaldo, el descuento vale la mitad y no se llama ganga.
+    # price_basis llega cuando ya se cruzó con el mercado. Si no hay respaldo, el descuento vale la mitad.
     unsure = "price_basis" in ai and (ai["price_basis"] or {}).get("certeza") not in ("alta", "media")
     if unsure:
         price_pts = half + (price_pts - half) / 2
@@ -85,21 +98,27 @@ def apply(
         extra.append(["Riesgo", -3 * p["riesgo"]])
     if p["nota"]:
         extra.append(["Tu nota", p["nota"]])
+    extra += deal.rows(ai.get("trato"), price, settings)
     total = sum(r[1] for r in rows) + sum(e[1] for e in extra)
-    # «Sin datos» es no saber qué guitarra es. Si se pudo tasar el modelo, se sabe.
-    given = "precio_justo" if ai["verdict"] == "sin_datos" and p["base"] else ai["verdict"]
-    verdict = "buena" if too_cheap and given in PRICED else price_verdict(given, price, fair)
-    if unsure and verdict in ("ganga", "muy_buena"):
-        verdict = "buena"
-    caps = [c for c in (p["tope"], MAX_BY_VERDICT.get(verdict)) if c is not None]
-    cap = min(caps) if caps and min(caps) < total else None
-    score = int(round(max(0.0, min(100.0, total if cap is None else cap))))
+    verdict = "buena" if too_cheap and given in PRICED else price_verdict(given, price, fair, not unsure)
+    caps = [c for c in ((p["tope"], p.get("porque") or "Según tu perfil"), MAX_BY_VERDICT.get(verdict)) if c and c[0] is not None]
+    cap, why = min(caps, default=(None, None))
+    if cap is not None and cap >= total:
+        cap = why = None
+    raw = int(round(max(0.0, min(100.0, total if cap is None else cap))))  # por sí sola, antes de compararla: con esta se eligen las finalistas
+    label, pts = DECIDED.get(ai.get("decision"), ("", 0))
+    if pts and (cap is None or pts < 0):
+        extra.append([label, pts])
+    else:
+        pts = 0
+    score = max(0, min(100, raw + pts))
     out = {k: v for k, v in ai.items() if k not in ("fair_chile_clp", "fair_abroad_usd", "fair_basis")}
     out.update({
         "score": score,
+        "raw": raw,
         "fair_price_clp": fair,
         "verdict": verdict,
-        "breakdown": {"rows": [[n, round(v, 1), m] for n, v, m in rows], "extra": [[n, round(v, 1)] for n, v in extra], "cap": cap},
+        "breakdown": {"rows": [[n, round(v, 1), m] for n, v, m in rows], "extra": [[n, round(v, 1)] for n, v in extra], "cap": cap, **({"cap_why": why} if why else {})},
     })
     if fair_override:
         out["fair_basis"] = "landed"
@@ -110,17 +129,75 @@ def apply(
     return out
 
 
+# Marcas que se escriben de varias formas o tienen más de una palabra: (cómo aparece al comienzo, nombre en la clave).
+_KEY_BRANDS = tuple((tuple(a.split()), b) for a, b in (
+    ("sterling by music man", "sterling"), ("sterling by ernie ball", "sterling"), ("ernie ball music man", "musicman"), ("music man", "musicman"),
+    ("ernie ball", "musicman"), ("ebmm", "musicman"), ("esp ltd", "ltd"), ("fgn fujigen", "fgn"), ("fujigen", "fgn"), ("paul reed smith", "prs"),
+    ("b c rich", "bcrich"), ("bc rich", "bcrich"), ("g l", "gl"), ("carvin kiesel", "carvin"), ("kiesel carvin", "carvin"), ("kiesel", "carvin"),
+    ("tokay", "tokai"), ("harley benton", "harleybenton"), ("greg bennett", "gregbennett"), ("tom anderson", "tomanderson"), ("solar guitars", "solar"),
+    ("d angelico", "dangelico"), ("scorpions", "scorpion"), ("schaftesbury", "shaftesbury")))
+# LTD y ESP comparten nombres, pero estos códigos solo existen en LTD: «ESP EC-1000» es una LTD EC-1000.
+_LTD_CODE = re.compile(r"(?:ec|ex|mh|mt|mk|m|h|f|b|v|kh|jh|sc|te|st|sn|tl|xj|ax|dx|ph|vp|viper|arrow|phoenix|snakebyte|bk)\d{2,4}[a-z0-9]*")
+# Palabras que cambian la guitarra aunque el código sea el mismo: una reedición, o la línea económica de la misma forma.
+_KEY_VARIANTS = ("genesis", "se", "s2", "squier")
+_KEY_NOISE = {"serie", "series", "guitar", "guitars", "guitarra", "electrica", "electric", "model", "modelo", "cuerdas", "strings", "string",
+              "de", "con", "y", "la", "el", "the", "by", "and"}
+
+
+def _key_words(text: str) -> list[str]:
+    flat = "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
+    flat = re.sub(r"['’´`]", "", flat)  # «SG '61» y «SG 61», «60's» y «60s»
+    flat = re.sub(r"\b([a-z]{1,3})[\s-]?(\d)\.(\d)(?!\d)", r"\1\2\3", flat)  # «Solar A 2.6» y «A2.6»
+    flat = re.sub(r"(?<=[a-z])[\s-]+(?=\d{2,}(?!\d*(?:s|th|st|nd|rd)\b))(?!(?:19|20)\d\d\b)", "", flat)  # «EC-1000» y «EC1000»
+    return re.findall(r"[a-z0-9]+", flat)
+
+
+def _key_brand(words: list[str]) -> tuple[str, list[str]]:
+    for start, name in _KEY_BRANDS:
+        if tuple(words[:len(start)]) == start:
+            return name, words[len(start):]
+    return (words[0], words[1:]) if words else ("", [])
+
+
+def _is_code(word: str) -> bool:
+    """«rg550», «rgib6», «594» o «080s» nombran un modelo; un año, una década o un aniversario, no."""
+    if re.fullmatch(r"[a-z]{3,}\d[a-z]{0,3}", word):
+        return True
+    return bool(re.search(r"\d{2,}", word) and (re.search(r"[a-z]", word) or len(word) > 2)
+                and not re.fullmatch(r"(?:19|20)\d\d|(?:19|20)?\d0s|\d+(?:th|st|nd|rd)", word))
+
+
+def build_key(brand: str | None, model: str | None) -> str | None:
+    """Marca y modelo escritos de cualquier forma → una sola clave."""
+    model = re.sub(r"\([^)]*(?:confirm|posible|desconoc|pack|ampli|estuche|aprox|\+|\?)[^)]*\)", " ", str(model or ""), flags=re.I)
+    name, rest = _key_brand(_key_words(str(brand or "")))
+    words = rest + _key_words(str(model or ""))
+    own = {w for start, b in _KEY_BRANDS if b == name for w in start} | {name}
+    if name in ("esp", "ltd"):  # «LTD» puede venir en el modelo y «ESP» en la marca
+        name = "ltd" if "ltd" in words or any(_LTD_CODE.fullmatch(w) for w in words) else name
+        own |= {"esp", "ltd"}
+    words = [w for w in words if w not in own and w not in _KEY_NOISE and not re.fullmatch(r"(?:199|20\d)\d", w)]
+    if not name or not words:
+        return None
+    # El código más completo manda («McCarty 594 10-Top» es la 594); uno de una sola cifra o un número suelto, solo si no hay otro.
+    codes = sorted((w for w in words if _is_code(w)), key=lambda w: (not re.search(r"[a-z]", w), not re.search(r"\d{2}", w), -len(w), w))
+    variants = [w for w in (*_KEY_VARIANTS, *(("7",) if name == "prs" else ())) if w in words]  # en PRS el código no dice si es de 7 cuerdas
+    return " ".join([name, *(codes[:1] + variants if codes else sorted(set(words)))])
+
+
+def raw(listing: dict) -> float:
+    """Nota de la guitarra por sí sola, sin lo que suma o resta la comparación entre finalistas."""
+    own = (listing.get("ai") or {}).get("raw")
+    return float(own if own is not None else listing.get("ai_score") or 0)
+
+
 def model_key(ai: dict | None) -> str | None:
     """Clave para juntar avisos del mismo modelo aunque estén escritos distinto: «Prestige RG1527» y «RG1527 Prestige»."""
     if ai and ai.get("key") and ai.get("verdict") in (*PRICED, "sin_datos"):
         return ai["key"]  # ya verificada: conserva la ficha con que se contrastó aunque se haya corregido el nombre
     if not ai or not ai.get("brand") or not ai.get("model") or ai.get("verdict") not in PRICED:
         return None
-    flat = "".join(c for c in unicodedata.normalize("NFKD", f"{ai['brand']} {ai['model']}".lower()) if not unicodedata.combining(c))
-    brand, *words = re.findall(r"[a-z0-9]+", re.sub(r"(?<=[a-z])[\s-]+(?=\d{2,})", "", flat)) or [""]
-    codes = sorted(w for w in words if re.search(r"\d{2,}", w) and not re.fullmatch(r"(?:19|20)\d\d", w))
-    # «Genesis» es una reedición: se parece en el código, pero no es la misma guitarra ni vale lo mismo.
-    return " ".join([brand, *(codes[:1] + [w for w in ("genesis",) if w in words] if codes else sorted(set(words)))])
+    return build_key(ai["brand"], ai["model"])
 
 
 _TITLE_NOISE = re.compile(
@@ -164,6 +241,14 @@ _LEFTY_RE = re.compile(r"\b(?:zurda|zurdo|left[- ]?handed|lefty|lh)\b", re.I)
 _PACK_RE = re.compile(r"(?:\+\s*(?:ampli(?:ficador)?|amp|pedales?|pedalera|interfaz)|pack\s+guitarra)", re.I)
 _CASE_RE = re.compile(r"\b(?:con\s+estuche|c/\s*case|w/\s*(?:ohsc|case|hard\s*case)|estuche\s+r[ií]gido|hard\s*case)\b", re.I)
 _REPAIR_RE = re.compile(r"\b(?:para\s+reparar|repintada|con\s+reparaci[oó]n|detalle\s+est[eé]tico)\b", re.I)
+
+
+_NO_NAME = re.compile(r"\W*(?:null|none|n/?a|(?:por|sin) confirmar|desconocid[ao]|sin (?:modelo|marca|datos)|no (?:especificad|indicad|confirmad|identificad)[ao])?\W*", re.I)
+
+
+def named(value) -> str | None:
+    """Marca, modelo o país que anotó la IA. «null», «por confirmar» o «desconocido» no son un nombre."""
+    return None if value is None or _NO_NAME.fullmatch(str(value)) else str(value).strip()
 
 
 def _norm_ascii(s: str | None) -> str:
@@ -327,6 +412,12 @@ _BRAND_ALIASES: dict[str, str] = {
     "tokay": "Tokai",
     "shaftesbury": "Shaftesbury",
     "schaftesbury": "Shaftesbury",
+    "musicman": "Music Man",
+    "bcrich": "B.C. Rich",
+    "gl": "G&L",
+    "harleybenton": "Harley Benton",
+    "gregbennett": "Greg Bennett",
+    "tomanderson": "Tom Anderson",
     "harley benton": "Harley Benton",
     "epic": "Epic",
     "vos": "Vos",

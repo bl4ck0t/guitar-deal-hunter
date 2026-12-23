@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from . import db, fichas, photos, scoring
+from . import db, deal, fichas, photos, scoring
 
 SOURCES = {
     "reverb": {"hosts": {"reverb.com", "www.reverb.com"}, "search": "/marketplace", "label": "Reverb", "country": None},
@@ -465,7 +465,7 @@ def apply_scoring(
 ) -> dict:
     """Aplica scoring.apply usando valor local en Chile o costo justo importado para avisos internacionales."""
     if db.is_local_source(listing.get("source")):
-        return scoring.apply(ai, listing.get("price"), settings)
+        return scoring.apply({**ai, "trato": deal.of(listing, settings, ai)}, listing.get("price"), settings)
     p = {**ai["parts"], **(ai.get("level") or {})}
     fair_chile = scoring.fair_price(p["base"], p["est"])
     fair_landed, fair_usd = fair_landed_for(

@@ -4000,6 +4000,7 @@ function paintSetupView(d) {
   if (cnt) cnt.textContent = `${guitarsN} ${guitarsN === 1 ? "guitarra" : "guitarras"}${gears ? ` y ${gears} equipo${gears === 1 ? "" : "s"}` : ""} · clic en cualquiera para ver o editar`;
   $("#setup-value-all").disabled = !d.sin_tasar || state.jobRunning;
   $("#setup-photos-all").disabled = state.jobRunning || !state.setup.some((g) => !setupGallery(g).length);
+  paintBudget(d);
   $("#setup-grid").innerHTML = state.setup.map(setupCard).join("") || `<div class="empty"><h3>Sin guitarras todavía</h3><p>Agrega tu primera guitarra abajo para empezar tu colección.</p></div>`;
   $("#setup-roles").innerHTML = state.roles.map((r, i) => roleHTML(r, i, state.roles.length, state.setup)).join("") || `<p class="muted">Todavía no tienes roles. Agrega el primero abajo.</p>`;
   $("#roles-reco-all").disabled = state.jobRunning || !state.roles.some((r) => !r.recomendaciones || r.recomendaciones.desactualizada);
@@ -4010,6 +4011,49 @@ function paintSetupView(d) {
       closeSetupModal();
     }
   }
+}
+
+const moneyText = (v) => { const n = Number(String(v ?? "").replace(/\D/g, "")); return n ? `$${n.toLocaleString("es-CL", { useGrouping: "always" })}` : ""; };
+const moneyNum = (v) => Number(String(v ?? "").replace(/\D/g, "")) || 0;
+
+function paintBudget(d) {
+  const f = $("#budget-form");
+  if (!f.dataset.dirty) f.monto.value = moneyText(d.presupuesto);
+  const sales = d.ventas || [];
+  $("#setup-sales").innerHTML = sales.length ? `<h4>Lo que vendiste</h4>${sales.map((v) => `<div class="sale-row">
+      <span><b>${esc(v.nombre)}</b><small class="muted">${esc(new Date(v.at).toLocaleDateString("es-CL"))}${v.recibido ? ` · recibiste ${esc(v.recibido.nombre)}${v.recibido.valor ? ` por ${clp(v.recibido.valor)}` : ""}` : ""}${v.monto && !v.sumado ? " · no se sumó al presupuesto" : ""}</small></span>
+      <b class="sale-cash">${v.monto ? `+ ${clp(v.monto)}` : "sin plata"}</b>
+      <button type="button" class="btn sm ghost" data-undo-sale="${esc(v.id)}">Deshacer</button>
+    </div>`).join("")}` : "";
+}
+
+/** Tu presupuesto cambió: la pantalla de ofertas y Ajustes parten del monto nuevo. */
+async function refreshMoney() {
+  state.money = await api("/api/settings");
+  cacheSet("settings", state.money);
+}
+
+function sellForm(g) {
+  const hint = g.precio_venta ? `La tenías publicada en ${clp(g.precio_venta)}.` : g.valor_efectivo ? `Vale unos ${clp(g.valor_efectivo)}.` : "";
+  return `<form id="setup-sell-form" class="form setup-edit-form">
+      <h3 style="margin:0">¿Cómo la vendiste?</h3>
+      <label>¿Cuánta plata recibiste?<input name="monto" data-money inputmode="numeric" autocomplete="off" placeholder="$0" maxlength="13"></label>
+      ${hint ? `<p class="muted" style="margin:0;font-size:13px">${hint}</p>` : ""}
+      <label class="chk"><input type="checkbox" name="sumar" checked> Sumar esa plata a mi presupuesto (hoy ${clp(moneyNum(state.money?.budget_max_clp))})</label>
+      <label class="chk"><input type="checkbox" name="parte" id="sell-parte"> Recibí un instrumento en parte de pago</label>
+      <fieldset id="sell-got" class="setup-form-grid" hidden disabled>
+        <label>Qué es<select name="tipo"><option value="guitarra">Guitarra</option><option value="equipo">Otro equipo (pedalera, amplificador…)</option></select></label>
+        <label>Marca *<input name="marca" required maxlength="60" placeholder="ej. ESP"></label>
+        <label>Modelo *<input name="modelo" required maxlength="80" placeholder="ej. LTD MH-417"></label>
+        <label>¿En cuánto se la tomaste? (opc.)<input name="valor" data-money inputmode="numeric" autocomplete="off" placeholder="$0" maxlength="13"></label>
+        <label>Estado (1–10)<input name="estado" type="number" min="1" max="10" value="8"></label>
+        <label>¿La entregarías en otra permuta?<select name="permuta"><option value="no">No</option><option value="si">Sí</option><option value="muy_buena">Solo por una oferta muy buena</option></select></label>
+      </fieldset>
+      <div class="actions">
+        <button class="btn primary" type="submit">Marcar como vendida</button>
+        <button class="btn ghost" type="button" data-smact="cancel-edit">Cancelar</button>
+      </div>
+    </form>`;
 }
 
 async function loadSetup(data) {
@@ -4120,6 +4164,7 @@ function setupCard(g) {
       ${g.notas ? `<div class="scard-notes">${esc(g.notas)}</div>` : `<div class="scard-notes muted">Sin notas todavía. Haz clic para agregar detalles, upgrades o historia.</div>`}
       <div class="card-foot scard-foot">
         <span class="scard-roles">${roles.length ? roles.map((r) => `★ ${esc(r.nombre)}`).join(" · ") : "Abrir ficha completa →"}</span>
+        <button type="button" class="btn sm ghost" data-sact="sell" title="Ya la vendí">$ Vendida</button>
         ${isGear(g) ? "" : `<button type="button" class="btn sm ghost" data-sact="value" ${state.jobRunning ? "disabled" : ""} title="Tasar con datos del mercado">${g.valor_ejemplar ? "↻ Tasar" : "✦ Tasar"}</button>`}
       </div>
     </div>
@@ -4130,7 +4175,7 @@ function openSetupModal(gid, { edit = false, picker = false } = {}) {
   const g = state.setup.find((x) => x.id === gid);
   if (!g) return;
   state.setupModalId = gid;
-  state.setupModalEdit = !!edit;
+  state.setupModalEdit = edit; // true = editar la ficha, "sell" = marcarla como vendida
   state.setupPhotoIdx = 0;
   state.setupPickerOpen = !!picker;
   state.setupPickerQuery = `${g.marca} ${g.modelo}${g.acabado ? ` ${g.acabado}` : ""}`;
@@ -4395,9 +4440,9 @@ function renderSetupModal() {
         <button type="button" class="btn ${state.setupModalEdit ? "ghost" : "primary"}" data-smact="toggle-edit">${state.setupModalEdit ? "← Ver ficha" : "✎ Editar ficha"}</button>
         <button type="button" class="btn" data-smact="ai-photo" ${state.jobRunning ? "disabled" : ""}>✦ Foto con IA</button>
         <button type="button" class="btn ghost" data-smact="picker-toggle">🔍 Elegir manual</button>
-        ${!state.setupModalEdit ? `<button type="button" class="btn ghost danger" data-smact="delete">Eliminar</button>` : ""}
+        ${!state.setupModalEdit ? `<button type="button" class="btn" data-smact="sell">$ Vendida</button><button type="button" class="btn ghost danger" data-smact="delete">Eliminar</button>` : ""}
       </div>
-      ${state.setupModalEdit ? editBodyHTML : viewBodyHTML}
+      ${state.setupModalEdit === "sell" ? sellForm(g) : state.setupModalEdit ? editBodyHTML : viewBodyHTML}
     </div>`;
 }
 
@@ -4442,6 +4487,7 @@ function bindSetup() {
     const gid = card.dataset.gid;
     const act = e.target.closest("[data-sact]")?.dataset.sact;
     if (act === "edit") return openSetupModal(gid, { edit: true });
+    if (act === "sell") return openSetupModal(gid, { edit: "sell" });
     if (act === "picker") return openSetupModal(gid, { picker: true });
     if (act === "value") return startJob("/api/setup/tasar", { ids: [gid] });
     openSetupModal(gid);
@@ -4500,6 +4546,12 @@ function bindSetup() {
     if (act === "toggle-edit") {
       state.setupModalEdit = !state.setupModalEdit;
       renderSetupModal();
+      return;
+    }
+    if (act === "sell") {
+      state.setupModalEdit = "sell";
+      renderSetupModal();
+      $("#setup-sell-form").monto.focus();
       return;
     }
     if (act === "cancel-edit") {
@@ -4602,6 +4654,7 @@ function bindSetup() {
       e.target.value = "";
       return;
     }
+    if (e.target.id === "sell-parte") $("#sell-got").hidden = $("#sell-got").disabled = !e.target.checked;
     if (e.target.id === "se-venta") {
       const wrap = $("#se-precio-wrap");
       if (wrap) wrap.hidden = !e.target.checked;
@@ -4612,6 +4665,24 @@ function bindSetup() {
     if (e.target.id === "setup-picker-form" && state.setupModalId) {
       e.preventDefault();
       loadSetupPhotoCandidates(state.setupModalId, ($("#setup-picker-q")?.value || "").trim());
+      return;
+    }
+    if (e.target.id === "setup-sell-form" && state.setupModalId) {
+      e.preventDefault();
+      const f = e.target, send = f.querySelector("[type=submit]");
+      send.disabled = true;
+      try {
+        const res = await api(`/api/setup/${encodeURIComponent(state.setupModalId)}/vender`, { method: "POST", body: {
+          monto: moneyNum(f.monto.value),
+          sumar: f.sumar.checked,
+          recibido: f.parte.checked ? { tipo: f.tipo.value, marca: f.marca.value.trim(), modelo: f.modelo.value.trim(),
+            valor_manual: moneyNum(f.valor.value), estado: Number(f.estado.value) || 8, permuta: f.permuta.value } : null,
+        } });
+        closeSetupModal();
+        await loadSetup(res);
+        toast(`Vendida ✓ Tu presupuesto: ${clp(res.presupuesto)}`);
+        refreshMoney().catch(() => {});
+      } catch (err) { toast(err.message, true); send.disabled = false; }
       return;
     }
     if (e.target.id === "setup-edit-form" && state.setupModalId) {
@@ -4656,6 +4727,31 @@ function bindSetup() {
       e.preventDefault();
       uploadSetupFiles(state.setupModalId, files);
     }
+  });
+
+  document.addEventListener("input", (e) => {
+    if (e.target.matches?.("[data-money]")) e.target.value = moneyText(e.target.value);
+  });
+  const budget = $("#budget-form");
+  budget.addEventListener("input", () => { budget.dataset.dirty = "1"; });
+  budget.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      state.money = await api("/api/settings", { method: "PUT", body: { budget_max_clp: moneyNum(budget.monto.value) } });
+      delete budget.dataset.dirty;
+      cacheSet("settings", state.money);
+      await loadSetup(await api("/api/setup"));
+      toast("Presupuesto guardado ✓");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#setup-sales").addEventListener("click", async (e) => {
+    const sid = e.target.closest("[data-undo-sale]")?.dataset.undoSale;
+    if (!sid || !confirm("¿Deshacer esta venta? La guitarra vuelve a tu setup, sale lo que recibiste por ella y se descuenta la plata que se sumó.")) return;
+    try {
+      await loadSetup(await api(`/api/setup/ventas/${encodeURIComponent(sid)}/deshacer`, { method: "POST" }));
+      toast("Venta deshecha.");
+      refreshMoney().catch(() => {});
+    } catch (err) { toast(err.message, true); }
   });
 
   $("#setup-value-all").addEventListener("click", () => startJob("/api/setup/tasar", {}));

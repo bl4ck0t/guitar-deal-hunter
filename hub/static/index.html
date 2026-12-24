@@ -466,6 +466,14 @@
         <button id="setup-value-all" class="btn primary">✦ Tasar las que faltan</button>
       </div>
       <p class="muted" style="font-size:13px">Clic en cualquiera para ver su ficha, editarla o elegir fotos. Con lo que marques «Sí, la permuto», la app calcula qué conviene entregar por cada guitarra y cuánta plata pondrías.</p>
+      <section id="setup-budget" class="panel budget">
+        <form id="budget-form" class="budget-form">
+          <label>Mi presupuesto: plata que tengo<input name="monto" data-money inputmode="numeric" autocomplete="off" placeholder="$0" maxlength="13"></label>
+          <button class="btn primary" type="submit">Guardar</button>
+        </form>
+        <p class="muted">La app usa este monto como lo máximo que pones en efectivo. Cuando marques algo como vendido, se suma solo.</p>
+        <div id="setup-sales"></div>
+      </section>
       <div class="roles-head">
         <h2>Mis guitarras</h2>
         <span class="muted" id="setup-count"></span>
@@ -597,7 +605,7 @@
           <p class="muted">Esto define qué es una buena oferta <em>para ti</em>. Sé específico con tus estilos, marcas y preferencias.</p>
           <label>Perfil<textarea name="buyer_profile" rows="12"></textarea></label>
           <div class="row">
-            <label>Efectivo máx. (CLP)<input name="budget_max_clp" type="number" step="1" min="0"></label>
+            <label title="Es el mismo monto de «Mi presupuesto» en Mi setup">Mi presupuesto (CLP)<input name="budget_max_clp" type="number" step="1" min="0"></label>
             <label>Tope con permuta (CLP)<input name="trade_max_clp" type="number" step="1" min="0"></label>
             <label>Ciudad Facebook<input name="fb_city" placeholder="santiago, vinadelmar, concepcion…"></label>
           </div>

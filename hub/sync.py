@@ -108,7 +108,7 @@ def export_pull_payload() -> dict:
         "edits": edits,
         "received": received_hashes(),
         "model_prefs": db.list_models(only_prefs=True, limit=200),
-        "settings": {k: settings.get(k) for k in (*_FROM_PHONE, "my_guitars", "my_roles")},
+        "settings": {k: settings.get(k) for k in (*_FROM_PHONE, "my_guitars", "my_roles", "my_sales")},
         "searches": [{k: s[k] for k in ("query", "sources", "enabled")} for s in db.list_searches()],
         "trades": [t for t in trades if f"t:{t['id']}" in marks],
         "existing_photo_keys": sorted(db.existing_photo_blob_keys()),
@@ -259,6 +259,8 @@ def apply_push_payload(payload: dict) -> dict:
                           if k in config.DEFAULT_SETTINGS and k not in _LOCAL_ONLY_SETTINGS and not marks.from_phone(f"s:{k}")}
         if isinstance(clean_settings.get("my_guitars"), list):
             clean_settings["my_guitars"] = marks.merge("g", clean_settings["my_guitars"], db.get_settings().get("my_guitars") or [], lambda g: g["id"])
+        if isinstance(clean_settings.get("my_sales"), list):
+            clean_settings["my_sales"] = marks.merge("v", clean_settings["my_sales"], db.get_settings().get("my_sales") or [], lambda v: v["id"])
         clean_settings["cloud_last_sync"] = db.now()
         for k, v in clean_settings.items():
             c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?,?)", (k, json.dumps(v)))
@@ -366,7 +368,7 @@ def _apply_pulled_edits_locally(pulled: dict) -> int:
             jobs.clear_model_preference(key)
             changed += 1
     skipped: set[str] = set()
-    for kinds, step in (("sg", _adopt_settings), ("q", _adopt_searches), ("t", _adopt_trades)):
+    for kinds, step in (("sgv", _adopt_settings), ("q", _adopt_searches), ("t", _adopt_trades)):
         try:
             changed += step(pulled, marks, skipped)
         except Exception:  # un dato malo no puede dejarte sin sincronizar: eso se queda en el celular y se reintenta
@@ -390,7 +392,10 @@ def _adopt_settings(pulled: dict, marks: cambios.Marks, _skipped: set[str]) -> i
     roles = marks.from_phone("s:my_roles") and isinstance(theirs.get("my_roles"), list)
     if roles:
         misetup.save_roles(theirs["my_roles"], synced=True)
-    return len(new) + len(guitars) + bool(roles)
+    sales = marks.news("v") if isinstance(theirs.get("my_sales"), list) else []
+    if sales:
+        db.update_settings({"my_sales": marks.merge("v", db.get_settings().get("my_sales") or [], theirs["my_sales"], lambda v: v["id"])})
+    return len(new) + len(guitars) + bool(roles) + len(sales)
 
 
 def _adopt_searches(pulled: dict, marks: cambios.Marks, _skipped: set[str]) -> int:

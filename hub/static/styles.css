@@ -1330,6 +1330,18 @@ button.stat:hover, .stat.active { border-color: rgba(138, 180, 248, 0.5); backgr
   padding: 14px 16px;
 }
 .setup-val-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.budget { margin: 12px 0 4px; }
+.budget-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.budget-form label { flex: 0 1 280px; }
+.budget-form input { width: 100%; font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.budget > p { margin: 8px 0 0; font-size: 13px; }
+.budget h4 { margin: 14px 0 4px; }
+.sale-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sale-row > span { flex: 1; min-width: 0; }
+.sale-row small { display: block; font-size: 12.5px; }
+.sale-cash { font-variant-numeric: tabular-nums; white-space: nowrap; }
+#sell-got { border: 0; padding: 0; margin: 0; min-width: 0; }
+#sell-got[hidden] { display: none; }
 .setup-role-toggles { display: flex; flex-wrap: wrap; gap: 7px; }
 .setup-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .setup-sale-row {

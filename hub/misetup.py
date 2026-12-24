@@ -171,6 +171,9 @@ def _store(gs: list[dict], *, yours: bool = True) -> None:
     def told(g: dict) -> list:
         return [g.get(k) or None for k in (*EDITABLE, *PHOTO_FIELDS)]
     old = {g["id"]: g for g in db.get_settings().get("my_guitars") or []}
+    if not yours:  # una tarea larga no revive lo que vendiste o borraste mientras corría, ni pisa lo que agregaste
+        have = {g["id"] for g in gs}
+        gs = [g for g in gs if g["id"] in old] + [g for i, g in old.items() if i not in have]
     db.update_settings({"my_guitars": gs})
     if yours or config.IS_CLOUD:
         db.mark(*(f"g:{g['id']}" for g in gs if g["id"] not in old or told(g) != told(old[g["id"]])))
@@ -1010,6 +1013,7 @@ def view() -> dict:
         "roles": _roles_view(gs),
         "presupuesto": s.get("budget_max_clp") or 0,
         "alcance_permuta": s.get("trade_max_clp") or 0,
+        "ventas": [{k: v for k, v in x.items() if k not in ("guitarra", "roles")} for x in reversed(s.get("my_sales") or [])],
         "sin_tasar": sum(not g.get("valor_ejemplar") for g in gs if not gear(g)),
     }
 
@@ -1052,6 +1056,55 @@ def delete_guitar(gid: str) -> dict:
     db.update_settings({"my_roles": new_roles})
     jobs.recompute()
     return view()
+
+
+def sell(gid: str, monto: int, *, sumar: bool = True, recibido: dict | None = None) -> dict:
+    """La vendiste: sale de tu setup y de sus roles, la plata se suma a tu presupuesto y entra lo que recibiste en parte de pago.
+    Queda guardada completa en tus ventas, con sus fotos, para poder deshacerlo."""
+    gs, s = guitars(), db.get_settings()
+    g = next((x for x in gs if x["id"] == gid), None)
+    if not g:
+        raise LookupError("Ya no está en tu setup.")
+    if not monto and not recibido:
+        raise ValueError("Anota cuánta plata recibiste o qué instrumento te dieron.")
+    name = f"{g['marca']} {g['modelo']}"
+    got = _normalize_guitar({**recibido, "venta": False, "notas": f"La recibí en parte de pago por mi {name}."}, {}) if recibido else None
+    rs = roles()
+    it = {"id": secrets.token_hex(4), "at": db.now(), "nombre": name, "monto": monto, "sumado": bool(sumar and monto),
+          "recibido": got and {"id": got["id"], "nombre": f"{got['marca']} {got['modelo']}", "valor": got["valor_manual"]},
+          "guitarra": g, "roles": [r["id"] for r in rs if gid in (r.get("guitarras") or [])]}
+    _store([x for x in gs if x["id"] != gid] + ([got] if got else []))
+    _settle(s, [*(s.get("my_sales") or []), it], monto if it["sumado"] else 0,
+            [{**r, "guitarras": [x for x in r.get("guitarras") or [] if x != gid]} for r in rs] if it["roles"] else None)
+    db.mark(f"v:{it['id']}")
+    jobs.recompute()
+    return view()
+
+
+def undo_sale(sid: str) -> dict:
+    """Deshace una venta: vuelve tu guitarra, sale lo que entró por ella y se descuenta la plata que se había sumado."""
+    s = db.get_settings()
+    it = next((x for x in s.get("my_sales") or [] if x["id"] == sid), None)
+    if not it:
+        raise LookupError("Esa venta ya no está.")
+    g, got = it["guitarra"], (it.get("recibido") or {}).get("id")
+    _store([x for x in guitars() if x["id"] not in (g["id"], got)] + [g])
+    rs = [{**r, "guitarras": [x for x in r.get("guitarras") or [] if x not in (g["id"], got)] + ([g["id"]] if r["id"] in it["roles"] else [])} for r in roles()]
+    _settle(s, [x for x in s["my_sales"] if x["id"] != sid], -it["monto"] if it["sumado"] else 0, rs if rs != roles() else None)
+    db.mark(f"v:{sid}", gone=True)
+    jobs.recompute()
+    return view()
+
+
+def _settle(s: dict, sales: list[dict], cash: int, rs: list[dict] | None) -> None:
+    """Guarda las ventas, mueve tu presupuesto y ajusta los roles, marcando lo que cambió."""
+    new: dict[str, Any] = {"my_sales": sales}
+    if cash:
+        new["budget_max_clp"] = max(0, int(s.get("budget_max_clp") or 0) + cash)
+    if rs is not None:
+        new["my_roles"] = rs
+    db.update_settings(new)
+    db.mark(*(f"s:{k}" for k in new if k != "my_sales"))
 
 
 def value(ids: list[str] | None, log) -> dict:

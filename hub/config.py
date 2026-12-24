@@ -42,7 +42,7 @@ APP_VERSION = (
     os.environ.get("RENDER_GIT_COMMIT")
     or os.environ.get("GITHUB_SHA")
     or os.environ.get("GUITAR_HUB_VERSION")
-    or "2026.12.22"
+    or "2026.12.24"
 )[:12]
 
 # Aliases desde configuraciones antiguas (Anthropic/Codex) hacia slugs de Google Antigravity CLI.
@@ -68,6 +68,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "trade_first": False,  # prefiere conseguirlas en permuta: las que la aceptan suben y las que no, bajan
     "trade_max_clp": 0,  # hasta cuánto llega entregando una guitarra en parte de pago; 0 = no permuta
     "my_guitars": None,
+    "my_sales": [],  # lo que vendiste: cuánto recibiste y, si hubo, el instrumento en parte de pago
     "my_roles": None,  # roles que buscas, en orden: cada uno con las guitarras que ya lo cubren y recomendaciones por nivel
     "fb_city": "santiago",
     # "smart" parte con ChatGPT (Codex CLI con tu sesión) y sigue con Gemini, si lo activas en el PC.

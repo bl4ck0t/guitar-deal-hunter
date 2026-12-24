@@ -1445,8 +1445,11 @@ def profile(settings: dict) -> str:
     """Tu perfil más tu setup actual, tal como lo leen los agentes. Tu texto no se toca."""
     text = (settings.get("buyer_profile") or "").strip()
     gs = settings.get("my_guitars") or []
+    have = {f"{g['marca']} {g['modelo']}" for g in gs}
+    sold = list(dict.fromkeys(v["nombre"] for v in settings.get("my_sales") or [] if v["nombre"] not in have))
+    gone = f"\n\nYA VENDÍ (no las tengo aunque arriba diga que sí): {', '.join(sold)}." if sold else ""
     if not gs:
-        return text
+        return text + gone
     def line(g: dict) -> str:
         bits = ["no es guitarra, es equipo"] if g.get("tipo") == "equipo" else []
         bits.append(f"estado {g.get('estado') or 8}/10")
@@ -1467,7 +1470,7 @@ def profile(settings: dict) -> str:
     rl = "".join(f"\n{i}. {r['nombre']}: {r.get('descripcion') or ''} Ya lo cubre: {', '.join(names[x] for x in r.get('guitarras') or [] if x in names) or 'nada todavía'}."
                  for i, r in enumerate(roles, 1))
     return (text + "\n\nMI SETUP ACTUAL (lo mantiene el programa; si contradice lo anterior, manda esto):\n" + "\n".join(map(line, gs))
-            + "\nSi aparece a la venta una guitarra de mi setup con mi precio, es mi propio aviso: puntaje 0."
+            + "\nSi aparece a la venta una guitarra de mi setup con mi precio, es mi propio aviso: puntaje 0." + gone
             + (f"\n\nMIS ROLES, EN ORDEN DE PRIORIDAD (mandan sobre la lista de roles de arriba):{rl}" if roles else ""))
 
 

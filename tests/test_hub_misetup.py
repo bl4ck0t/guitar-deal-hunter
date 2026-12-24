@@ -51,6 +51,63 @@ class MiSetupTests(unittest.TestCase):
         photos.PHOTO_CACHE = self._old_photo_cache
         self._tmp.cleanup()
 
+    def _two(self) -> tuple[str, str]:
+        res = self.client.put("/api/setup", json={"guitars": [
+            {"marca": "Ibanez", "modelo": "RGIB6 barítona", "estado": 8, "permuta": "si", "valor_manual": 700000},
+            {"marca": "Gibson", "modelo": "Les Paul Studio", "estado": 8, "permuta": "si", "valor_manual": 1340000}]}).json()
+        self.client.put("/api/settings", json={"budget_max_clp": 800000})
+        return tuple(g["id"] for g in res["guitars"])
+
+    def test_sell_adds_cash_and_received_instrument_and_can_be_undone(self) -> None:
+        gid, other = self._two()
+        rid = self.client.put("/api/setup/roles", json={"roles": [{"nombre": "Riffs", "guitarras": [gid]}]}).json()["roles"][0]["id"]
+        self.assertEqual(self.client.post(f"/api/setup/{gid}/vender", json={}).status_code, 400)
+        self.assertEqual(self.client.post(f"/api/setup/{gid}/vender", json={"monto": -5}).status_code, 422)
+        body = {"monto": 450000, "recibido": {"marca": "ESP", "modelo": "LTD MH-417", "valor_manual": 300000, "permuta": "si"}}
+        out = self.client.post(f"/api/setup/{gid}/vender", json=body).json()
+        self.assertEqual(out["presupuesto"], 1250000)
+        self.assertEqual([g["modelo"] for g in out["guitars"]], ["Les Paul Studio", "LTD MH-417"])
+        self.assertEqual([x["value"] for x in out["entregas"]], [1340000, 300000])
+        self.assertEqual(out["roles"][0]["guitarras"], [])
+        self.assertNotIn("guitarra", out["ventas"][0])
+        told = ranker.profile(db.get_settings())
+        self.assertIn("YA VENDÍ (no las tengo aunque arriba diga que sí): Ibanez RGIB6 barítona.", told)
+        self.assertEqual(self.client.post(f"/api/setup/{gid}/vender", json=body).status_code, 404)  # doble clic: no suma dos veces
+        self.assertEqual(db.get_settings()["budget_max_clp"], 1250000)
+
+        sid = out["ventas"][0]["id"]
+        back = self.client.post(f"/api/setup/ventas/{sid}/deshacer").json()
+        self.assertEqual({g["id"] for g in back["guitars"]}, {gid, other})
+        self.assertEqual((back["presupuesto"], back["ventas"]), (800000, []))
+        self.assertEqual((back["roles"][0]["id"], back["roles"][0]["guitarras"]), (rid, [gid]))
+        self.assertNotIn("YA VENDÍ", ranker.profile(db.get_settings()))
+        self.assertEqual(self.client.post(f"/api/setup/ventas/{sid}/deshacer").status_code, 404)
+
+    def test_sell_without_adding_to_budget(self) -> None:
+        gid, _ = self._two()
+        out = self.client.post(f"/api/setup/{gid}/vender", json={"monto": 650000, "sumar": False}).json()
+        self.assertEqual((out["presupuesto"], out["ventas"][0]["sumado"]), (800000, False))
+
+    def test_running_job_does_not_revive_a_sold_guitar(self) -> None:
+        gid, other = self._two()
+        stale = misetup.guitars()
+        self.client.post(f"/api/setup/{gid}/vender", json={"monto": 650000, "recibido": {"marca": "ESP", "modelo": "MH-417"}})
+        misetup._store(stale, yours=False)
+        self.assertEqual([g["modelo"] for g in misetup.guitars()], ["Les Paul Studio", "MH-417"])
+
+    def test_sale_made_on_the_phone_reaches_the_pc(self) -> None:
+        from hub import cambios, sync
+        gid, other = self._two()
+        before, mine = db.get_settings(), db.marks()
+        self.client.post(f"/api/setup/{gid}/vender", json={"monto": 650000, "recibido": {"marca": "ESP", "modelo": "MH-417"}})
+        phone, theirs = db.get_settings(), db.marks()
+        db.update_settings({k: before[k] for k in ("my_guitars", "my_roles", "my_sales", "budget_max_clp")})  # así estaba el PC
+        sync._adopt_settings({"settings": phone}, cambios.Marks(theirs, mine), set())
+        now = db.get_settings()
+        self.assertEqual(now["budget_max_clp"], 1450000)
+        self.assertEqual([v["nombre"] for v in now["my_sales"]], ["Ibanez RGIB6 barítona"])
+        self.assertEqual({g["modelo"] for g in now["my_guitars"]}, {"Les Paul Studio", "MH-417"})
+
     def test_patch_edit_manual_value_and_delete(self) -> None:
         res = self.client.put("/api/setup", json={
             "guitars": [{"marca": "Ibanez", "modelo": "GRG220", "estado": 8, "permuta": "no", "venta": False, "notas": "Primera"}]

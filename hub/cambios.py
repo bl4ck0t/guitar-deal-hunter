@@ -5,7 +5,7 @@ Cada vez que editas o borras algo queda una marca con su hora (`db.mark`). Al si
   - sin marcas (lo guardado antes de que existieran) manda el PC, sin perder los favoritos, etapas ni notas del celular.
 Solo marca lo que haces tú: lo que escriben los agentes sale siempre del PC.
 
-Claves: l:<aviso>:<campo> · n:<nota> · s:<ajuste> · g:<guitarra de Mi setup> · q:<búsqueda> · t:<permuta> · m:<modelo>
+Claves: l:<aviso>:<campo> · n:<nota> · s:<ajuste> · g:<guitarra de Mi setup> · v:<venta> · q:<búsqueda> · t:<permuta> · m:<modelo>
 """
 from __future__ import annotations
 

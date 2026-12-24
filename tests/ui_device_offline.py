@@ -342,6 +342,12 @@ def exercise(browser, width, height):
         wait_for("#lb-img")
         key("Escape")
         assert page.locator("#setup-modal").is_visible()
+        activate("#setup-modal [data-smact=sell]")
+        assert not page.locator("#sell-got").is_visible()
+        activate("#sell-parte")
+        assert page.locator("#sell-got").is_visible()
+        page.locator("#setup-sell-form [name=monto]").fill("650000")
+        assert page.locator("#setup-sell-form [name=monto]").input_value() == "$650.000"
         check_width()
         page.reload()
         wait_for("#grid .card")

@@ -1052,6 +1052,39 @@ def setup_delete_guitar(gid: str) -> dict:
         raise HTTPException(404, str(exc))
 
 
+class Received(BaseModel):
+    tipo: str = "guitarra"
+    marca: str = Field(min_length=1, max_length=60)
+    modelo: str = Field(min_length=1, max_length=80)
+    estado: int = Field(8, ge=1, le=10)
+    valor_manual: int = Field(0, ge=0, lt=1_000_000_000)
+    permuta: str = "no"
+
+
+class SaleBody(BaseModel):
+    monto: int = Field(0, ge=0, lt=1_000_000_000)
+    sumar: bool = True
+    recibido: Received | None = None
+
+
+@app.post("/api/setup/{gid}/vender")
+def setup_sell(gid: str, body: SaleBody) -> dict:
+    try:
+        return misetup.sell(gid, body.monto, sumar=body.sumar, recibido=body.recibido and body.recibido.model_dump())
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/setup/ventas/{sid}/deshacer")
+def setup_undo_sale(sid: str) -> dict:
+    try:
+        return misetup.undo_sale(sid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+
+
 @app.post("/api/setup/{gid}/foto")
 def setup_photo(gid: str, body: PhotoBody) -> dict:
     try:

@@ -542,6 +542,7 @@ def listing(lid: str) -> dict:
 class ListingPatch(BaseModel):
     favorite: bool | None = None
     hidden: bool | None = None
+    hidden_why: Literal["no_interesa", "vendido", "no_resulto"] | None = None  # motivo al descartarlo; se borra al recuperarlo
     notes: str | None = None
     stage: Literal["", "interesa", "contactado", "negociando", "visita", "comprada"] | None = None
     is_guitar: bool | None = None  # corrección manual del filtro
@@ -554,6 +555,9 @@ def patch_listing(lid: str, body: ListingPatch) -> dict:
         raise HTTPException(404, "Aviso no encontrado")
     fields = body.model_dump(exclude_none=True)
     new_price = fields.pop("price", None)
+    why = fields.pop("hidden_why", None)
+    if "hidden" in fields:
+        fields["hidden_why"] = why if fields["hidden"] else None
     if "stage" in fields:
         fields["stage"] = fields["stage"] or None
     if "is_guitar" in fields:

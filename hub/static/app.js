@@ -1201,13 +1201,14 @@ function cardHTML(l) {
       <div class="card-actions">
         <button class="icon-btn ${state.compare.has(l.id) ? "on" : ""}" data-act="cmp" title="Comparar">⇄</button>
         <button class="icon-btn ${l.favorite ? "on" : ""}" data-act="fav" title="Favorito">${l.favorite ? "★" : "☆"}</button>
-        <button class="icon-btn" data-act="hide" title="${l.hidden ? "Mostrar" : "Ocultar"}">${l.hidden ? "👁" : "✕"}</button>
+        <button class="icon-btn" data-act="hide" title="${l.hidden ? "Recuperar" : "Descartar"}">${l.hidden ? "👁" : "✕"}</button>
       </div>
       ${l.favorite ? `<span class="fav-dot">★</span>` : ""}
       <div class="score">${ring(l.ai_score)}</div>
     </div>
     <div class="card-body">
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
+      ${l.hidden ? `<span class="stage sold">Descartada${DISCARD[l.hidden_why] ? ` · ${DISCARD[l.hidden_why]}` : ""}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
       ${ai ? `<div class="chip-row">${verdictChip(ai.verdict)}${dealChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
@@ -1316,15 +1317,17 @@ function renderGrid() {
        <p>Pulsa <b>Buscar ahora</b> para revisar Facebook Marketplace. Mercado Libre se actualiza con su propio botón, porque pide tu sesión.</p>`;
 }
 
-async function toggleListing(id, field) {
+const DISCARD = { no_interesa: "Ya no me interesa", vendido: "Se vendió", no_resulto: "No resultó el trato" };
+
+async function toggleListing(id, field, why = null) {
   const l = state.listings.find((x) => x.id === id) || state.current;
-  const updated = await api(`/api/listings/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: !l[field] } });
+  const updated = await api(`/api/listings/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: !l[field], ...(why ? { hidden_why: why } : {}) } });
   Object.assign(l, updated);
   syncBaseListingPatch(updated, { removeIfHidden: field === "hidden" });
   if (state.current?.id === id) { state.current = { ...state.current, ...updated }; renderModal(); }
   if (field === "hidden" && updated.hidden && !state.filters.hidden) {
     state.listings = state.listings.filter((x) => x.id !== id);
-    toast("Aviso oculto. Puedes verlo marcando «Ocultos».");
+    toast("Descartada. La recuperas marcando «Ocultos» en los filtros.");
   }
   if (state.filters.favorites || state.filters.stage || state.filters.hidden) {
     return loadDeals({ forceNetwork: true });
@@ -1870,6 +1873,10 @@ function renderModal() {
     ? state.listings.filter((x) => x.ai?.std_name && x.ai.std_name.toLowerCase() === ai.std_name.toLowerCase()).length
     : 0;
 
+  // Si llegan datos nuevos con un menú abierto, sigue abierto.
+  const menus = (root) => [...root.querySelectorAll(".action-more")];
+  const card = $("#modal-card"), open = card.dataset.lid === l.id ? menus(card).findIndex((m) => m.open) : -1;
+  card.dataset.lid = l.id;
   $("#modal-card").innerHTML = `
     <div class="modal-top-bar">
       ${navIdx >= 0 && navList.length > 1 ? `
@@ -1931,6 +1938,10 @@ function renderModal() {
       <div class="actions modal-actions">
         ${l.source === "permuta" ? `<button class="btn primary" data-act="trade">Ver la permuta ⇄</button>` : `<a class="btn primary" href="${esc(l.url)}" target="_blank" rel="noopener">Abrir aviso ↗</a>`}
         <button class="btn" data-act="fav" title="${l.favorite ? "Quitar de favoritos" : "Guardar en favoritos"}">${l.favorite ? "★ Favorito" : "☆ Favorito"}</button>
+        ${l.hidden ? `<button class="btn" data-act="hide">↩ Recuperar</button>` : `<details class="action-more discard">
+          <summary class="btn" title="Sacarla de tus ofertas">✕ Descartar</summary>
+          <div class="action-menu">${Object.entries(DISCARD).map(([k, v]) => `<button type="button" data-act="discard" data-why="${k}">${v}</button>`).join("")}</div>
+        </details>`}
         ${!state.cloud && ai && ai.verdict !== "no_es_guitarra" ? `<button class="btn" data-act="reprice" ${state.jobRunning ? "disabled" : ""} title="Ejecuta el Economista + Tasador para buscar ventas usadas y precio nueva en tienda">💼 Economista</button>` : ""}
         <button class="btn" data-act="msg" title="Redactar mensaje de negociación para el vendedor">💬 Escribir</button>
         <select id="stage" title="Estado de seguimiento"><option value="">Seguimiento…</option>${Object.entries(STAGE).map(([k, v]) => `<option value="${k}" ${l.stage === k ? "selected" : ""}>${v}</option>`).join("")}</select>
@@ -1940,12 +1951,12 @@ function renderModal() {
             ${!state.cloud && ["facebook", "mercadolibre", "reverb"].includes(l.source) ? `<button type="button" data-act="recheck" ${l.source !== "mercadolibre" && state.jobRunning ? "disabled" : ""}>↻ Actualizar precio desde el aviso</button>` : ""}
             <button type="button" data-act="price-edit">✎ Corregir precio manual</button>
             <button type="button" data-act="verify" ${state.jobRunning || !ai ? "disabled" : ""}>✦ ${ai?.verified ? "Volver a verificar fotos y modelo" : "Investigar y verificar"}</button>
-            <button type="button" data-act="hide">${l.hidden ? "👁 Mostrar aviso" : "✕ Ocultar aviso"}</button>
             <button type="button" class="danger-item" data-act="kind">${isGuitar(l) ? "No es guitarra eléctrica" : "Sí es guitarra eléctrica"}</button>
           </div>
         </details>
       </div>
 
+      ${l.hidden ? `<div class="flags"><h4>La descartaste${DISCARD[l.hidden_why] ? `: ${DISCARD[l.hidden_why].toLowerCase()}` : ""}</h4></div>` : ""}
       ${l.attributes?.Vendido ? `<div class="flags"><h4>Este aviso figura como vendido</h4></div>` : ""}
       ${twinsHTML(l)}
       <div id="seller-msg" class="seller-msg hidden"></div>
@@ -2015,6 +2026,7 @@ function renderModal() {
         return tabBar + tabBody;
       })()}
     </div>`;
+  if (open >= 0 && menus(card)[open]) menus(card)[open].open = true;
 }
 
 function stepModalListing(delta) {
@@ -3227,7 +3239,11 @@ function bind() {
       if (!state.current.stage) setStage("interesa");
     }
     if (act === "fav") toggleListing(state.current.id, "favorite");
-    if (act === "hide") { toggleListing(state.current.id, "hidden"); closeModal(); }
+    if (act === "hide" || act === "discard") {
+      const id = state.current.id;
+      closeModal();
+      return toggleListing(id, "hidden", e.target.closest("[data-why]")?.dataset.why).catch((err) => toast(err.message, true));
+    }
     if (act === "kind") setKind(state.current);
     if (act === "trade") {
       state.tradeId = Number(state.current.external_id);

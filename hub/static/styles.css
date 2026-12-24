@@ -1820,6 +1820,12 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
   background: rgba(14, 18, 30, 0.98); border: 1px solid var(--border);
   box-shadow: 0 16px 40px rgba(0,0,0,.55); display: flex; flex-direction: column; gap: 2px;
 }
+.discard .action-menu { left: 0; right: auto; min-width: 190px; }
+@media (max-width: 700px) { /* en el celular el menú parte del borde de los botones: así nunca se sale de la pantalla */
+  .modal-actions { position: relative; }
+  .discard { position: static; }
+  .discard .action-menu { top: auto; margin-top: 6px; }
+}
 .action-menu :is(button, a) {
   display: block; text-decoration: none;
   width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 8px;

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-FIELDS = ("favorite", "hidden", "stage", "kind_user", "seen")  # lo que tú pones o corriges en un aviso
+FIELDS = ("favorite", "hidden", "hidden_why", "stage", "kind_user", "seen")  # lo que tú pones o corriges en un aviso
 
 
 def query_key(query: str | None) -> str:

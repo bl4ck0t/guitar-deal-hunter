@@ -89,7 +89,7 @@ def export_pull_payload() -> dict:
     trades, marks = _settled_trades()
     touched = {k[2:].rsplit(":", 1)[0] for k in marks if k.startswith("l:")}
     rows = db.conn().execute(
-        """SELECT id, favorite, hidden, stage, kind_user, seen, notes, note_thread, price, price_history, last_seen, ai
+        """SELECT id, favorite, hidden, hidden_why, stage, kind_user, seen, notes, note_thread, price, price_history, last_seen, ai
            FROM listings
            WHERE favorite=1 OR hidden=1 OR stage IS NOT NULL OR kind_user IS NOT NULL
               OR TRIM(COALESCE(notes, '')) != ''
@@ -183,6 +183,7 @@ def apply_push_payload(payload: dict) -> dict:
                 "has_detail": 1 if item.get("has_detail") else 0,
                 "favorite": 1 if pick("favorite", item.get("favorite") or mine.get("favorite")) else 0,
                 "hidden": 1 if pick("hidden", item.get("hidden") or mine.get("hidden")) else 0,
+                "hidden_why": pick("hidden_why", item.get("hidden_why") or mine.get("hidden_why")),
                 "notes": merged_notes,
                 "note_thread": json.dumps(merged_thread, ensure_ascii=False),
                 "ai": json.dumps(scored["ai"], ensure_ascii=False) if scored.get("ai") is not None else None,
@@ -451,7 +452,7 @@ def _phone_photos(get: Callable[[str], bytes | None], have: set[str]) -> int:
 
 def listing_hash(item: dict) -> str:
     """Huella de un aviso sin lo que cambia en cada búsqueda."""
-    body = {k: v for k, v in item.items() if k not in ("last_seen", "queries")}
+    body = {k: v for k, v in item.items() if k not in ("last_seen", "queries") and (k != "hidden_why" or v)}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 

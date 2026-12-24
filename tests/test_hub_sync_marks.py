@@ -184,6 +184,21 @@ class SyncMarksTests(unittest.TestCase):
                 out.append(read())
         return out
 
+    def test_why_you_discarded_travels_and_clears_when_you_recover_it(self) -> None:
+        read = lambda: (db.get_listing("facebook:2")["hidden"], db.get_listing("facebook:2")["hidden_why"])
+        with self.phone.on() as app:
+            self.assertEqual(app.patch("/api/listings/facebook:2", json={"hidden": True, "hidden_why": "otra"}).status_code, 422)
+            app.patch("/api/listings/facebook:2", json={"hidden": True, "hidden_why": "no_resulto"})
+        self.sync()
+        self.assertEqual(self.both(read), [(True, "no_resulto")] * 2)
+        with self.pc.on() as app:
+            app.patch("/api/listings/facebook:2", json={"hidden": False})
+        self.sync()
+        self.assertEqual(self.both(read), [(False, None)] * 2)
+
+    def test_listing_without_reason_keeps_its_fingerprint(self) -> None:
+        self.assertEqual(sync.listing_hash({"id": "a", "hidden_why": None}), sync.listing_hash({"id": "a"}))  # no se vuelve a subir todo
+
     def test_what_you_undo_on_one_side_does_not_come_back(self) -> None:
         with self.pc.on() as app:
             app.patch("/api/listings/facebook:1", json={"favorite": True, "stage": "interesa", "is_guitar": True})

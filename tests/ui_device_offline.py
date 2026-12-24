@@ -330,6 +330,10 @@ def exercise(browser, width, height):
         activate("#modal [data-mtab=notas]")
         assert page.locator("#notes").input_value() == ""
         activate("#modal [data-mtab=resumen]")
+        activate("#modal .discard > summary")
+        box = page.locator("#modal .discard .action-menu").bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= width, box
+        activate("#modal .discard > summary")
         activate("#modal [data-act=trade]")
         wait_for(".msg-photos a")
         activate(".msg-photos a")

@@ -229,7 +229,7 @@ def conn() -> sqlite3.Connection:
 
 def _migrate(c: sqlite3.Connection) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(listings)")}
-    for col in ("kind", "kind_user", "stage", "seen", "cover", "note_thread", "gate"):  # cover: portada (JSON); seen: observador (JSON); note_thread: foro de notas (JSON); gate: portero
+    for col in ("kind", "kind_user", "stage", "seen", "cover", "note_thread", "gate", "hidden_why"):  # hidden_why: por qué lo descartaste; cover: portada (JSON); seen: observador (JSON); note_thread: foro de notas (JSON); gate: portero
         if col not in cols:
             default = " DEFAULT '[]'" if col == "note_thread" else ""
             c.execute(f"ALTER TABLE listings ADD COLUMN {col} TEXT{default}")
@@ -639,7 +639,7 @@ def find_by_path(source: str, path: str) -> dict | None:
 
 
 def update_listing(lid: str, **fields: Any) -> dict | None:
-    allowed = {"favorite", "hidden", "notes", "note_thread", "ai", "ai_score", "ai_stale", "ranked_at", "kind_user", "stage", "seen", "cover"}
+    allowed = {"favorite", "hidden", "hidden_why", "notes", "note_thread", "ai", "ai_score", "ai_stale", "ranked_at", "kind_user", "stage", "seen", "cover"}
     upd = {k: v for k, v in fields.items() if k in allowed}
     if not upd:
         return get_listing(lid)

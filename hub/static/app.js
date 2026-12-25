@@ -379,7 +379,7 @@ function verdictChip(v) {
 
 const sure = (ai) => ["alta", "media"].includes(ai?.price_basis?.certeza); // hay precios reales que respaldan el precio justo
 // Cómo la conseguirías: qué entregas y cuánta plata pones. Verde = acepta permuta y te alcanza.
-const swapCash = (n) => (n >= 5000 ? `+ ${mil(n)}` : n <= -5000 ? `y te dan ${mil(n)}` : "mano a mano");
+const swapCash = (n) => (n >= 5000 ? `+ ${mil(n)}` : "mano a mano");
 function dealChip(l) {
   const deal = dealOf(l), cap = state.money?.budget_max_clp || 0;
   const chip = (cls, text, title = "") => `<span class="reach ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
@@ -388,7 +388,8 @@ function dealChip(l) {
   if (deal?.acepta === false) return chip("out", "Solo venta", ["El vendedor no acepta permuta", over].filter(Boolean).join(". "));
   if (deal?.con) return chip(deal.falta ? (deal.acepta ? "mid" : "out") : deal.acepta ? "in" : "maybe", `⇄ ${deal.con} ${swapCash(deal.pone)}`,
     [deal.acepta ? "Acepta permuta" : "No dice si acepta permuta: pregúntale", over].filter(Boolean).join(". "));
-  if (deal?.acepta) return chip("in", "⇄ Acepta permuta");
+  const mine = state.money?.entregas || [], cheap = realPrice(l) && mine.length && mine.every((x) => x.value > l.price); // todo lo tuyo vale más: no hay permuta que hacer
+  if (deal?.acepta && !cheap) return chip("in", "⇄ Acepta permuta");
   if (!cap || !realPrice(l)) return "";
   return l.price <= cap ? chip("in", "✓ En presupuesto", `Hasta ${clp(cap)} en efectivo`) : chip("out", "Fuera de presupuesto");
 }
@@ -1592,11 +1593,11 @@ function dealHTML(l) {
   const way = (name, value, cash, best) => {
     const over = cap && cash > cap ? cash - cap : 0;
     return `<li class="${best ? "best" : ""}${over ? " over" : ""}"><span><b>${esc(name)}</b>${value ? `<small>${clp(value)}</small>` : ""}</span>
-      <span><b>${value ? (cash >= 5000 ? `+ ${clp(cash)}` : cash <= -5000 ? `te dan ${clp(-cash)}` : "mano a mano") : clp(cash)}</b><small>${over ? `pasa tu tope por ${clp(over)}` : "te alcanza"}</small></span></li>`;
+      <span><b>${value ? (cash >= 5000 ? `+ ${clp(cash)}` : "mano a mano") : clp(cash)}</b><small>${over ? `pasa tu tope por ${clp(over)}` : "te alcanza"}</small></span></li>`;
   };
   const known = (!deal.ofrecida || deal.piden) && realPrice(l); // si te piden algo que no entregas, esto es lo que podrías ofrecer
-  // Si lo tuyo vale mucho más que la guitarra, nadie te va a pagar la diferencia: esa opción no se muestra.
-  const ways = known && deal.acepta !== false ? mine.filter((x) => x.short === deal.con || l.price - x.value > -0.5 * l.price)
+  // Si lo tuyo vale más que la guitarra, nadie te va a pagar la diferencia: esa opción no se muestra.
+  const ways = known && deal.acepta !== false ? mine.filter((x) => x.value <= l.price)
     .map((x) => way(`Tu ${x.name}`, x.value, l.price - x.value, x.short === deal.con)) : [];
   if (known && (deal.acepta === false || (cap && l.price <= cap))) ways.push(way("Solo con plata", 0, l.price, false));
   return `<section class="deal-box"><h4>Cómo la consigues</h4><span class="reach ${says[0]}">${esc(says[1])}</span>

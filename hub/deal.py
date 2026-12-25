@@ -1,6 +1,6 @@
 """El trato: cómo conseguirías cada guitarra entregando UNA de tus cosas y poniendo la menor plata posible.
 
-Solo cuentas, sin IA. Lo que entregas es lo que marcaste «sí» en Mi setup; el tope de efectivo se pone en Ajustes.
+Solo cuentas, sin IA. Entregas algo tuyo solo por una guitarra que vale lo mismo o más, y la diferencia la pones tú: nadie te da plata a favor. Lo que entregas es lo que marcaste «sí» en Mi setup; el tope de efectivo se pone en Ajustes.
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from . import revision, scoring
 
 ACCEPTS, REFUSES = 8, 8  # puntos que suma decir que acepta permuta, o que resta decir que no, si diste prioridad a las permutas
 OVER_STEP, OVER_MAX = 50_000, 25  # un punto menos por cada $50.000 que pasan tu tope de efectivo
-SPARE = .12  # si lo tuyo vale hasta un 12 % más, igual se cierra mano a mano o por poca diferencia
 
 
 def value(item: dict) -> int:
@@ -53,13 +52,11 @@ def accepts(row: dict, ai: dict | None = None) -> bool | None:
 
 
 def best(price: int | None, settings: dict) -> dict | None:
-    """Qué conviene entregar por ese precio: lo de más valor que no lo pase, así pones menos plata; si todo lo pasa, lo más barato."""
-    options = offers(settings)
-    if not options or not price or price < scoring.FAKE_PRICE:
+    """Qué conviene entregar por ese precio: lo de más valor que no lo pase, así pones menos plata. Si todo lo tuyo vale más, no hay permuta."""
+    if not price or price < scoring.FAKE_PRICE:
         return None
-    fits = [x for x in options if x["value"] <= price * (1 + SPARE)]
-    pick = fits[0] if fits else options[-1]
-    return {**pick, "cash": price - pick["value"]}
+    pick = next((x for x in offers(settings) if x["value"] <= price), None)
+    return pick and {**pick, "cash": price - pick["value"]}
 
 
 def of(row: dict, settings: dict, ai: dict | None = None) -> dict | None:
@@ -98,7 +95,7 @@ def rows(deal: dict | None, price: int | None, settings: dict) -> list[list]:
     out = []
     if deal.get("piden"):
         out.append([f"Te piden tu {deal['piden']}, que no entregas", -REFUSES])
-    elif deal["acepta"]:
+    elif deal["acepta"] and (deal.get("ofrecida") or deal.get("con") or not price or price < scoring.FAKE_PRICE or not offers(settings)):  # si vale menos que todo lo tuyo, que permute no te sirve
         out.append(["Acepta permuta", ACCEPTS])
     elif deal["acepta"] is False:
         out.append(["No acepta permuta", -REFUSES])
@@ -128,7 +125,7 @@ def told(row: dict, settings: dict) -> str:
         return f"{says}; no se sabe el precio"
     if deal.get("con"):
         cash = deal["pone"]
-        how = f"entregando su {deal['con']} " + (f"pone {_money(cash)}" if cash > 0 else f"recibe {_money(cash)}" if cash < 0 else "queda mano a mano")
+        how = f"entregando su {deal['con']} " + (f"pone {_money(cash)}" if cash > 0 else "queda mano a mano")
     else:
         how = f"cuesta {_money(price)} en efectivo"
     return f"{says}; {how}" + (f": pasa su tope de efectivo por {_money(deal['falta'])}" if deal.get("falta") else "" if cap else "")
@@ -141,5 +138,5 @@ def opening(row: dict, settings: dict) -> dict | None:
         return None
     item = next(x for x in offers(settings) if x["short"] == deal["con"])
     cash = int(round((deal["pone"] - .08 * row["price"]) / 10_000) * 10_000)  # parte bajo: el vendedor siempre pide algo más
-    money = {"pongo": min(cash, int(settings.get("budget_max_clp") or cash))} if cash > 0 else {"recibo": -deal["pone"]} if deal["pone"] < -SPARE * row["price"] else {}
+    money = {"pongo": min(cash, int(settings.get("budget_max_clp") or cash))} if cash > 0 else {}
     return {"entrego": item["name"], **money, "acepta_permuta": deal["acepta"]}

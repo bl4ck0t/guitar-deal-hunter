@@ -127,6 +127,7 @@ Decide considerando, en este orden: 1) valor real de cada una y qué tan seguro 
 una guitarra que ya cumple un rol suyo cuesta más que su precio; 3) liquidez: la que menos se vende pierde valor si después quiere venderla; 4) riesgos concretos (réplica, número de serie,
 daños, piezas cambiadas); 5) el dinero: arma la mejor contraoferta realista, no la máxima teórica.
 limites (si viene) = lo que hoy sí entrega y lo máximo que pone en plata. Si mia no está en esa lista, dilo en titular. Nunca propongas que ponga más que ese tope: si para quedar a mano hace falta más, no le conviene.
+Él permuta por guitarras que valen lo mismo o más y pone la diferencia. No propongas que le den plata a él, salvo que la otra persona ya la haya ofrecido en la conversación.
 veredicto: aceptar (conviene tal cual) | aceptar_si (conviene con una condición concreta, dila en titular) | contraofertar (conviene con otro monto: dinero_justo) | rechazar.
 dinero_justo: CLP que él debería recibir (negativo si debe poner). minimo: lo mínimo a su favor con lo que todavía le conviene cerrar (puede ser negativo).
 titular: una frase. razones y riesgos: máximo 4 cada uno, concretos. preguntas: lo que debe preguntar o revisar antes de cerrar (máximo 4). mensaje: texto corto y amable para enviarle a la otra

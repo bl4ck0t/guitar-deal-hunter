@@ -94,7 +94,12 @@ def worth(old: dict, new: dict, *, settled: bool) -> bool:
     return bool(fresh & _STRONG) or ("cuerdas", "7") in fresh or ("cuerdas", "8") in fresh if settled else bool(fresh)
 
 
-_NO_TRADE = re.compile(r"\b(?:no|sin|ni)\s+(?:se\s+|acept\w+\s+|hago\s+|busco\s+|me interesan?\s+)?(?:permut|cambi[oa]s?\b)|\bsol[oa]\s+(?:la\s+|se\s+)?(?:venta|vendo|vende)\b|\bno trades?\b|\bcash only\b|\bnot interested in trades?\b")
+# Entre el «no» y la «permuta» caben estas palabras: «no estoy buscando permutas», «no me interesa ningún tipo de permuta».
+# Otras cambian el sentido y por eso no están: «no me cierro a permutas», «no tengo apuro en permutar», «no recibo nada más como permuta».
+_BETWEEN = (r"(?:(?:se|me|estoy|ando|acept\w+|hago|hacemos|realizo|busc(?:o|a|ando)|interesan?|interesad[oa]|respondo|recibo|puedo|quiero|deseo|ofrezco|"
+            r"ningun[ao]?|tipo|clase|por|para|en|a|de|la|las|el|los|hacer|recibir|aceptar)\s+){0,6}")
+_NO_TRADE = re.compile(rf"\b(?:no|ni|tampoco)\s+{_BETWEEN}(?:permut\w*|cambi[oa]s?\b)(?!\s+mano a mano)|\bsin\s+(?:permut|cambios? ni permut)|\b(?:nada de|cero)\s+(?:permut|cambi[oa]s?\b)"
+                       r"|\bsol[oa]\s+(?:la\s+|se\s+)?(?:venta\b|vend[oe]\b(?!\s+(?:por|xq|para|ya que)))|\bno trades?\b|\bcash only\b|\bnot interested in trades?\b")
 _TRADE = re.compile(r"\bpermut|\bv ?/? ?o ?/? ?p\b|\bv/p\b|\bvop\b|\brecibo (?:guitarra|en parte|algo)|\bparte de pago\b|\bcambio por\b|\b(?:venta|vendo) (?:o|y/?o) cambio\b|\bcambio o (?:venta|vendo)\b|\bpriorizo (?:la )?venta\b")
 _WANTS = re.compile(r"\bpermut\w*\s+(?:solo\s+)?por\s+([^.\n!|]{4,90})|\b(?:venta|vendo|permut\w*)\b[^.\n]{0,25}?\bbusco\s+([^.\n!|]{4,90})", re.I)
 

@@ -24,10 +24,11 @@ class OfferTest(unittest.TestCase):
         self.assertEqual(deal.limit(CFG), 2_140_000)  # la Gibson más el efectivo, no la suma de todo
 
     def test_picks_the_item_that_needs_least_cash(self):
-        for price, item, cash in ((2_000_000, "Gibson", 660_000), (1_300_000, "Gibson", -40_000), (1_000_000, "Barítona", 300_000),
-                                  (650_000, "Barítona", -50_000), (560_000, "Nano Cortex", -20_000), (300_000, "Nano Cortex", -280_000)):
+        for price, item, cash in ((2_000_000, "Gibson", 660_000), (1_340_000, "Gibson", 0), (1_300_000, "Barítona", 600_000), (1_000_000, "Barítona", 300_000),
+                                  (650_000, "Nano Cortex", 70_000)):
             best = deal.best(price, CFG)
             self.assertEqual((best["short"], best["cash"]), (item, cash), price)
+        self.assertIsNone(deal.best(560_000, CFG))  # todo lo tuyo vale más: nadie te paga la diferencia
         self.assertIsNone(deal.best(650, CFG))  # precio abreviado
         self.assertIsNone(deal.best(900_000, {**CFG, "my_guitars": []}))
 
@@ -45,6 +46,16 @@ class AcceptsTest(unittest.TestCase):
         for text, want in (("precio $400.000 venta o cambio", True), ("consultas serias. Priorizo venta.", True), ("la vendo por cambio de estilo", None),
                            ("se le hizo cambio de cuerdas", None), ("VOP Ibanez", True), ("🚫 Solo venta · no se aceptan permutas", False)):
             self.assertIs(revision.trade(ad(1, text)), want, text)
+
+    def test_a_no_said_with_other_words(self):
+        for text in ("No estoy buscando permutas", "NO RESPONDO A PERMUTAS", "Nada de permutas.", "no me interesa ningún tipo de permuta", "No se aceptan permutas",
+                     "No puedo permutar, pero acepto Mercado Libre", "no permuto", "sin permutas", "solo venta"):
+            self.assertIs(revision.trade(ad(1, text)), False, text)
+        for text in ("No me cierro a la posibilidad de permutas", "Permuto. No tengo apuro en vender o permutar", "Permuto por Jackson. No recibo nada más como permuta",
+                     "Vendo o permuto. No realizo cambios mano a mano", "Solo la vendo porque no la uso, recibo guitarra en parte de pago"):
+            self.assertIs(revision.trade(ad(1, text)), True, text)
+        for text in ("Solo la vendo por no uso", "Sin cambios, todo original"):
+            self.assertIsNone(revision.trade(ad(1, text)), text)
 
     def test_what_they_want_in_return(self):
         self.assertEqual(revision.wanted_swap(ad(1, "Solo permuto por Charvel Desolation DS-1 o venta.")), "Charvel Desolation DS-1 o venta")
@@ -90,6 +101,7 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(yes["score"], base + 8)
         self.assertEqual(no["score"], base - 8 - 14)
         self.assertEqual(far["score"], base - 25)
+        self.assertEqual(self.score(ad(300_000, "Permuto"))["score"], self.score(ad(300_000))["score"])  # más barata que todo lo tuyo: que permute no suma
         self.assertIn(["Acepta permuta", 8.0], yes["breakdown"]["extra"])  # siempre a la vista
         self.assertEqual(yes["raw"], yes["score"])  # también decide cuáles se analizan primero
 
@@ -103,7 +115,9 @@ class WordsTest(unittest.TestCase):
     def test_opening_never_gives_the_limit_away(self):
         self.assertEqual(deal.opening(ad(2_000_000, "Permuto"), CFG), {"entrego": "Gibson Les Paul Studio", "pongo": 500_000, "acepta_permuta": True})
         self.assertEqual(deal.opening(ad(3_000_000, "Permuto"), CFG)["pongo"], 800_000)
-        self.assertEqual(deal.opening(ad(300_000, "Permuto"), CFG)["recibo"], 280_000)
+        self.assertIsNone(deal.opening(ad(300_000, "Permuto"), CFG))  # nunca se pide plata a favor
+        self.assertEqual(deal.opening(ad(1_340_000, "Permuto"), CFG), {"entrego": "Gibson Les Paul Studio", "acepta_permuta": True})
+        self.assertEqual(deal.told(ad(300_000, "Permuto"), CFG), "acepta permuta; cuesta $300.000 en efectivo")
         self.assertIsNone(deal.opening(ad(4_000_000), CFG))  # ni con todo le alcanza: no hay propuesta que hacer
 
 

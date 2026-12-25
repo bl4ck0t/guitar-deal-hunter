@@ -7,13 +7,12 @@ import re
 import time
 import unicodedata
 
-from . import db, fichas, ranker, scoring
+from . import db, fichas, ranker, revision, scoring
 
 _BRANDS = re.compile(r"\b(?:esp|ibanez|jackson|charvel|gibson|prs|fender|schecter|kiesel|aristides|music man|caparison|mayones|suhr|strandberg|sadowsky|tom anderson|edwards|tokai|yamaha)\b")
 _EVIDENCE = re.compile(r"\b(?:mij|usa|japon(?:esa)?|japan|floyd|gotoh|emg|dimarzio|duncan|edge|prestige|j[. -]?custom|neck.thr\w*|pasante|vintage|19[89]\d|ano [89]\d)\b")
 _CODE = re.compile(r"\b(?:[a-z]{1,6}[ -]?\d{2,5}[a-z0-9]*|m[- ]?ii|les paul|soloist|horizon|dinky)\b")
 _EXCLUDE = re.compile(r"\b(?:replica|copia|imitacion|chibson|se busca|compro|solo repuestos|por piezas|no funciona|solo cuerpo|solo mastil)\b|^(?:set de |pack de )?(?:cuerdas|pastillas|capsulas|estuche|funda|amplificador|pedal|puente|mastil|clavijas|cuerpo)\b")
-_NO_TRADE = re.compile(r"\b(?:no|sin|ni) (?:se |acepto |hago )?(?:permut|cambi)|\bsolo venta\b")
 _PRICE_WARNING = re.compile(r"^(?:1{5,}|9{5,}|12345\d*)$")
 _QUESTION = "Pide una foto nítida de la pala, la unión del mástil y el código de modelo."
 
@@ -51,7 +50,7 @@ def candidate(row: dict, settings: dict) -> dict | None:
         return None
     title = _text(row.get("title"))
     text = title + " " + _text(row.get("description"))
-    if _EXCLUDE.search(title) or (cash and price > cash and (parts.get("sin_permuta") or _NO_TRADE.search(text))):
+    if _EXCLUDE.search(title) or (cash and price > cash and (parts.get("sin_permuta") or revision.trade(row) is False)):
         return None
     fair = ai.get("fair_price_clp") or 0
     extreme = bool(fair and price < fair * scoring.TOO_CHEAP)

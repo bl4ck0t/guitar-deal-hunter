@@ -67,6 +67,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "auto_explain": 0,  # análisis desarrollados que se escriben solos cada 3 horas; 0 = solo al abrir
     "trade_first": False,  # prefiere conseguirlas en permuta: las que la aceptan suben y las que no, bajan
     "trade_max_clp": 0,  # hasta cuánto llega entregando una guitarra en parte de pago; 0 = no permuta
+    "avoid_sellers": "",  # vendedores con los que prefieres no tratar, uno por línea; «Nombre | ⚡» también reconoce, si falta el nombre, los avisos cuyo título empieza así
     "my_guitars": None,
     "my_sales": [],  # lo que vendiste: cuánto recibiste y, si hubo, el instrumento en parte de pago
     "my_roles": None,  # roles que buscas, en orden: cada uno con las guitarras que ya lo cubren y recomendaciones por nivel

@@ -1904,7 +1904,7 @@ function renderModal() {
           ${l.location ? `<span>${intl ? "🌍" : "📍"} ${esc(l.location)}</span>` : ""}
           ${l.posted_at ? `<span>Publicado ${timeAgo(l.posted_at)}</span>` : ""}
           <span>Visto por primera vez ${timeAgo(l.first_seen)}</span>
-          ${l.seller ? `<span>👤 ${esc(l.seller)}</span>` : ""}
+          ${l.seller ? `<span>👤 ${esc(l.seller)}${l.ai?.evitado ? " · prefieres evitarlo" : ""}</span>` : ""}
         </div>
         <h1>${esc(displayTitle(l))}</h1>
         ${displayTitle(l) !== l.title ? `<p class="orig-title" title="Título publicado por el vendedor">Aviso original: ${esc(l.title)}</p>` : ""}

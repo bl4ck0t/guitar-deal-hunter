@@ -12,7 +12,11 @@ from statistics import median
 FAKE_PRICE = 10_000  # bajo esto, el precio de una guitarra es de relleno o está abreviado en miles
 TOO_CHEAP = .5
 GUESS_ERROR = .15
-PRICE_MAX = 5.0  # «Mejores para mí» es calidad y gusto: el precio solo desempata (las gangas tienen su pestaña) y el presupuesto no resta
+PRICE_MAX = 5.0  # «Mejores para mí» es calidad y gusto: un precio normal solo desempata (las gangas tienen su pestaña)…
+OVERPRICED, OVERPRICED_MAX = 40, 20  # …pero uno inflado sí resta: 4 puntos por cada 10% sobre el precio justo, hasta 20,
+NOT_GREAT = 15  # y otros 15 si no es buenísima: con precio alto solo esas se quedan arriba
+AVOIDED = 20  # vendedor que prefieres evitar
+SPECTACULAR = 9  # nivel de una guitarra buenísima
 PRICED = ("ganga", "muy_buena", "buena", "precio_justo", "cara")
 MAX_BY_VERDICT = {"sin_datos": (45, "Falta saber qué guitarra es"), "sospechosa": (24, "Aviso sospechoso"), "no_es_guitarra": (10, "No es una guitarra eléctrica")}
 # La comparación entre finalistas suma o resta poco y a la vista: así el número de la tarjeta es siempre el orden de la lista.
@@ -63,6 +67,23 @@ def price_verdict(verdict: str, price: int | None, fair: int | None, sure: bool 
     return "ganga" if off >= .25 else "muy_buena" if off >= .095 else "buena" if off >= 0 else "precio_justo" if off >= -.08 else "cara"
 
 
+def avoided(listing: dict, settings: dict) -> bool:
+    """¿Lo vende alguien con quien prefieres no tratar?"""
+    seller, title = _norm_ascii(listing.get("seller")).strip(), str(listing.get("title") or "").strip()
+    for line in str(settings.get("avoid_sellers") or "").splitlines():
+        name, _, start = (x.strip() for x in line.partition("|"))
+        if name and seller == _norm_ascii(name) or start and not seller and title.startswith(start):
+            return True
+    return False
+
+
+def _worth_it(p: dict, settings: dict) -> bool:
+    """Muy espectacular, o cumple de lleno tu primer rol o el de modelos deseados."""
+    roles = [str(r.get("nombre") or "") for r in settings.get("my_roles") or []]
+    wanted = roles[:1] + [r for r in roles[1:] if "desead" in r.lower()]
+    return p["niv"] >= SPECTACULAR or p.get("sirve") in [f"Para tu rol «{r}»." for r in wanted]
+
+
 def apply(
     ai: dict,
     price: int | None,
@@ -99,8 +120,14 @@ def apply(
     if p["nota"]:
         extra.append(["Tu nota", p["nota"]])
     extra += deal.rows(ai.get("trato"), price, settings)
-    total = sum(r[1] for r in rows) + sum(e[1] for e in extra)
     verdict = "buena" if too_cheap and given in PRICED else price_verdict(given, price, fair, not unsure)
+    if verdict == "cara" and real and fair and real > fair:
+        extra.append([f"Pide {round(100 * (real / fair - 1))}% más de lo que vale", -min(OVERPRICED_MAX, OVERPRICED * (real / fair - 1))])
+        if p["niv"] < SPECTACULAR:
+            extra.append(["Precio alto sin ser una guitarra buenísima", -NOT_GREAT])
+    if ai.get("evitado") and not _worth_it(p, settings):
+        extra.append(["Vendedor que prefieres evitar", -AVOIDED])
+    total = sum(r[1] for r in rows) + sum(e[1] for e in extra)
     caps = [c for c in ((p["tope"], p.get("porque") or "Según tu perfil"), MAX_BY_VERDICT.get(verdict)) if c and c[0] is not None]
     cap, why = min(caps, default=(None, None))
     if cap is not None and cap >= total:

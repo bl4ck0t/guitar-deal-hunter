@@ -106,6 +106,29 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(yes["raw"], yes["score"])  # también decide cuáles se analizan primero
 
 
+class PriceAndSellerTest(unittest.TestCase):
+    def test_an_inflated_price_lowers_the_score(self):
+        ai = {**_expand({"cal": 8, "niv": 8, "est": 8, "base": 1_000_000, "v": "buena", "b": "Ibanez", "m": "RG1570"}), "price_basis": {"certeza": "alta"}}
+        score = lambda price: scoring.apply(ai, price, {})
+        self.assertFalse(score(1_050_000)["breakdown"]["extra"])  # un precio normal solo desempata
+        self.assertEqual(score(1_300_000)["breakdown"]["extra"], [["Pide 30% más de lo que vale", -12.0], ["Precio alto sin ser una guitarra buenísima", -15]])
+        great = scoring.apply({**ai, "level": {"niv": 9}}, 1_300_000, {})["breakdown"]["extra"]
+        self.assertEqual(great, [["Pide 30% más de lo que vale", -12.0]])  # una buenísima solo paga el sobreprecio
+        self.assertEqual(score(2_500_000)["breakdown"]["extra"][0][1], -20)
+
+    def test_a_seller_to_avoid(self):
+        cfg = {"avoid_sellers": "Pedro Pérez | ⚡\n", "my_roles": [{"nombre": "7 cuerdas"}, {"nombre": "Drop"}, {"nombre": "Modelos deseados"}]}
+        for seller, title, want in (("pedro perez", "RG", True), ("Pedro Pérez Soto", "RG", False), (None, "⚡️Vendo RG", True), ("Ana", "⚡️Vendo RG", False), (None, "RG", False)):
+            self.assertIs(scoring.avoided({"seller": seller, "title": title}, cfg), want, (seller, title))
+        self.assertFalse(scoring.avoided({"title": "RG"}, {}))
+        ai = {**_expand({"cal": 8, "niv": 8, "est": 8, "base": 1_000_000, "v": "buena", "b": "Ibanez", "m": "RG1570"}), "evitado": True}
+        less = lambda **level: any(n.startswith("Vendedor") for n, _ in scoring.apply({**ai, "level": level}, 1_000_000, cfg)["breakdown"]["extra"])
+        self.assertTrue(less(sirve="Para tu rol «Drop»."))
+        self.assertTrue(less(sirve="A medias para tu rol «7 cuerdas»."))
+        for level in ({"niv": 9}, {"sirve": "Para tu rol «7 cuerdas»."}, {"sirve": "Para tu rol «Modelos deseados»."}):
+            self.assertFalse(less(**level), level)
+
+
 class WordsTest(unittest.TestCase):
     def test_what_the_agents_read(self):
         self.assertEqual(deal.told(ad(2_000_000, "Permuto"), CFG), "acepta permuta; entregando su Gibson pone $660.000")

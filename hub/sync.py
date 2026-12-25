@@ -27,7 +27,7 @@ import httpx
 from . import cambios, cloud_store, config, db, photos
 
 # Ajustes que también se editan en el celular. Los demás (proveedores, sesiones, navegador) son de este PC: la nube no los puede cambiar.
-_FROM_PHONE = ("buyer_profile", "budget_max_clp", "trade_max_clp", "trade_first", "fb_city", "autopilot", "auto_refresh_hours", "deep_per_day",
+_FROM_PHONE = ("buyer_profile", "budget_max_clp", "trade_max_clp", "trade_first", "avoid_sellers", "fb_city", "autopilot", "auto_refresh_hours", "deep_per_day",
                "auto_explain", "details_per_run")
 _LOCAL_ONLY_SETTINGS = {
     "cloud_url",

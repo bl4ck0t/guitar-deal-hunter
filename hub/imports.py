@@ -464,6 +464,7 @@ def apply_scoring(
     basis: dict | None = None,
 ) -> dict:
     """Aplica scoring.apply usando valor local en Chile o costo justo importado para avisos internacionales."""
+    ai = {**{k: v for k, v in ai.items() if k != "evitado"}, **({"evitado": True} if scoring.avoided(listing, settings) else {})}
     if db.is_local_source(listing.get("source")):
         return scoring.apply({**ai, "trato": deal.of(listing, settings, ai)}, listing.get("price"), settings)
     p = {**ai["parts"], **(ai.get("level") or {})}

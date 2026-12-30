@@ -236,9 +236,7 @@ function applyRuntimeMode(info) {
   // Desactivar pestañas y selector de Internacional cuando está apagado por bandera de entorno.
   $$('.tab[data-view="international"], .tab[data-view="imports"]').forEach((el) => el.classList.toggle("hidden", !state.internationalEnabled));
   $("#market-tabs")?.classList.toggle("hidden", !state.internationalEnabled);
-  if (!state.internationalEnabled) {
-    $("#btn-goto-imports")?.classList.add("hidden");
-  }
+  paintMarketButtons();
   const sub = $("#brand-sub");
   if (sub) {
     sub.textContent = state.cloud
@@ -452,6 +450,14 @@ const MARKET_META = {
   },
 };
 
+// Dependen de dónde corre la app, y eso se sabe recién cuando contesta el servidor: se pintan al cambiar de vista y también ahí.
+function paintMarketButtons() {
+  const abroad = state.market === "international";
+  $("#btn-ml-top").classList.toggle("hidden", !state.desktop || abroad);
+  $("#btn-goto-imports").classList.toggle("hidden", !state.internationalEnabled || !abroad);
+  $("#btn-sync-freshness")?.classList.toggle("hidden", state.cloud);
+}
+
 function syncMarketChrome() {
   const m = state.market;
   const meta = MARKET_META[m];
@@ -465,11 +471,9 @@ function syncMarketChrome() {
     b.classList.toggle("on", on);
     b.setAttribute("aria-selected", String(on));
   });
-  $("#btn-ml-top").classList.toggle("hidden", !state.desktop || m === "international");
-  $("#btn-goto-imports").classList.toggle("hidden", !state.internationalEnabled || m !== "international");
+  paintMarketButtons();
   const syncBtn = $("#btn-sync-freshness");
   if (syncBtn) {
-    syncBtn.classList.toggle("hidden", state.cloud);
     syncBtn.textContent = m === "international" ? "↻ Actualizar precios" : "↻ Revisar vigentes";
     syncBtn.title = m === "international"
       ? "Consulta en vivo precio y disponibilidad de los avisos internacionales (0 cuota IA)"

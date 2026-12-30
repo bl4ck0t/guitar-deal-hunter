@@ -272,6 +272,10 @@ def exercise(browser, width, height):
     try:
         page.goto(ORIGIN)
         wait_for("#grid .card")
+        if mobile:
+            assert page.locator("#btn-ml-top").is_hidden()
+        else:
+            wait_for("#btn-ml-top")  # aparece al abrir, sin tener que cambiar de pestaña
         # Un solo orden: las tres primeras arriba y la lista sigue desde la cuarta, sin repetir.
         assert shown() == ["p-1", "fb-1", "fb-2", "fb-3", "fb-4", "fb-5"], shown()
         assert page.locator("#podium .pod").count() == 3

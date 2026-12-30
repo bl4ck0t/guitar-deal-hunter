@@ -39,6 +39,18 @@ class RadarCacheTests(unittest.TestCase):
         })
         db.update_listing(row["id"], kind_user="guitarra", ai_score=score)
 
+    def test_only_a_mercado_libre_ad_unseen_for_days_is_flagged(self):
+        for source in ("facebook", "mercadolibre"):
+            for item, seen in (("nuevo", db.now()), ("viejo", "2025-01-02T03:04:05+00:00")):
+                row, _ = db.upsert_listing({"source": source, "external_id": item, "url": f"https://example.invalid/{source}/{item}",
+                                            "title": f"Ibanez RG550 guitarra eléctrica {source} {item}", "price": 900000})
+                db.update_listing(row["id"], kind_user="guitarra", ai_score=60)
+                db.conn().execute("UPDATE listings SET last_seen=? WHERE id=?", (seen, row["id"]))
+        db.conn().commit()
+        rows = self.client.get(LIST).json()
+        self.assertEqual({r["id"]: r["sin_ver"] for r in rows if "sin_ver" in r}, {"mercadolibre:viejo": "2025-01-02"})
+        self.assertFalse(any("last_seen" in r for r in rows))
+
     def test_requests_reuse_results_until_a_change_including_scout_and_stats(self):
         self.add(1, 60)
         with (

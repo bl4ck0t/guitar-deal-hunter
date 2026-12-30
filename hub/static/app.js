@@ -1,4 +1,4 @@
-import { TABS, BAD, dealOf, matchesDeal, realPrice, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -371,7 +371,16 @@ function ring(score, lg = false) {
   return `<div class="ring ${lg ? "lg" : ""}" style="--p:${score};--c:${scoreColor(score)}" title="Puntaje IA"><b>${Math.round(score)}</b></div>`;
 }
 
-function verdictChip(v) {
+// Sin confirmar: el aviso de Mercado Libre no ha vuelto a aparecer al recorrerlo.
+function unseenChip(l) {
+  const seen = l.sin_ver || (l.source === "mercadolibre" && l.last_seen ? l.last_seen.slice(0, 10) : "");
+  const days = seen ? Math.floor((Date.now() - Date.parse(seen)) / 864e5) : 0;
+  return days >= 7 && !l.attributes?.Vendido
+    ? `<span class="price-abbr" title="Mercado Libre se revisa solo cuando lo recorres, y este aviso no aparece desde entonces. Ábrelo para saber si sigue a la venta.">Sin confirmar hace ${days} días</span>` : "";
+}
+
+function verdictChip(l) {
+  const v = priceVerdict(l);
   return v ? `<span class="verdict v-${esc(v)}">${esc(VERDICT[v] || v)}</span>` : "";
 }
 
@@ -620,7 +629,7 @@ function renderPriceChips() {
   box.classList.toggle("hidden", Boolean(state.filters.discarded));
   const rows = brandRows(applyClientFilters(state.rawRows, { ...state.filters, verdict: "", sort: "new" }, state.market));
   const chips = PRICE_KEYS.map((key) => {
-    const n = tabCount(rows.filter((l) => l.ai?.verdict === key), state.tab, groupTwins());
+    const n = tabCount(rows.filter((l) => priceVerdict(l) === key), state.tab, groupTwins());
     if (!n && !on.has(key) && ["sospechosa", "sin_datos"].includes(key)) return "";
     return `<button type="button" class="price-chip p-${key}${on.has(key) ? " on" : ""}" data-price="${key}" aria-pressed="${on.has(key)}" ${n || on.has(key) ? "" : "disabled"}>${esc(VERDICT[key])} <b>${n}</b></button>`;
   }).join("");
@@ -1150,7 +1159,7 @@ const podHTML = (l, tag) => `
       <div class="pod-body">
         <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
-        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l.ai.verdict)}${delta(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
+        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
         <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
       </div>
     </article>`;
@@ -1215,7 +1224,7 @@ function cardHTML(l) {
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.hidden ? `<span class="stage sold">Descartada${DISCARD[l.hidden_why] ? ` · ${DISCARD[l.hidden_why]}` : ""}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
-      ${ai ? `<div class="chip-row">${verdictChip(ai.verdict)}${dealChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
+      ${ai ? `<div class="chip-row">${verdictChip(l)}${dealChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
@@ -1920,7 +1929,7 @@ function renderModal() {
       <div class="price-block">
         ${ring(l.ai_score, true)}
         <div style="flex:1;min-width:0">
-          <div class="price-row"><span class="price">${clp(l.price)}</span>${abbrPriceChip(l, true)}${fxChip(l)}${delta(l)} ${ai ? verdictChip(ai.verdict) : ""} ${dealChip(l)}</div>
+          <div class="price-row"><span class="price">${clp(l.price)}</span>${abbrPriceChip(l, true)}${fxChip(l)}${delta(l)} ${ai ? verdictChip(l) : ""} ${dealChip(l)}${unseenChip(l)}</div>
           ${valueBar(l.price, ai?.fair_price_clp, intl && ai?.fair_basis === "landed")}
           ${hist.length > 1 ? (() => {
             const prev = hist[hist.length - 2].price, nowP = hist[hist.length - 1].price;

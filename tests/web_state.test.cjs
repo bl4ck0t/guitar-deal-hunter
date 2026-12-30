@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createDeviceCache } = require("../hub/static/device-cache.js");
-const { TABS, applyClientFilters, matchesDeal, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
+const { TABS, priceVerdict, applyClientFilters, matchesDeal, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
 
 function fixture(request, onUnauthorized) {
   const entries = new Map();
@@ -27,6 +27,14 @@ test("una revalidación 304 conserva el resultado y no repinta dos veces", async
   await cache.load("local", "/list", render);
   assert.equal((await cache.load("local", "/list", render)).notModified, true);
   assert.deepEqual(seen, [[1], [1]]);
+});
+
+test("un precio abreviado no se juzga como bueno ni como caro", () => {
+  const ad = (price, verdict = "buena") => ({ id: String(price), price, kind: "guitarra", ai: { verdict } });
+  assert.equal(priceVerdict(ad(650)), "");
+  assert.equal(priceVerdict(ad(650000)), "buena");
+  assert.equal(priceVerdict(ad(650, "sospechosa")), "sospechosa");
+  assert.deepEqual(applyClientFilters([ad(650), ad(650000)], { verdict: "buena" }).map((l) => l.price), [650000]);
 });
 
 test("sin red, el refresco forzado usa los datos guardados solo si existen", async () => {

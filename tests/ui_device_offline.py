@@ -51,6 +51,7 @@ def exercise(browser, width, height):
     saved_settings, requests = [], []
     if mobile:
         api["/api/job"]["mobile"] = {"online": False, "job": None}
+    api["/api/listings"] = [{**r, "sin_ver": "2025-01-01"} if r["id"] == "fb-1" else r for r in ROWS]
     api["/api/app"].update(ai_bridge_online=mobile, cloud_configured=True)
     api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
                                 buyer_profile="", trade_max_clp=3340000, autopilot=True)
@@ -279,6 +280,7 @@ def exercise(browser, width, height):
         # Un solo orden: las tres primeras arriba y la lista sigue desde la cuarta, sin repetir.
         assert shown() == ["p-1", "fb-1", "fb-2", "fb-3", "fb-4", "fb-5"], shown()
         assert page.locator("#podium .pod").count() == 3
+        assert page.locator("#podium .price-abbr:has-text('Sin confirmar hace')").count() == 1
         assert page.locator(".tab[data-view=international]").is_hidden()
         check_width()
         check_mobile_search()

@@ -13,10 +13,13 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from fastapi import Request, Response
 
 from . import config, db, deal
+
+UNSEEN_DAYS = 7  # un aviso de Mercado Libre que no aparece hace más que esto puede haberse vendido
 
 
 def resource_id(request: Request) -> str:
@@ -76,8 +79,11 @@ def _listings(query: dict) -> _Snapshot:
     for r in rows:  # las puntuadas ya lo traen en su análisis
         if not (r.get("ai") or {}).get("parts") and (swap := deal.of(r, settings)):
             r["trato"] = swap
+    old = (date.today() - timedelta(days=UNSEEN_DAYS)).isoformat()
     for r in rows:  # cambian en cada búsqueda y la pantalla no los usa: sin esto el celular baja cientos de avisos iguales
-        r.pop("last_seen", None)
+        seen = str(r.pop("last_seen", None) or "")[:10]
+        if r.get("source") == "mercadolibre" and seen and seen <= old:
+            r["sin_ver"] = seen  # solo se revisa cuando recorres Mercado Libre: hace rato que nadie confirma que siga a la venta
         r.pop("queries", None)
     ids = [r["id"] for r in rows]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):

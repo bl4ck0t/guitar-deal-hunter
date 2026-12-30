@@ -1055,11 +1055,11 @@ def run_study(settings: dict, log=lambda _m: None) -> dict[str, Any]:
     log("Estudio de mercado: buscando precios de guitarras nuevas en tiendas y comparando con las usadas…")
     res = ranker._call(
         json.dumps(ask, ensure_ascii=False),
-        model=settings.get("research_model") or "gemini-helium-medium",
+        model=settings.get("price_model") or "gemini-4-neon-high",
         system=MARKET_STUDY_SYSTEM,
         tools="WebSearch",
-        timeout=300,
-        task="research",
+        timeout=900,
+        thinking=True, effort="high", task="economist",
     )
     objs = ranker._extract_json_objects(str(res.get("result") or ""))
     got = next((o for o in objs if isinstance(o.get("segments"), dict)), None)

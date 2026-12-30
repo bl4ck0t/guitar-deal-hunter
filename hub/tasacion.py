@@ -19,6 +19,7 @@ PER_PASS = 600
 FEW = 15  # menos que esto y sin nada bueno entre ellos, espera a que se junten más
 GOOD = 50
 MAX_AGE = timedelta(days=120)
+VERSION = 2  # desde la 2 tasa un modelo bueno: lo tasado antes con el barato se repite
 
 SYSTEM = """Eres tasador experto en guitarras eléctricas y conoces de memoria catálogos, precios de tienda y ventas de usadas en Reverb. Recibes una lista de modelos.
 Para cada uno da, en dólares de Estados Unidos y a precios de HOY:
@@ -67,7 +68,7 @@ def pending() -> list[tuple[str, list[dict], dict | None]]:
     out = []
     for k, group in groups.items():
         entry, known = done.get(k), bool((sheets.get(k) or {}).get("ok"))
-        if entry and entry.get("at", "") > since and (entry.get("f") or not known) or _missed.get(k, 0) > 1:
+        if entry and entry.get("v") == VERSION and entry.get("at", "") > since and (entry.get("f") or not known) or _missed.get(k, 0) > 1:
             continue
         out.append((k, group, sheets.get(k)))
     return sorted(out, key=lambda x: (-max(scoring.raw(l) for l in x[1]), x[0]))
@@ -95,12 +96,12 @@ def run(log, limit: int = PER_PASS) -> int:
 
     def batch(part: list[tuple[str, list[dict], dict | None]]) -> None:
         res = ranker._call("MODELOS\n" + "\n".join(f"{i}|{vara.describe(g, s)}" for i, (_, g, s) in enumerate(part)),
-                           model="gemini-4-hydrogen-medium", system=SYSTEM, timeout=300, task="tasar")
+                           model=db.get_settings().get("price_model") or "gemini-4-neon-high", system=SYSTEM, timeout=480, thinking=True, task="tasar")
         got = read(str(res.get("result") or ""), len(part))
-        fresh = {}
+        by, fresh = ranker.current_provider_label() or "IA", {}
         for i, (key, _, sheet) in enumerate(part):
             if i in got:
-                fresh[key] = {**got[i], "at": db.now(), **({"f": 1} if (sheet or {}).get("ok") else {})}
+                fresh[key] = {**got[i], "v": VERSION, "por": by, "at": db.now(), **({"f": 1} if (sheet or {}).get("ok") else {})}
             else:
                 _missed[key] += 1
         with _saving:

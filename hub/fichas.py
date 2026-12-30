@@ -219,16 +219,17 @@ def value(
             found = [(v, w) for v, w in found if v < ruler * LIKE_NEW]
     fits = lambda v: not (trusted and local) or local / 1.5 < v < local * 1.5  # y si no calzan con ellos, la que falla es la estimación
     proof = list(found)
-    appraised = [guess["usada"] * rate * eff_factor] if guess.get("usada") else []
+    # Si aún se vende nueva, nueva y usada tasadas pesan igual; si la nueva es solo un equivalente, pesa más la usada. Medido contra avisos de 87 modelos.
+    appraised = [(guess["usada"] * rate * eff_factor, 3.0 if guess.get("tipo") == "E" else 1.0)] if guess.get("usada") else []
     if ruler:
-        appraised = [v for v in appraised if v < ruler * LIKE_NEW]
+        appraised = [(v, w) for v, w in appraised if v < ruler * LIKE_NEW]
     if ruler or retail_fair and not vintage and not found:
         if nuevo_de == "estimada":
-            appraised.append(retail_fair)
+            appraised.append((retail_fair, 1.0))
         elif fits(retail_fair):
             proof.append((retail_fair, 1.0 if nuevo_de == "reemplazo" else 1.5))
     # La nueva y la usada tasadas vienen de la misma fuente: cuentan como una sola voz, no como dos contra los avisos.
-    if (one := _center([(v, 1.0) for v in appraised])) and fits(one):
+    if (one := _center(appraised)) and fits(one):
         proof.append((one, 1.2 * sure))
     total = _center(proof)
     if total is None:

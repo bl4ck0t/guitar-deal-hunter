@@ -84,7 +84,7 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "quick_model": "gemini-4-hydrogen-low",  # filtro rápido (texto en lotes) y portadas (miniaturas)
     "observer_model": "gemini-4-hydrogen-medium",  # observador ciego de fotos
     "research_model": "gemini-helium-medium",  # investigador de especificaciones en internet
-    "price_model": "gemini-helium-medium",  # tasador internacional en internet
+    "price_model": "gemini-4-neon-high",  # tasador internacional en internet
     "claude_model": "gemini-helium-high",  # evaluador, análisis a fondo, contador de cuerdas y recomendaciones
     "final_model": "gemini-4-neon-high",  # orquestador final y juez de permutas (fallback Google si Claude vía Google no tiene cuota)
     "batch_size": 20,

@@ -54,8 +54,8 @@ class SmartRouterTest(unittest.TestCase):
         self.bridge.try_remote.assert_not_called()
 
     def test_chatgpt_goes_first_with_the_right_model_for_each_agent(self):
-        by = {"luna": ("gate", "quick", "cover", "seller_msg", "parse", "research", "price", "tasar"), "terra": ("glance", "observe", "observer"),
-              "sol": ("verify", "look", "explain", "identify", "ask", "reco", "count", "final"), "astra": ("vara",)}
+        by = {"luna": ("gate", "quick", "cover", "seller_msg", "parse", "research"), "terra": ("glance", "observe", "observer"),
+              "sol": ("verify", "look", "explain", "identify", "ask", "reco", "count", "final", "price", "economist"), "astra": ("vara", "tasar")}
         for family, tasks in by.items():
             for task in tasks:
                 self.assertEqual(self.call(task)["_provider"], "chatgpt", task)

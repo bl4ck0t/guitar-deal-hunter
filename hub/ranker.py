@@ -1088,11 +1088,13 @@ def _call_gemini_api(
 # Modo Inteligente: primero ChatGPT, después Gemini, y Claude al final y solo si lo activas en Ajustes (es la misma cuota con que trabajas).
 # Aquí, por agente, el modelo de ChatGPT y el de Claude. Se eligieron comparando sus respuestas con las mismas guitarras:
 PLAN = {
-    **dict.fromkeys(("quick", "cover", "seller_msg", "parse", "research", "price", "tasar"), ("luna", "haiku")),  # lo masivo y lo de internet: el más barato halló lo mismo
+    **dict.fromkeys(("quick", "cover", "seller_msg", "parse", "research"), ("luna", "haiku")),  # lo masivo y lo de internet: el más barato halló lo mismo
     "gate": ("luna", "sonnet"),
     **dict.fromkeys(("glance", "observe", "observer"), ("terra", "sonnet")),  # fotos: ve detalles que al más barato se le pasan
     **dict.fromkeys(("verify", "look", "explain", "identify", "ask", "reco", "count"), ("sol", "sonnet")),  # lo que juzga o se lee; contando cuerdas acierta más que terra y gasta igual
     "final": ("sol", "opus"),
+    **dict.fromkeys(("price", "economist"), ("sol", "opus")),  # la plata es lo más sensible: ahí nunca va un modelo barato
+    "tasar": ("astra", "opus"),
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
 LOW = 15  # con menos % de ChatGPT, ese resto queda para lo que pidas tú: lo masivo pasa a Gemini y lo de fondo espera
@@ -1860,8 +1862,8 @@ def price(ficha: dict, titles: list[str], settings: dict, question: str = "") ->
            **({"pregunta": question} if question else {})}
     res = _call(
         json.dumps(ask, ensure_ascii=False),
-        model=settings.get("price_model") or "gemini-helium-medium",
-        system=PRICE_SYSTEM, tools="WebSearch", timeout=300, task="price",
+        model=settings.get("price_model") or "gemini-4-neon-high",
+        system=PRICE_SYSTEM, tools="WebSearch", timeout=480, thinking=True, task="price",
     )
     rows = _extract_json_objects(str(res.get("result") or ""))
     gone = next((r["descontinuada"] for r in rows if isinstance(r.get("descontinuada"), bool)), None)

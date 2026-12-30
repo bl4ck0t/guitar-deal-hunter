@@ -105,7 +105,7 @@ class MarketStudyTest(unittest.TestCase):
         study = market_study.get_study(rows=[])
         guess = {"nueva": 2000, "tipo": "X", "usada": 1400, "seguro": 3}
         def val(asks=(), factor=1.0, **sheet):
-            return fichas.value({"nombre": "Ibanez RG5121 Prestige", "origen": "Japón", "tasada": guess, **sheet}, list(asks), 1000, factor, study=study, model_key="ibanez rg5121 prestige")
+            return fichas.value({"nombre": "Ibanez RG5121 Prestige", "origen": "Japón", **{"tasada": guess, **sheet}}, list(asks), 1000, factor, study=study, model_key="ibanez rg5121 prestige")
         alone = val()
         self.assertEqual((alone["valor"], alone["nueva_clp"], alone["nueva_de"], alone["certeza"]), (1_400_000, 2_000_000, "estimada", "baja"))
         self.assertEqual(val([1_450_000, 1_500_000])["certeza"], "media")  # los avisos y la tasación dicen lo mismo
@@ -114,6 +114,7 @@ class MarketStudyTest(unittest.TestCase):
         self.assertGreater(val([1_900_000, 1_950_000, 2_000_000, 2_050_000])["valor"], 1_600_000)  # cuatro sí pesan más que una estimación
         used = {"precios_at": db.now(), "usd": [1800, 1900], "usd_mid": 1850, "usd_n": 3}
         self.assertLess(val(factor=1.21, **used)["valor"], 1_800_000)  # llevar a Chile un precio de afuera no lo deja como nuevo
+        self.assertLess(val(tasada={**guess, "tipo": "E", "usada": 1000})["valor"], val(tasada={**guess, "usada": 1000})["valor"])  # la nueva es solo un equivalente
         cheap = val([500_000, 550_000, 600_000, 900_000])  # la tasación es una sola voz: no les gana a cuatro avisos
         self.assertLess(cheap["valor"], 900_000)
         self.assertEqual(val(nuevo_clp=1_200_000)["nueva_de"], "estimada")  # una «nueva» que no calza con su serie era de otra cosa

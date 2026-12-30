@@ -2617,7 +2617,7 @@ async function loadModelLibrary() {
 }
 
 const AGENT_NAMES = {
-  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
+  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", economist: "Economista", verify: "Evaluador con fotos",
   count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
   ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
 };

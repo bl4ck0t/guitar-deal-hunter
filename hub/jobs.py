@@ -645,7 +645,7 @@ def recompute() -> int:
                 own = old["parts"]["base"]
                 # El valor respaldado manda; solo una versión verificada como distinta conserva el suyo.
                 wide = fichas.mixed(basis.get("usd"))  # la ficha mezcla versiones: manda la que se ve en la foto
-                market_calibrated = bool(basis.get("tope_nueva") or basis.get("ajustado_segmento"))
+                market_calibrated = bool(basis.get("tope_nueva") or basis.get("ajustado_segmento") or basis.get("contraste") and not basis.get("nueva_de"))
                 newer_price = bool(basis.get("at") and (old.get("at") or "") < basis["at"])
                 other = (
                     not market_calibrated

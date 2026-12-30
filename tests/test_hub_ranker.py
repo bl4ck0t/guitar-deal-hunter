@@ -131,6 +131,19 @@ class PriceTest(unittest.TestCase):
         got = self.read([self.p(1_939_930, dice="$1.939.930", **new), self.p(1_250_000, dice="$1.250.000", **new), self.p(600, usada=False, misma=False)])
         self.assertEqual((got["nuevo_clp"], got["nuevo_url"], got["usd"], "nuevo_usd" in got), (1_250_000, "https://tienda.cl/nueva", [], False))
 
+    def test_new_guitars_never_count_as_used(self):
+        got = self.read([self.p(600, dice=f"$600 · Brand New · {self.YEAR}"), self.p(700, url="https://tienda.com/b")])
+        self.assertEqual(([x["usd"] for x in got["precios"]], got["nuevo_usd"], got.get("nuevo_de")), ([700], 600, None))
+
+    def test_a_discontinued_model_uses_its_replacement(self):
+        swap = {"usada": False, "vendida": False, "misma": False, "url": "https://tienda.com/b"}
+        got = self.read([self.p(700, reemplazo=True, **swap)])
+        self.assertEqual((got["nuevo_usd"], got["nuevo_de"], got["usd"]), (700, "reemplazo", []))
+        self.assertNotIn("nuevo_usd", self.read([self.p(700, **swap)]))
+        old = self.p(600, usada=False, vendida=False, dice="$600 · 2015", fecha=2015)
+        self.assertEqual(self.read([old, self.p(700, reemplazo=True, **swap)])["nuevo_usd"], 700)
+        self.assertEqual(self.read([old])["nuevo_de"], "antiguo")
+
     def test_old_listings_do_not_set_the_price(self):
         old, new = "https://reverb.com/item/2702479-x", "https://reverb.com/item/96016914-y"
         self.assertEqual(price_year(old, 2026, "2026"), 2016)  # el número de aviso manda sobre lo que diga la IA

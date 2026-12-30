@@ -17,6 +17,8 @@ from . import db, market_study, photos, ranker, scoring
 
 MAX_AGE = timedelta(days=90)  # las especificaciones no cambian; los precios sí
 PER_CALL = 3
+PRICES_V = 2  # versión de la búsqueda de precios: desde la 2 siempre busca primero el de la guitarra nueva
+LIKE_NEW = .9  # usados desde este porcentaje de la nueva no se creen
 DOLLAR_FALLBACK = 1000.0
 
 
@@ -131,7 +133,7 @@ def value(
 
     Combina:
     1) Precios usados históricos/vigentes (Chile + afuera),
-    2) Referencia NUEVA en tienda (techo máximo real y guía ~70% usado según segmento),
+    2) Referencia NUEVA en tienda menos lo que pierde al usarse (~30% según segmento), que se contrasta con lo anterior,
     3) Banda del segmento en el estudio de mercado global (ej. todas las Ibanez Prestige en Chile).
     """
     # Los rangos antiguos se anotaron sin comprobar cada precio ni su fecha (los había de hace 10 años): ya no cuentan.
@@ -175,10 +177,16 @@ def value(
     retail_fair = round(nuevo_ref * used_ratio, -4) if nuevo_ref else None
     retail_cap = round(nuevo_ref * max_ratio, -4) if nuevo_ref else None
 
-    if used_val is not None and retail_fair is not None and not vintage:
-        # El histórico usado informa, pero no domina ciegamente: se pondera con el ~70% del precio nueva.
-        w_used = 0.72 if len(asks) >= 3 else 0.65
-        total = used_val * w_used + retail_fair * (1.0 - w_used)
+    old_list = (ficha or {}).get("nuevo_de") == "antiguo"  # un precio de lista viejo no sirve para corregir a los usados de hoy
+    contrast = None
+    if used_val is not None and retail_fair is not None and not vintage and not old_list:
+        # Contraste: lo que debería valer usada según la nueva, contra lo que se halló usada.
+        if used_val >= nuevo_ref * LIKE_NEW:  # nadie paga por una usada casi lo de una nueva: esos precios son de nuevas o avisos inflados
+            contrast, total = "parece_nueva", float(retail_fair)
+        else:
+            contrast = "mas_cara" if used_val > retail_fair * 1.15 else "mas_barata" if used_val < retail_fair * .85 else "coincide"
+            w_used = .4 if contrast == "mas_cara" else .72 if len(asks) >= 3 else .65
+            total = used_val * w_used + retail_fair * (1.0 - w_used)
     elif used_val is not None:
         total = used_val
     elif retail_fair is not None and not vintage:
@@ -186,14 +194,17 @@ def value(
     else:
         return None
 
-    tope_nueva = False
-    if retail_cap is not None and not vintage and total > retail_cap:
+    tope_nueva = contrast == "parece_nueva"
+    if retail_cap is not None and not vintage and not old_list and total > retail_cap:
         total = float(retail_cap)
         tope_nueva = True
 
     certeza = _certainty(asks if local else [], local, abroad if usd else None, usd, ficha)
-    if used_val is None and retail_fair is not None:
-        certeza = "media" if nuevo_src == "chile" else "baja"
+    exact_new = nuevo_ref is not None and not (ficha or {}).get("nuevo_de")
+    if contrast == "parece_nueva":
+        certeza = "media" if exact_new else "baja"
+    elif used_val is None and retail_fair is not None:
+        certeza = "media" if nuevo_src == "chile" and exact_new else "baja"
     elif tope_nueva and certeza == "baja" and nuevo_ref is not None:
         certeza = "media"
 
@@ -230,6 +241,13 @@ def value(
         if nuevo_url:
             out["nueva_url"] = nuevo_url
         out["ratio_usado"] = round(used_ratio, 2)
+        out["usada_estimada"] = int(retail_fair)
+        if used_val is not None:
+            out["usada_hallada"] = int(round(used_val, -4))
+        if contrast:
+            out["contraste"] = contrast
+        if (ficha or {}).get("nuevo_de"):
+            out["nueva_de"] = ficha["nuevo_de"]
     if tope_nueva:
         out["tope_nueva"] = True
     if seg_ctx:
@@ -302,6 +320,8 @@ def value_international(ficha: dict | None, intl_asks_usd: list[float], rate: fl
 def priced(ficha: dict | None) -> bool:
     """¿Ya se buscó su precio, comprobando cifra por cifra, hace menos de 45 días?"""
     at = (ficha or {}).get("precios_at")
+    if not ((ficha or {}).get("nuevo_clp") or (ficha or {}).get("nuevo_usd") or ((ficha or {}).get("precios_v") or 0) >= PRICES_V):
+        return False  # se buscó cuando todavía no se exigía el precio de la nueva para contrastar
     return bool(at) and datetime.now(timezone.utc) - datetime.fromisoformat(at) < timedelta(days=45)
 
 
@@ -348,13 +368,18 @@ def reprice(key: str, ficha: dict, titles: list[str], settings: dict, log=lambda
     import time as _time
     t0 = _time.monotonic()
     got = ranker.price(ficha, titles, settings, question)
-    db.merge_ficha(key, {**got, "precios_at": db.now()})
+    clean = dict.fromkeys(("nuevo_clp", "nuevo_usd", "nuevo_url", "nuevo_de")) if got.get("nuevo_clp") or got.get("nuevo_usd") else {}  # la referencia nueva se cambia entera
+    if not got.get("usd") and ficha.get("usd") and fresh({**ficha, "at": ficha.get("precios_at")}):  # esta vez no halló usadas: valen las que ya se comprobaron hace poco
+        got = {**{k: v for k, v in got.items() if k not in ("precios", "usd", "usd_mid", "usd_n")}, **{k: ficha.get(k) for k in ("precios", "usd", "usd_mid", "usd_n")}}
+    db.merge_ficha(key, {**clean, **got, "precios_at": db.now(), "precios_v": PRICES_V})
     sold_n = sum(1 for p in (got.get("precios") or []) if p.get("vendida") and p.get("misma"))
     parts = [
         f"{got['usd_n']} usados comprobados ({sold_n} vendidos), US${got['usd'][0]}–{got['usd'][-1]}"
         if got.get("usd")
         else "sin precios usados recientes comprobados"
     ]
+    if got.get("nuevo_de"):
+        parts.append("referencia nueva: " + ("modelo que la reemplaza" if got["nuevo_de"] == "reemplazo" else "precio de lista antiguo"))
     if got.get("nuevo_clp"):
         parts.append(f"nueva Chile ${got['nuevo_clp']:,}".replace(",", "."))
     elif got.get("nuevo_usd"):

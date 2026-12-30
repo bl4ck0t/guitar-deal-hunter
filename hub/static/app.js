@@ -1664,6 +1664,7 @@ function buyPlanCompactHTML(l) {
   </div>`;
 }
 
+const CONTRAST = { coincide: "coincide", mas_cara: "piden de más", mas_barata: "se consigue más barata", parece_nueva: "no cuenta: es casi el precio de una nueva" };
 function buyPlanHTML(l) {
   const bp = l.buy_plan;
   const b = l.ai?.price_basis || {};
@@ -1688,7 +1689,9 @@ function buyPlanHTML(l) {
   const facts = [
     ["Tipo", esc(bp.segmento)],
     Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2 ? ["Se piden en Chile", `${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`] : null,
-    bp.nueva_clp ? ["Nueva en tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
+    bp.nueva_clp ? [b.nueva_de === "reemplazo" ? "Nueva (modelo equivalente)" : b.nueva_de === "antiguo" ? "Nueva (precio antiguo)" : "Nueva en tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
+    b.usada_estimada ? [`Usada debería valer`, `${clp(b.usada_estimada)} (−${Math.round((1 - b.ratio_usado) * 100)}%)`] : null,
+    b.usada_hallada ? ["Usadas encontradas", `${clp(b.usada_hallada)}${CONTRAST[b.contraste] ? ` · ${CONTRAST[b.contraste]}` : ""}`] : null,
     b.usd?.length ? ["Usada afuera", `US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} Chile` : ""}`] : (b.avisos ? ["Avisos en Chile", `${b.avisos}, cerca de ${clp(b.mediana)}`] : null),
     ["Se vende", `<span class="study-pill liq-${esc(bp.liquidez)}">${esc(SELLS[bp.liquidez] || bp.liquidez)}</span>${bp.dias_publicada != null ? ` · ${bp.dias_publicada === 1 ? "1 día publicada" : `${bp.dias_publicada} días publicada`}` : ""}`],
     ["Mantiene su valor", esc(KEEPS[bp.retencion] || bp.retencion)],

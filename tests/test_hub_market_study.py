@@ -89,6 +89,32 @@ class MarketStudyTest(unittest.TestCase):
         self.assertGreaterEqual(val["valor"], 1_350_000)
         self.assertLessEqual(val["valor"], 1_500_000)
 
+    def test_used_prices_are_checked_against_the_new_one(self):
+        study = market_study.get_study(rows=[])
+        def val(usd, **more):
+            ficha = {"nombre": "Ibanez RG5121 Prestige", "origen": "Japón", "precios_at": db.now(), "usd": [usd, usd], "usd_mid": usd, "usd_n": 3, "nuevo_clp": 2_000_000, **more}
+            return fichas.value(ficha, [], 1000, 1.0, study=study, model_key="ibanez rg5121 prestige")
+        for usd, want, low, high in ((1950, "parece_nueva", 1_400_000, 1_400_000), (1700, "mas_cara", 1_400_000, 1_560_000), (1400, "coincide", 1_400_000, 1_400_000), (1000, "mas_barata", 1_000_000, 1_200_000)):
+            got = val(usd)
+            self.assertEqual((got["contraste"], got["usada_estimada"], got["usada_hallada"]), (want, 1_400_000, usd * 1000))
+            self.assertTrue(low <= got["valor"] <= high, got)
+        self.assertEqual(val(1950, nuevo_de="reemplazo")["certeza"], "baja")
+        self.assertEqual(val(1950, nuevo_de="antiguo")["valor"], 1_950_000)  # un precio de lista viejo no corrige a los usados de hoy
+
+    def test_a_search_without_used_prices_keeps_the_ones_already_checked(self):
+        old = {"ok": True, "nombre": "RG5170B", "usd": [1395, 1899], "usd_mid": 1650, "usd_n": 3, "precios": [], "precios_at": db.now()}
+        found = {"precios": [], "usd": [], "usd_mid": None, "usd_n": 0, "nuevo_usd": 1954, "nuevo_de": "reemplazo"}
+        with patch("hub.ranker.price", return_value=found), patch("hub.db.merge_ficha") as saved:
+            fichas.reprice("k", old, [], {})
+            fichas.reprice("k", {**old, "precios_at": "2020-01-01T00:00:00+00:00"}, [], {})
+        kept, stale = (c.args[1] for c in saved.call_args_list)
+        self.assertEqual((kept["usd"], kept["nuevo_usd"], kept["nuevo_clp"], stale["usd"]), ([1395, 1899], 1954, None, []))
+
+    def test_sheets_without_a_new_price_are_searched_again(self):
+        self.assertFalse(fichas.priced({"precios_at": db.now(), "usd": [900, 1000]}))
+        self.assertTrue(fichas.priced({"precios_at": db.now(), "precios_v": fichas.PRICES_V}))
+        self.assertTrue(fichas.priced({"precios_at": db.now(), "nuevo_usd": 1500}))
+
     def test_retail_only_fallback_gives_clean_fair_estimate(self):
         ficha = {
             "nombre": "Ibanez RG550 Genesis",

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from . import db, deal, fichas, photos, scoring
+from . import db, deal, fichas, photos, scoring, tasacion
 
 SOURCES = {
     "reverb": {"hosts": {"reverb.com", "www.reverb.com"}, "search": "/marketplace", "label": "Reverb", "country": None},
@@ -734,6 +734,7 @@ def _chile_index() -> tuple[dict[str, list[dict]], dict[str, dict], float]:
     """Índice de precios locales (solo Chile) por clave de modelo, para comparar cada guitarra importada."""
     raw_fichas = db.get_fichas()
     asks: dict[str, list[int]] = {}
+    seen: dict[tuple, list] = {}
     local_rows: dict[str, list[dict]] = {}
     sheets: dict[str, dict] = {}
     for row in db.list_listings(scope="local", limit=5000):
@@ -745,9 +746,9 @@ def _chile_index() -> tuple[dict[str, list[dict]], dict[str, dict], float]:
         if sheet:
             sheets.setdefault(ck, sheet)
         local_rows.setdefault(ck, []).append(row)
-        if (row.get("price") or 0) >= scoring.FAKE_PRICE:
-            asks.setdefault(ck, []).append(row["price"])
+        fichas.add_ask(asks, seen, ck, row)
     rate = fichas.dollar()
+    tasacion.attach(sheets)
     factor = fichas.market_factor(sheets, asks, rate)
     values = {ck: fichas.value(sheets.get(ck), asks.get(ck, []), rate, factor) for ck in set(local_rows) | set(sheets)}
     return local_rows, values, rate

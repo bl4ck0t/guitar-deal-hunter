@@ -67,6 +67,10 @@ def price_verdict(verdict: str, price: int | None, fair: int | None, sure: bool 
     return "ganga" if off >= .25 else "muy_buena" if off >= .095 else "buena" if off >= 0 else "precio_justo" if off >= -.08 else "cara"
 
 
+def is_pack(title: str | None) -> bool:
+    return bool(_PACK_RE.search(str(title or "")))
+
+
 def avoided(listing: dict, settings: dict) -> bool:
     """¿Lo vende alguien con quien prefieres no tratar?"""
     seller, title = _norm_ascii(listing.get("seller")).strip(), str(listing.get("title") or "").strip()

@@ -5,6 +5,7 @@ se guarda, y de ahí salen los datos que la app afirma. El valor combina lo inve
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable
@@ -18,6 +19,8 @@ from . import db, market_study, photos, ranker, scoring
 MAX_AGE = timedelta(days=90)  # las especificaciones no cambian; los precios sí
 PER_CALL = 3
 PRICES_V = 2  # versión de la búsqueda de precios: desde la 2 siempre busca primero el de la guitarra nueva
+NEW_IN_CHILE = 1.06  # lo que cuesta una nueva en tiendas chilenas frente a afuera, medido con los modelos que se hallaron en ambas
+CLOSES = .95  # lo publicado suele cerrarse algo más abajo
 LIKE_NEW = .9  # usados desde este porcentaje de la nueva no se creen
 DOLLAR_FALLBACK = 1000.0
 
@@ -77,14 +80,33 @@ def canon(key: str, ficha: dict | None) -> str:
     return scoring.model_key({"brand": brand, "model": name, "verdict": "buena"}) or key
 
 
+def other_version(basis: dict, own: int | None, verified: bool) -> bool:
+    """¿El aviso es de otra versión que la que se tasó? Pasa con nombres vagos, réplicas y copias («Dean Flying V», «PRS no original»): lo que se ve
+    en el aviso vale menos de la mitad o más del doble. Ahí el precio del modelo no sirve, salvo que lo respalden ventas y nadie haya mirado las fotos."""
+    if not own or .5 <= own / basis["valor"] <= 2:
+        return False
+    return verified or basis["certeza"] == "baja"
+
+
+def add_ask(asks: dict[str, list[int]], seen: dict[tuple, list], key: str, listing: dict) -> None:
+    """Suma lo que pide un aviso. El mismo aviso publicado de nuevo (mismo modelo y precio, y mismo vendedor o alguno sin nombre) cuenta una vez."""
+    price, seller = listing.get("price") or 0, listing.get("seller")
+    if price < scoring.FAKE_PRICE:
+        return
+    sellers = seen.setdefault((key, price), [])
+    if not sellers or seller and None not in sellers and seller not in sellers:
+        asks.setdefault(key, []).append(price)
+    sellers.append(seller or None)
+
+
 def market_factor(sheets: dict[str, dict], asks: dict[str, list[int]], rate: float) -> float:
-    """Cuánto más (o menos) se pide en Chile que afuera por los mismos modelos. Con pocos casos, se asume lo mismo."""
+    """Cuánto más (o menos) se paga una usada en Chile que afuera, medido con los modelos que tienen varios avisos aquí. Con pocos casos, se asume lo mismo."""
     ratios = []
     for key, f in sheets.items():
-        local = value(None, asks.get(key, []), rate)
-        abroad = value(f, [], rate)
-        if local and abroad and .5 < local["valor"] / abroad["valor"] < 2:
-            ratios.append(local["valor"] / abroad["valor"])
+        prices, guess = [p for p in asks.get(key, []) if p >= 50_000], f.get("tasada") or {}
+        found = f.get("usd_mid") if f.get("precios_at") and (f.get("usd_n") or 0) >= 2 and not mixed(f.get("usd")) else None
+        if len(prices) >= 3 and (abroad := found or guess.get("usada")) and .5 < (r := median(prices) * CLOSES / (abroad * rate)) < 2:
+            ratios.append(r)
     return max(.8, min(1.4, median(ratios))) if len(ratios) >= 6 else 1.0
 
 
@@ -113,10 +135,29 @@ def _retail_reference(ficha: dict | None, rate: float, factor: float) -> tuple[i
         return int(round(n_clp, -4)), "chile", n_url
     n_usd = ficha.get("nuevo_usd")
     if isinstance(n_usd, (int, float)) and not isinstance(n_usd, bool) and 100 <= n_usd <= 25_000:
-        # En retail nuevo, el factor Chile no suele exceder ~1.12x sobre el precio retail USD estándar.
-        eff_factor = min(max(float(factor or 1.0), 0.90), 1.12)
-        return int(round(float(n_usd) * float(rate) * eff_factor, -4)), "global", n_url
+        return int(round(float(n_usd) * float(rate) * min(max(float(factor or 1.0), .9), NEW_IN_CHILE), -4)), "global", n_url
     return None, None, None
+
+
+def _center(proof: list[tuple[float, float]]) -> float | None:
+    """Centro de varios precios según cuánto se le cree a cada uno. Con tres o más, el que se escapa del resto no cuenta."""
+    if len(proof) >= 3:
+        mid = median(v for v, _ in proof)
+        proof = [(v, w) for v, w in proof if mid / 1.7 < v < mid * 1.7]
+    weight = sum(w for _, w in proof)
+    return round(math.exp(sum(w * math.log(v) for v, w in proof) / weight), 2) if weight else None
+
+
+def _new_reference(ficha: dict | None, guess: dict, rate: float, factor: float) -> tuple[int | None, str | None, str | None, str | None]:
+    """(precio nueva en Chile, de dónde, enlace, tipo). El tipo es None si es el modelo exacto a precio de hoy; si no, reemplazo, antiguo o estimada.
+    Una cifra de internet que no calza con lo que cuesta esa serie es de otra versión, de una oferta vieja o de una usada: manda la tasación."""
+    price, src, url = _retail_reference(ficha, rate, factor)
+    kind = (ficha or {}).get("nuevo_de") if price else None
+    if usd := guess.get("nueva"):
+        known = int(round(usd * rate * min(max(float(factor or 1.0), .9), NEW_IN_CHILE), -4))
+        if not price or kind == "antiguo" or (guess.get("seguro") or 1) >= 2 and not .7 < price / known < 1.45:
+            return known, "global", None, "estimada"
+    return price, src, url, kind
 
 
 def value(
@@ -131,82 +172,80 @@ def value(
 ) -> dict | None:
     """Valor justo usado en buen estado y de dónde sale. None si no hay con qué respaldarlo.
 
-    Combina:
-    1) Precios usados históricos/vigentes (Chile + afuera),
-    2) Referencia NUEVA en tienda menos lo que pierde al usarse (~30% según segmento), que se contrasta con lo anterior,
+    Una sola regla para todas las guitarras. Contrasta:
+    1) Lo que se halló usada (avisos de Chile + ventas de afuera),
+    2) La NUEVA menos lo que pierde al usarse (~30% según segmento), buscada en tiendas o, si no, tasada (`tasacion.py`),
     3) Banda del segmento en el estudio de mercado global (ej. todas las Ibanez Prestige en Chile).
     """
     # Los rangos antiguos se anotaron sin comprobar cada precio ni su fecha (los había de hace 10 años): ya no cuentan.
     usd = [x for x in ((ficha or {}).get("usd") or [] if (ficha or {}).get("precios_at") else []) if isinstance(x, (int, float)) and 50 < x < 20000][:2]
     mid = ficha.get("usd_mid") if usd else None  # centro de los precios hallados uno por uno
     asks = sorted(p for p in asks if p >= 50_000)
-    local = median(asks) * .95 if len(asks) >= 2 else None  # lo publicado suele cerrarse algo más abajo
-
-    nuevo_ref, nuevo_src, nuevo_url = _retail_reference(ficha, rate, factor)
+    guess = (ficha or {}).get("tasada") or {}
+    sure = (guess.get("seguro") or 1) / 3
     vintage = market_study.is_vintage_model(ficha, f"{model_key} {title}")
+    nuevo_ref, nuevo_src, nuevo_url, nuevo_de = _new_reference(ficha, guess, rate, factor)
     seg_ctx = market_study.segment_context(ficha, model_key, study, title=title) if (study is not None or nuevo_ref is not None) else None
     used_ratio = float(seg_ctx["used_ratio"]) if seg_ctx else 0.70
     max_ratio = float(seg_ctx["max_ratio"]) if seg_ctx else 0.78
 
-    # En segmentos boutique / ilíquidos en Chile (liquidez baja), el recargo masivo (+15% sobre Reverb USA) NO aplica:
+    # En segmentos boutique / ilíquidos en Chile (liquidez baja) el recargo sobre lo que se paga afuera NO aplica:
     # hay pocos compradores en efectivo para tickets altos, así que el precio real en Chile tiende a <= 1.0× Reverb USA.
     eff_factor = float(factor)
-    if usd and seg_ctx and seg_ctx.get("liquidity") == "baja" and not vintage:
-        raw_abroad = (mid or sum(usd) / len(usd)) * rate
-        peer_n0 = int(seg_ctx.get("peer_n") or 0)
-        peer_hi0 = seg_ctx.get("peer_high") or 0
-        if peer_n0 >= 6 and peer_hi0 and raw_abroad > peer_hi0:
-            eff_factor = min(eff_factor, 0.94)
-        else:
-            eff_factor = min(eff_factor, 1.0)
+    if seg_ctx and seg_ctx.get("liquidity") == "baja" and not vintage:
+        raw_abroad = (mid or sum(usd) / len(usd)) * rate if usd else 0
+        over = int(seg_ctx.get("peer_n") or 0) >= 6 and raw_abroad > (seg_ctx.get("peer_high") or 1e12)
+        eff_factor = min(eff_factor, 0.94 if over else 1.0)
 
+    # 1) Lo que se halló usada: avisos de Chile y ventas de afuera.
+    local = median(asks) * CLOSES if len(asks) >= 2 else None
     abroad = (mid or sum(usd) / len(usd)) * rate * eff_factor if usd else None
+    if local and abroad and (mixed(usd) or len(asks) >= 3 and not .6 < local / abroad < 1.7):
+        abroad, usd = None, []  # en internet se encontró otra versión: mandan los avisos
+    found = [(v, w) for v, w in ((local, .6 * min(len(asks), 6) if len(asks) >= 3 else 1.0), (abroad, max(.5, .5 * min((ficha or {}).get("usd_n") or 0, 4)))) if v]
+    hallada = _center(found)
 
-    used_val: float | None = None
-    if local and abroad:
-        w = .65 if len(asks) >= 3 else .4
-        if mixed(usd):
-            w, usd = 1.0, []
-        # Si discrepan mucho, en internet se encontró otra versión: con varios avisos locales mandan ellos.
-        if len(asks) >= 3 and not .6 < local / abroad < 1.7:
-            w, usd = 1.0, []
-        used_val = local * w + abroad * (1 - w)
-    elif local or abroad:
-        used_val = local or abroad
-
+    # 2) Lo que debería valer usada: la nueva menos lo que pierde al usarse.
     retail_fair = round(nuevo_ref * used_ratio, -4) if nuevo_ref else None
-    retail_cap = round(nuevo_ref * max_ratio, -4) if nuevo_ref else None
+    # Un precio de lista viejo no corrige a los usados de hoy, y a una vintage no la compara nadie con una nueva.
+    ruler = None if vintage or nuevo_de == "antiguo" else nuevo_ref
+    trusted = len(asks) >= 3 and nuevo_de == "estimada" and asks[-1 - len(asks) // 4] <= asks[len(asks) // 4] * 1.5  # varios avisos que coinciden pesan más que una nueva que solo se estimó
 
-    old_list = (ficha or {}).get("nuevo_de") == "antiguo"  # un precio de lista viejo no sirve para corregir a los usados de hoy
+    # 3) El contraste. Nadie paga por una usada casi lo de una nueva: esos precios son de nuevas o avisos inflados, y no cuentan.
     contrast = None
-    if used_val is not None and retail_fair is not None and not vintage and not old_list:
-        # Contraste: lo que debería valer usada según la nueva, contra lo que se halló usada.
-        if used_val >= nuevo_ref * LIKE_NEW:  # nadie paga por una usada casi lo de una nueva: esos precios son de nuevas o avisos inflados
-            contrast, total = "parece_nueva", float(retail_fair)
-        else:
-            contrast = "mas_cara" if used_val > retail_fair * 1.15 else "mas_barata" if used_val < retail_fair * .85 else "coincide"
-            w_used = .4 if contrast == "mas_cara" else .72 if len(asks) >= 3 else .65
-            total = used_val * w_used + retail_fair * (1.0 - w_used)
-    elif used_val is not None:
-        total = used_val
-    elif retail_fair is not None and not vintage:
-        total = float(retail_fair)
-    else:
+    if hallada and ruler:
+        contrast = "parece_nueva" if hallada >= ruler * LIKE_NEW and not trusted else "mas_cara" if hallada > retail_fair * 1.15 else "mas_barata" if hallada < retail_fair * .85 else "coincide"
+        if not trusted:
+            found = [(v, w) for v, w in found if v < ruler * LIKE_NEW]
+    fits = lambda v: not (trusted and local) or local / 1.5 < v < local * 1.5  # y si no calzan con ellos, la que falla es la estimación
+    proof = list(found)
+    appraised = [guess["usada"] * rate * eff_factor] if guess.get("usada") else []
+    if ruler:
+        appraised = [v for v in appraised if v < ruler * LIKE_NEW]
+    if ruler or retail_fair and not vintage and not found:
+        if nuevo_de == "estimada":
+            appraised.append(retail_fair)
+        elif fits(retail_fair):
+            proof.append((retail_fair, 1.0 if nuevo_de == "reemplazo" else 1.5))
+    # La nueva y la usada tasadas vienen de la misma fuente: cuentan como una sola voz, no como dos contra los avisos.
+    if (one := _center([(v, 1.0) for v in appraised])) and fits(one):
+        proof.append((one, 1.2 * sure))
+    total = _center(proof)
+    if total is None:
         return None
 
     tope_nueva = contrast == "parece_nueva"
-    if retail_cap is not None and not vintage and not old_list and total > retail_cap:
-        total = float(retail_cap)
-        tope_nueva = True
+    if ruler and not trusted and total > ruler * max_ratio:
+        total, tope_nueva = round(ruler * max_ratio, -4), True
 
-    certeza = _certainty(asks if local else [], local, abroad if usd else None, usd, ficha)
-    exact_new = nuevo_ref is not None and not (ficha or {}).get("nuevo_de")
+    certeza = _certainty(asks if local else [], local, abroad, usd, ficha)
+    exact_new = nuevo_ref is not None and nuevo_de is None
     if contrast == "parece_nueva":
         certeza = "media" if exact_new else "baja"
-    elif used_val is None and retail_fair is not None:
+    elif not hallada:
         certeza = "media" if nuevo_src == "chile" and exact_new else "baja"
-    elif tope_nueva and certeza == "baja" and nuevo_ref is not None:
-        certeza = "media"
+    elif certeza == "baja" and (tope_nueva and exact_new or contrast == "coincide" and local):
+        certeza = "media"  # dos fuentes que no se conocen dicen lo mismo
 
     ajustado_segmento = False
     if seg_ctx and not vintage and not nuevo_ref:
@@ -242,12 +281,12 @@ def value(
             out["nueva_url"] = nuevo_url
         out["ratio_usado"] = round(used_ratio, 2)
         out["usada_estimada"] = int(retail_fair)
-        if used_val is not None:
-            out["usada_hallada"] = int(round(used_val, -4))
+        if hallada:
+            out["usada_hallada"] = int(round(hallada, -4))
         if contrast:
             out["contraste"] = contrast
-        if (ficha or {}).get("nuevo_de"):
-            out["nueva_de"] = ficha["nuevo_de"]
+        if nuevo_de:
+            out["nueva_de"] = nuevo_de
     if tope_nueva:
         out["tope_nueva"] = True
     if seg_ctx:

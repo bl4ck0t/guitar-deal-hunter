@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from hub import db, fichas, jobs, market_study, ranker, server, trade
+from hub import db, fichas, jobs, market_study, ranker, server, tasacion, trade
 
 
 class MarketStudyTest(unittest.TestCase):
@@ -100,6 +100,43 @@ class MarketStudyTest(unittest.TestCase):
             self.assertTrue(low <= got["valor"] <= high, got)
         self.assertEqual(val(1950, nuevo_de="reemplazo")["certeza"], "baja")
         self.assertEqual(val(1950, nuevo_de="antiguo")["valor"], 1_950_000)  # un precio de lista viejo no corrige a los usados de hoy
+
+    def test_every_model_is_checked_against_its_appraisal(self):
+        study = market_study.get_study(rows=[])
+        guess = {"nueva": 2000, "tipo": "X", "usada": 1400, "seguro": 3}
+        def val(asks=(), factor=1.0, **sheet):
+            return fichas.value({"nombre": "Ibanez RG5121 Prestige", "origen": "Japón", "tasada": guess, **sheet}, list(asks), 1000, factor, study=study, model_key="ibanez rg5121 prestige")
+        alone = val()
+        self.assertEqual((alone["valor"], alone["nueva_clp"], alone["nueva_de"], alone["certeza"]), (1_400_000, 2_000_000, "estimada", "baja"))
+        self.assertEqual(val([1_450_000, 1_500_000])["certeza"], "media")  # los avisos y la tasación dicen lo mismo
+        inflated = val([2_100_000, 2_200_000])  # dos avisos que piden lo de una nueva no fijan el precio
+        self.assertEqual((inflated["valor"], inflated["contraste"]), (1_400_000, "parece_nueva"))
+        self.assertGreater(val([1_900_000, 1_950_000, 2_000_000, 2_050_000])["valor"], 1_600_000)  # cuatro sí pesan más que una estimación
+        used = {"precios_at": db.now(), "usd": [1800, 1900], "usd_mid": 1850, "usd_n": 3}
+        self.assertLess(val(factor=1.21, **used)["valor"], 1_800_000)  # llevar a Chile un precio de afuera no lo deja como nuevo
+        cheap = val([500_000, 550_000, 600_000, 900_000])  # la tasación es una sola voz: no les gana a cuatro avisos
+        self.assertLess(cheap["valor"], 900_000)
+        self.assertEqual(val(nuevo_clp=1_200_000)["nueva_de"], "estimada")  # una «nueva» que no calza con su serie era de otra cosa
+        self.assertEqual(val(nuevo_clp=1_900_000)["nueva_clp"], 1_900_000)
+
+    def test_appraisal_lines(self):
+        got = tasacion.read("0|1499|X|950|3\n1 | $2000 | E | 2600 | 2\n2|900|X|1000|3\nhola\n9|900|X|500|3\n3|999999|X|5|1", 5)
+        self.assertEqual(got, {0: {"nueva": 1499, "tipo": "X", "usada": 950, "seguro": 3}, 1: {"nueva": 2000, "tipo": "E", "usada": 2600, "seguro": 2}})
+
+    def test_a_vague_name_does_not_turn_a_copy_into_a_bargain(self):
+        guess, backed = {"valor": 2_790_000, "certeza": "baja"}, {"valor": 2_790_000, "certeza": "alta"}
+        for basis, own, seen, want in ((guess, 450_000, False, True), (guess, 6_000_000, False, True), (guess, 1_800_000, True, False), (backed, 450_000, False, False), (backed, 450_000, True, True), (guess, None, True, False)):
+            self.assertIs(fichas.other_version(basis, own, seen), want, (basis, own, seen))
+
+    def test_a_reposted_ad_counts_once(self):
+        asks, seen = {}, {}
+        for price, seller in ((900_000, "Ana"), (900_000, "Ana"), (900_000, None), (900_000, "Beto"), (950_000, None), (950_000, "Ana"), (5, "Ana")):
+            fichas.add_ask(asks, seen, "k", {"price": price, "seller": seller})
+        self.assertEqual(asks, {"k": [900_000, 950_000]})
+
+    def test_one_far_off_price_does_not_move_the_center(self):
+        self.assertAlmostEqual(fichas._center([(1000, 1), (1000, 1), (5000, 3)]), 1000)
+        self.assertIsNone(fichas._center([]))
 
     def test_a_search_without_used_prices_keeps_the_ones_already_checked(self):
         old = {"ok": True, "nombre": "RG5170B", "usd": [1395, 1899], "usd_mid": 1650, "usd_n": 3, "precios": [], "precios_at": db.now()}

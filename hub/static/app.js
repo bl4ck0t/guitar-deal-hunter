@@ -1689,7 +1689,7 @@ function buyPlanHTML(l) {
   const facts = [
     ["Tipo", esc(bp.segmento)],
     Array.isArray(bp.banda_chile) && bp.banda_chile.length === 2 ? ["Se piden en Chile", `${clp(bp.banda_chile[0])}–${clp(bp.banda_chile[1])}`] : null,
-    bp.nueva_clp ? [b.nueva_de === "reemplazo" ? "Nueva (modelo equivalente)" : b.nueva_de === "antiguo" ? "Nueva (precio antiguo)" : "Nueva en tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
+    bp.nueva_clp ? [b.nueva_de === "reemplazo" ? "Nueva (modelo equivalente)" : b.nueva_de === "antiguo" ? "Nueva (precio antiguo)" : b.nueva_de === "estimada" ? "Nueva (estimada)" : "Nueva en tienda", `${clp(bp.nueva_clp)}${bp.nueva_url && host(bp.nueva_url) ? ` · <a href="${esc(bp.nueva_url)}" target="_blank" rel="noopener">${esc(host(bp.nueva_url))}</a>` : ""}${bp.tope_nueva ? ` <span class="basis-cap">tope</span>` : ""}`] : null,
     b.usada_estimada ? [`Usada debería valer`, `${clp(b.usada_estimada)} (−${Math.round((1 - b.ratio_usado) * 100)}%)`] : null,
     b.usada_hallada ? ["Usadas encontradas", `${clp(b.usada_hallada)}${CONTRAST[b.contraste] ? ` · ${CONTRAST[b.contraste]}` : ""}`] : null,
     b.usd?.length ? ["Usada afuera", `US$${[...new Set(b.usd.map((x) => Math.round(x)))].join("–")}${b.avisos ? ` + ${b.avisos} Chile` : ""}`] : (b.avisos ? ["Avisos en Chile", `${b.avisos}, cerca de ${clp(b.mediana)}`] : null),
@@ -2617,7 +2617,7 @@ async function loadModelLibrary() {
 }
 
 const AGENT_NAMES = {
-  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
+  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", verify: "Evaluador con fotos",
   count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
   ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
 };

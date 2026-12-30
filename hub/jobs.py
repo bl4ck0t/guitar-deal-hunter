@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from statistics import median
 from typing import Callable
 
-from . import config, db, deal, fichas, imports, market_study, model_cache, portero, ranker, relevance, revision, scoring, sync, vara
+from . import config, db, deal, fichas, imports, market_study, model_cache, portero, ranker, relevance, revision, scoring, sync, tasacion, vara
 from .photos import fetch_cached
 from .scrapers import SCRAPERS, SourceBlocked
 from .scrapers.common import Cancelled
@@ -285,7 +285,7 @@ def ficha_of(ai: dict | None) -> dict | None:
 def _market() -> tuple[dict[str, str], dict[str, dict], dict[str, list[int]], float, float, list[dict]]:
     """(modelo de cada aviso local, fichas, precios pedidos en Chile por modelo, dólar, factor Chile/afuera, avisos locales)."""
     raw = db.get_fichas()
-    key_of, asks, sheets = {}, {}, {}
+    key_of, asks, sheets, seen = {}, {}, {}, {}
     rows = db.list_listings(limit=5000, show_hidden=True, source="local")  # los costos de importación no distorsionan el mercado local chileno
     for l in rows:
         if key := scoring.model_key(l.get("ai")):
@@ -293,11 +293,9 @@ def _market() -> tuple[dict[str, str], dict[str, dict], dict[str, list[int]], fl
             key = key_of[l["id"]] = fichas.canon(key, sheet)
             if sheet:
                 sheets.setdefault(key, sheet)
-            if (l.get("price") or 0) >= scoring.FAKE_PRICE:
-                asks.setdefault(key, []).append(l["price"])
+            fichas.add_ask(asks, seen, key, l)
     rate = fichas.dollar()
-    factor = fichas.market_factor(sheets, asks, rate)
-    # Incorpora también fichas investigadas de modelos internacionales (después de calcular asks y factor locales).
+    # Incorpora también fichas investigadas de modelos internacionales.
     for fk, fv in raw.items():
         if fk.startswith("_"):
             continue
@@ -305,7 +303,8 @@ def _market() -> tuple[dict[str, str], dict[str, dict], dict[str, list[int]], fl
         cur = sheets.get(ck)
         if cur is None or (not cur.get("precios_at") and fv.get("precios_at")):
             sheets[ck] = fv
-    return key_of, sheets, asks, rate, factor, rows
+    tasacion.attach(sheets)
+    return key_of, sheets, asks, rate, fichas.market_factor(sheets, asks, rate), rows
 
 
 def market_value(key: str) -> dict:
@@ -317,7 +316,7 @@ def market_value(key: str) -> dict:
     mine = [l for l in rows if key_of.get(l["id"]) == canon]
     photo = next((l["photos"][0] for l in sorted(mine, key=lambda l: -(l.get("ai_score") or 0)) if l.get("photos")), None)
     return {
-        "value": fichas.value(sheet or sheets.get(canon), asks.get(canon, []), rate, factor, study=study, model_key=canon),
+        "value": fichas.value({**(sheets.get(canon) or {}), **(sheet or {})}, asks.get(canon, []), rate, factor, study=study, model_key=canon),
         "asks": len(asks.get(canon, [])),
         "photo": photo,
     }
@@ -643,19 +642,11 @@ def recompute() -> int:
             basis = values.get(key) if is_local else intl_values.get(key)
             if basis:
                 own = old["parts"]["base"]
-                # El valor respaldado manda; solo una versión verificada como distinta conserva el suyo.
-                wide = fichas.mixed(basis.get("usd"))  # la ficha mezcla versiones: manda la que se ve en la foto
-                market_calibrated = bool(basis.get("tope_nueva") or basis.get("ajustado_segmento") or basis.get("contraste") and not basis.get("nueva_de"))
-                newer_price = bool(basis.get("at") and (old.get("at") or "") < basis["at"])
-                other = (
-                    not market_calibrated
-                    and not newer_price
-                    and bool(old.get("verified"))
-                    and bool(own)
-                    and abs(own / basis["valor"] - 1) > (.1 if wide else .25)
-                )
-                level = {**level, "base": own if other else basis["valor"]}
-                basis = {**basis, "otra_version": True, "certeza": "baja"} if other else basis
+                other = fichas.other_version(basis, own, bool(old.get("verified")))
+                # El valor es de la guitarra sola: en un pack se le reconoce lo que suman los extras, hasta la mitad más.
+                extras = max(0, min(own, 1.5 * basis["valor"]) - basis["valor"]) if own and scoring.is_pack(l.get("title")) else 0
+                level = {**level, "base": own if other else int(basis["valor"] + extras)}
+                basis = {"certeza": "baja", "otra_version": True, "at": basis.get("at"), "valor": own, "avisos": 0, "usd": []} if other else basis
             if (said := revision.trade(l)) is not None and not old.get("before_note"):  # el aviso lo dice; tu nota manda sobre el aviso
                 old = {**old, "parts": {**old["parts"], "sin_permuta": not said}}
             candidate = {**old, "level": level, "price_basis": basis}
@@ -1182,6 +1173,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         "details": 0,
         "ranked": 0,
         "judged": 0,
+        "appraised": 0,
         "looked": 0,
         "verified": 0,
         "priced": 0,
@@ -1301,6 +1293,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     # 3) Los modelos, todos con la misma vara; las fotos de los que prometen; y el puntaje de los que ahora cuentan algo nuevo.
     try_claude(lambda: portero.run(log), "rescued")  # los que hubo que abrir para saber qué eran
     try_claude(lambda: vara.run(log), "judged")
+    try_claude(lambda: tasacion.run(log), "appraised")
     try_claude(lambda: revision.look(log), "looked")
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
@@ -1362,9 +1355,10 @@ def scheduler_loop() -> None:
                     last_verify = time.time()  # mirar la cola también cuesta: una vez cada tres horas
                     from . import cola
                     looks = revision.allowance(cfg)["left"] and revision.waiting(cfg)
-                    if vara.due(cfg) or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
+                    if vara.due(cfg) or tasacion.due() or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
                         start("verify", "Piloto automático: analizando las más importantes",
-                              lambda log: {"judged": vara.run(log), "looked": revision.look(log), "verified": analyze_top(log),
+                              lambda log: {"judged": vara.run(log), "appraised": tasacion.run(log), "looked": revision.look(log), "verified": analyze_top(log),
+                                           "priced": equipo.price_top(log, scope=scope_default),
                                            "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
                 elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \
                         and db.get_settings().get("autopilot") and db.top_without_analysis(1, scope=scope_default):

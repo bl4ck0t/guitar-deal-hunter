@@ -1088,7 +1088,7 @@ def _call_gemini_api(
 # Modo Inteligente: primero ChatGPT, después Gemini, y Claude al final y solo si lo activas en Ajustes (es la misma cuota con que trabajas).
 # Aquí, por agente, el modelo de ChatGPT y el de Claude. Se eligieron comparando sus respuestas con las mismas guitarras:
 PLAN = {
-    **dict.fromkeys(("quick", "cover", "seller_msg", "parse", "research", "price"), ("luna", "haiku")),  # lo masivo y lo de internet: el más barato halló lo mismo
+    **dict.fromkeys(("quick", "cover", "seller_msg", "parse", "research", "price", "tasar"), ("luna", "haiku")),  # lo masivo y lo de internet: el más barato halló lo mismo
     "gate": ("luna", "sonnet"),
     **dict.fromkeys(("glance", "observe", "observer"), ("terra", "sonnet")),  # fotos: ve detalles que al más barato se le pasan
     **dict.fromkeys(("verify", "look", "explain", "identify", "ask", "reco", "count"), ("sol", "sonnet")),  # lo que juzga o se lee; contando cuerdas acierta más que terra y gasta igual

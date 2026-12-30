@@ -774,6 +774,7 @@ def verify_top(body: VerifyTopBody) -> dict:
         f"Analizar las más importantes{tag}",
         lambda log: {
             "judged": jobs.vara.run(log),
+            "appraised": jobs.tasacion.run(log),
             "looked": jobs.revision.look(log, 2 * body.limit) if sc != "international" else 0,
             "verified": jobs.analyze_top(log, body.limit, scope=sc),
             "priced": jobs.equipo.price_top(log, scope=sc),

@@ -52,6 +52,8 @@ def exercise(browser, width, height):
     if mobile:
         api["/api/job"]["mobile"] = {"online": False, "job": None}
     api["/api/listings"] = [{**r, "sin_ver": "2025-01-01"} if r["id"] == "fb-1" else r for r in ROWS]
+    api["/api/listings"] += [{"id": f"hw-{i}", "source": "facebook", "title": t, "price": 150000, "kind": "hardware", "photos": [], "url": "https://x.test", "first_seen": f"2025-01-0{i}T00:00:00+00:00", "ai": None, "ai_score": None}
+                             for i, t in ((1, "Floyd Rose original"), (2, "Cápsulas EMG 81/85"))]
     api["/api/app"].update(ai_bridge_online=mobile, cloud_configured=True)
     api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
                                 buyer_profile="", trade_max_clp=3340000, autopilot=True)
@@ -306,9 +308,19 @@ def exercise(browser, width, height):
         check_prices()
         page.evaluate("document.querySelector('[data-tab=para_mi]').focus()")
         key("End")
-        assert page.evaluate("document.activeElement.dataset.tab") == "mejorables"
-        assert page.locator("#rank-tabs button").count() == 3
+        assert page.evaluate("document.activeElement.dataset.tab") == "hardware"
+        assert page.locator("#rank-tabs button").count() == 4
         assert page.locator("#rank-tabs [aria-selected=true]").count() == 1
+        activate("[data-tab=hardware]")
+        assert page.locator("#grid .card").count() == 2 and page.locator("#podium-wrap").is_hidden()
+        chips = page.locator("#grid .card .level-chip").all_text_contents()
+        assert chips == ["Pastillas", "Floyd"], chips
+        assert page.locator("#grid .ring").count() == 0 and page.locator("#price-chips").is_hidden()
+        if SHOTS:
+            page.wait_for_timeout(400)
+            page.screenshot(path=f"{SHOTS}/hardware-{width}.png", full_page=True)
+        choose("todas")
+        assert "Cápsulas EMG" not in page.locator("#view-deals").inner_text()  # no se mezclan con las guitarras
         choose("calidad")
         if SHOTS:
             page.wait_for_timeout(400)

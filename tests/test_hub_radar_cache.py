@@ -64,11 +64,11 @@ class RadarCacheTests(unittest.TestCase):
             self.assertEqual(self.client.get(STATS).json()["total"], 1)
             self.assertEqual(self.client.get(STATS).json()["total"], 1)
             self.assertEqual(self.client.get(LIST, headers=delta(first.headers["etag"])).status_code, 304)
-            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (1, 1, 1))
+            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (2, 1, 1))  # guitarras y hardware
             self.add(2, 95)
             self.assertEqual(len(self.client.get(LIST).json()), 2)
             self.assertEqual(self.client.get(STATS).json()["total"], 2)
-            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (2, 2, 2))
+            self.assertEqual((rows.call_count, stats.call_count, annotate.call_count), (4, 2, 2))
 
     def test_added_changed_removed_and_reordered_match_full_response(self):
         for i in range(1, 5):
@@ -115,7 +115,7 @@ class RadarCacheTests(unittest.TestCase):
             value = self.client.get(LIST, headers=delta(old))
             self.assertIsInstance(value.json(), list)
             self.assertTrue(value.json()[0]["favorite"])
-            self.assertEqual(read.call_count, 3)
+            self.assertEqual(read.call_count, 6)  # guitarras y hardware, tres veces
             self.assertEqual((len(cache._entries), len(cache._history)), (1, 1))
 
         tiny = radar_cache._Cache(max_bytes=32)

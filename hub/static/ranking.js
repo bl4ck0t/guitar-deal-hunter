@@ -9,6 +9,7 @@ const lastDrop = (l) => {
   return b && b.price < a.price ? Math.round((1 - b.price / a.price) * 100) : 0;
 };
 const isGuitar = (l) => (l.kind_user || (l.ai?.verdict === "no_es_guitarra" ? "otro" : l.kind)) === "guitarra";
+const isHardware = (l) => (l.kind_user || l.kind) === "hardware"; // Floyds y pastillas sueltos
 const isNew = (l) => Date.now() - new Date(l.first_seen).getTime() < 24 * 3600 * 1000;
 
 const plain = (l) => `${l.title} ${l.ai?.model || ""} ${l.description || ""}`.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -109,6 +110,7 @@ const TABS = {
   para_mi: ["La más idónea para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
   gangas: ["Las gangas", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
   mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por el precio del aviso. El costo de los upgrades se ve al entrar a cada una.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
+  hardware: ["Hardware", "Floyds y pastillas sueltos, primero los más nuevos. No llevan puntaje.", (l) => isHardware(l)],
   siete: ["Las de 7", "Guitarras de 7 cuerdas, de mayor a menor puntaje.", (l) => role(l) === "siete"],
   thrasher: ["Las thrasher", "6 cuerdas con Floyd o Edge, o de forma puntuda, hechas para metal.", (l) => role(l) === "thrasher"],
   uve: ["Las Flying V", "Flying V, Rhoads, King V y parecidas.", (l) => role(l) === "uve"],
@@ -124,7 +126,7 @@ const TABS = {
   todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
 };
 // A la vista solo lo más importante; tus roles y el resto van en el selector de al lado.
-const MAIN = ["para_mi", "gangas", "mejorables"];
+const MAIN = ["para_mi", "gangas", "mejorables", "hardware"];
 const GROUPS = { "Mis roles": ["siete", "thrasher", "uve", "ocho", "dropeo", "explorer"], "Otras listas": ["calidad", "permuta", "bajaron", "nuevas", "descubrir", "revisar", "todas"] };
 
 // El número de la tarjeta es siempre el orden de la lista. Si empatan: la decisión final, la que pide menos plata y la más nueva.
@@ -301,4 +303,4 @@ function rankedRows(base, tab, filters, group) {
   return rows.sort(byScore);
 }
 
-export { TABS, MAIN, GROUPS, role, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };
+export { TABS, MAIN, GROUPS, role, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, isHardware, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };

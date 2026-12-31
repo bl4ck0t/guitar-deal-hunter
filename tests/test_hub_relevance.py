@@ -21,7 +21,7 @@ CASES = {
              "Ibanez TMB100 Bajo Electrico 4 cuerdas + Atril, funda y Amplificador de bajo Hartke"],
     "acustica": ["Guitarra Electroacústica Ibanez V40CE-OPN + Bolso acolchado RockBag", "Guitarra Ibanez V40-OPN",
                  "Ibanez electroacustica Nylon Frh10n", "Guitarra Fender Newporter"],
-    "equipo": ["Permuto pedal Boss por guitarra Ibanez", "Amplificador Marshall MG30DFX guitarra electrica", "Capsulas Fender Stratocaster", "Puente Ibanez", "Suhr Riot | Pedal de Distorsión",
+    "equipo": ["Permuto pedal Boss por guitarra Ibanez", "Amplificador Marshall MG30DFX guitarra electrica", "Puente Ibanez", "Suhr Riot | Pedal de Distorsión",
                "Mastil fender Stratocaster Classic 60s Lacquer", "Ibanez Edge Pro original japonés upgrade",
                "Se vende pedalera multiefecto para guitarra eléctrica zoom g1x four", "BATERIA ELÉCTRICA ROLAND TD25KV",
                "Batería y Guitarra Rock Band 4 para PS4 / PS5", "INTERFAZ DE AUDIO FOCUSRITE SCARLETT 2i2",

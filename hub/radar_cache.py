@@ -74,6 +74,8 @@ def _listings(query: dict) -> _Snapshot:
     from . import scout
 
     rows = db.list_listings(**query)
+    if not query.get("discarded"):  # Floyds y pastillas viajan en la misma lista; la pantalla los pone en su pestaña
+        rows += [{**l, "ai": None, "ai_score": None} for l in db.list_listings(**query, hardware=True)]
     scout.annotate(rows)
     settings = db.get_settings()
     for r in rows:  # las puntuadas ya lo traen en su análisis

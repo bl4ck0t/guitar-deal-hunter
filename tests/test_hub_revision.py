@@ -110,6 +110,25 @@ class GateTests(Base):
         jobs._save_ai(viper, {**no, "confirmado_por": "foto: bajo"})
         self.assertEqual(db.list_listings(), [])
 
+    def test_only_guitars_and_loose_floyds_or_pickups_stay(self):
+        for title in ("Cápsulas EMG 81/85", "Emg 81/89", "Floyd rose original", "DiMarzio D-Activator 7 Set", "Puente ibáñez floyd rose", "Vendo set de pastillas humbucker Seymour Duncan", "Cápsulas Humbucker ESP"):
+            self.assertEqual(relevance.classify(title), relevance.HARDWARE, title)
+        for title in ("Jackson RR EMG japonesa", "Ibanez RG con cápsulas DiMarzio", "Guitarra con Floyd Rose"):
+            self.assertEqual(relevance.classify(title), relevance.GUITAR, title)
+        for title in ("Capsulas y pre Bajo EMG 35HZ", "Compro Seymour Duncan Black Winter", "Calibradores para Floyd Rose", "Cuerpo Ibanez RG HSH Floyd", "Tornillos de capsulas guitarra", "Capsula microfono Shure"):
+            self.assertNotIn(relevance.classify(title), (relevance.GUITAR, relevance.HARDWARE), title)
+        rg, lessons, vague, emg = (self.add(t) for t in ("Ibanez RG550", "Curso de Guitarra Electrica", "Guitarra", "Cápsulas EMG 81/85"))
+        mine = self.add("Guitarra a pilas", favorite=True)
+        seen = self.add("Guitarra Jackson", ai={"verified": 1})
+        with mock.patch.object(ranker, "gate", side_effect=lambda rows, _s: [{"Ibanez RG550": "si", "Guitarra": "abrir", "Cápsulas EMG 81/85": "hardware"}.get(r["title"], "no") for r in rows]) as gate:
+            self.assertEqual((portero.clean(self.log), portero.clean(self.log)), (1, 0))
+            gate.assert_called_once()  # una vez por aviso
+        self.assertCountEqual([l["id"] for l in db.list_listings()], [rg["id"], vague["id"], mine["id"], seen["id"]])
+        self.assertEqual([l["id"] for l in db.list_listings(hardware=True)], [emg["id"]])
+        self.assertEqual([l["id"] for l in db.list_listings(discarded=True)], [lessons["id"]])
+        again = db.upsert_listing({"source": "facebook", "external_id": lessons["external_id"], "url": lessons["url"], "title": "Curso de Guitarra Electrica online", "price": 9})[0]
+        self.assertEqual(again["kind"], "otro", "y no vuelve cuando aparece de nuevo")
+
     def test_two_failures_and_it_stops_insisting(self):
         portero._failed.clear()
         self.addCleanup(portero._failed.clear)

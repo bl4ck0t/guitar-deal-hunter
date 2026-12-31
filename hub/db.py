@@ -12,12 +12,12 @@ from typing import Any, Iterable
 from . import cloud_store, config, revision
 from .config import DATA_DIR, DB_PATH, DEFAULT_SEARCHES, DEFAULT_SETTINGS
 from .photos import best
-from .relevance import GUITAR, classify
+from .relevance import GUITAR, HARDWARE, OTHER, classify
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
 
-SCHEMA_REV = "2026-12-22-v7"
+SCHEMA_REV = "2026-12-31-v8"
 PHONE_TRADES = 100_000
 
 SCHEMA = """
@@ -136,6 +136,8 @@ CREATE INDEX IF NOT EXISTS ix_listings_stale ON listings(ai_stale, hidden);
 # ¿Es una guitarra eléctrica? Manda lo que marcó el usuario; luego Claude; luego el filtro local.
 IS_GUITAR = """COALESCE(kind_user, CASE WHEN json_extract(ai, '$.verdict')='no_es_guitarra'
                THEN 'otro' ELSE kind END)='guitarra'"""
+
+IS_HARDWARE = "COALESCE(kind_user, kind)='hardware'"  # Floyds y pastillas: van en su pestaña, sin nota
 
 LOCAL_SOURCES = ("facebook", "mercadolibre", "permuta")
 IS_LOCAL = "source IN ('facebook','mercadolibre','permuta')"
@@ -262,6 +264,9 @@ def _migrate(c: sqlite3.Connection) -> None:
     if rev_row and rev_row["value"] == json.dumps(SCHEMA_REV):
         return
     # Se recalcula al cambiar versión de reglas/migración para no reescribir miles de filas en cada inicio.
+    # Cuando el portero solo distinguía guitarras, a un Floyd o unas pastillas les decía que no: que las mire de nuevo.
+    c.executemany("UPDATE listings SET gate=NULL WHERE id=?",
+                  [(r["id"],) for r in c.execute("SELECT id, title, description FROM listings WHERE gate='no'").fetchall() if classify(r["title"], r["description"]) == HARDWARE])
     c.executemany("UPDATE listings SET kind=? WHERE id=?",
                   [(kind_of(r["title"], r["description"], r["gate"]), r["id"])
                    for r in c.execute("SELECT id, title, description, gate FROM listings").fetchall()])
@@ -590,8 +595,11 @@ def upsert_listing(item: dict, query: str | None = None) -> tuple[dict, bool]:
 
 
 def kind_of(title: str | None, description: str | None, gate: str | None) -> str:
-    """Qué es el aviso: si el portero ya dijo que es una guitarra, no importa que el título no lo diga."""
-    return GUITAR if gate == "si" else classify(title, description)
+    """Qué es el aviso: si el portero ya lo dijo, no importa lo que parezca por el título."""
+    if gate in ("si", "hardware"):
+        return GUITAR if gate == "si" else HARDWARE
+    kind = classify(title, description)
+    return OTHER if gate == "no" and kind in (GUITAR, HARDWARE) else kind
 
 
 def unsorted() -> list[dict]:
@@ -602,10 +610,20 @@ def unsorted() -> list[dict]:
             f"AND source<>'permuta' AND {IS_LOCAL} AND {NOT_SOLD} ORDER BY first_seen DESC")]
 
 
+def unchecked() -> list[dict]:
+    """Lo que se muestra solo porque su título lo parece: nadie ha confirmado que sea una guitarra o hardware. Lo tuyo y lo ya visto en fotos no se toca."""
+    with _lock:
+        return [_row(r) for r in conn().execute(
+            f"SELECT * FROM listings WHERE ({IS_GUITAR} OR {IS_HARDWARE}) AND kind_user IS NULL AND gate IS NULL AND hidden=0 AND favorite=0 AND stage IS NULL "
+            f"AND source IN ('facebook','mercadolibre') AND {NOT_SOLD} AND COALESCE(json_extract(ai,'$.verified'),0)=0 AND COALESCE(json_extract(ai,'$.mirada'),0)=0 "
+            f"ORDER BY ai_score DESC, first_seen DESC")]
+
+
 def set_gate(lid: str, word: str) -> None:
     with _lock:
         c = conn()
-        c.execute("UPDATE listings SET gate=?, kind=CASE WHEN ?='si' THEN 'guitarra' ELSE kind END WHERE id=?", (word, word, lid))
+        row = c.execute("SELECT title, description FROM listings WHERE id=?", (lid,)).fetchone()
+        c.execute("UPDATE listings SET gate=?, kind=? WHERE id=?", (word, kind_of(row["title"], row["description"], word), lid))
         _commit(c)
 
 
@@ -1101,9 +1119,9 @@ def _region_sql(region: str | None) -> tuple[str | None, list[Any]]:
 def list_listings(
     *, q: str = "", source: str = "", scope: str = "", region: str = "", brand: str = "", sort: str = "score", show_hidden: bool = False,
     favorites: bool = False, verdict: str = "", min_price: int | None = None,
-    max_price: int | None = None, limit: int = 300, discarded: bool = False, stage: str = "", dropped: bool = False,
+    max_price: int | None = None, limit: int = 300, discarded: bool = False, stage: str = "", dropped: bool = False, hardware: bool = False,
 ) -> list[dict]:
-    where, args = [f"NOT ({IS_GUITAR})" if discarded else IS_GUITAR], []
+    where, args = [IS_HARDWARE if hardware else f"NOT ({IS_GUITAR}) AND NOT ({IS_HARDWARE})" if discarded else IS_GUITAR], []
     if not show_hidden:
         where.append("hidden=0")
         if not (discarded or favorites or stage):
@@ -1375,7 +1393,7 @@ def stats(scope: str = "") -> dict:
         pending = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND ai_stale=1 AND hidden=0 AND {NOT_SOLD}{extra}").fetchone()[0]
         deals = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} AND json_extract(ai,'$.verdict') IN ('ganga','muy_buena') AND ai_score>=60").fetchone()[0]
         favs = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND favorite=1{extra}").fetchone()[0]
-        discarded = c.execute(f"SELECT COUNT(*) FROM listings WHERE NOT ({IS_GUITAR}) AND hidden=0{extra}").fetchone()[0]
+        discarded = c.execute(f"SELECT COUNT(*) FROM listings WHERE NOT ({IS_GUITAR}) AND NOT ({IS_HARDWARE}) AND hidden=0{extra}").fetchone()[0]
         dropped = c.execute(f"SELECT COUNT(*) FROM listings WHERE {IS_GUITAR} AND hidden=0 AND {NOT_SOLD}{extra} AND {DROPPED}").fetchone()[0]
         tracking = c.execute(f"SELECT COUNT(*) FROM listings WHERE stage IS NOT NULL AND hidden=0{extra}").fetchone()[0]
         if scope in ("international", "import"):

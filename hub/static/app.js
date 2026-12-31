@@ -1,4 +1,4 @@
-import { TABS, MAIN, GROUPS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, MAIN, GROUPS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, isHardware, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -56,6 +56,7 @@ const state = {
   detailCache: new Map(),
   noteDrafts: new Map(),
   rawRows: [],
+  hardware: [], // Floyds y pastillas: llegan en la misma lista y se ven solo en su pestaña
   visibleRows: [],
   gridRows: [],
   gridShown: 0,
@@ -648,7 +649,7 @@ const PRICE_KEYS = ["ganga", "muy_buena", "buena", "precio_justo", "cara", "sosp
 const pricesOn = () => new Set((state.filters.verdict || "").split(",").filter(Boolean));
 function renderPriceChips() {
   const box = $("#price-chips"), on = pricesOn();
-  box.classList.toggle("hidden", Boolean(state.filters.discarded));
+  box.classList.toggle("hidden", Boolean(state.filters.discarded) || hwTab());
   const rows = brandRows(applyClientFilters(state.rawRows, { ...state.filters, verdict: "", sort: "new" }, state.market));
   const chips = PRICE_KEYS.map((key) => {
     const n = tabCount(rows.filter((l) => priceVerdict(l) === key), state.tab, groupTwins());
@@ -738,7 +739,14 @@ function groupTwins() {
   return state.dedupe && !state.filters.q;
 }
 
+const hwTab = () => state.tab === "hardware" && !state.filters.discarded;
+const hardwareRows = () => {
+  const f = state.filters;
+  return applyClientFilters(state.hardware, { ...f, verdict: "", sort: f.sort === "score" ? "new" : f.sort }, state.market);
+};
+
 function visible() {
+  if (hwTab()) return hardwareRows();
   return rankedRows(brandRows(), state.tab, state.filters, groupTwins());
 }
 
@@ -765,7 +773,7 @@ function renderTabs() {
     button.tabIndex = on || ((off || !MAIN.includes(state.tab)) && button === nav.firstElementChild) ? 0 : -1;
     button.classList.toggle("on", on);
     button.setAttribute("aria-selected", String(on));
-    const count = off ? "" : String(tabCount(base, key, groupTwins()));
+    const count = off ? "" : String(key === "hardware" ? hardwareRows().length : tabCount(base, key, groupTwins()));
     if (button.lastElementChild.textContent !== count) button.lastElementChild.textContent = count;
   }
   if (!off) $("#grid").setAttribute("aria-label", TABS[state.tab][0]);
@@ -881,8 +889,9 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const changed = query !== rankingQuery;
   rankingQuery = query;
   const paint = (rows) => {
-    state.rawRows = rows;
-    state.listings = applyClientFilters(rows, state.filters, scope);
+    state.rawRows = rows.filter((l) => !isHardware(l));
+    state.hardware = rows.filter(isHardware);
+    state.listings = applyClientFilters(state.rawRows, state.filters, scope);
     renderDeals();
   };
   const base = state.baseListings[scope];
@@ -1226,6 +1235,7 @@ function twinBadge(l) {
   return `<span class="badge twin" title="${twins.length} aviso${twins.length === 1 ? "" : "s"} repetido${twins.length === 1 ? "" : "s"} de esta misma guitarra">⇄ +${twins.length} repetido${twins.length === 1 ? "" : "s"}</span>`;
 }
 
+const hwKind = (l) => (/floyd|edge|kahler|tr[eé]molo|puente/i.test(l.title) && !/c[aá]psula|pastilla|pickup|humbucker/i.test(l.title) ? "Floyd" : "Pastillas");
 function cardHTML(l) {
   const [cls, name] = SRC[l.source] || ["", l.source];
   const ai = l.ai;
@@ -1249,13 +1259,13 @@ function cardHTML(l) {
         <button class="icon-btn" data-act="hide" title="${l.hidden ? "Recuperar" : "Descartar"}">${l.hidden ? "👁" : "✕"}</button>
       </div>
       ${l.favorite ? `<span class="fav-dot">★</span>` : ""}
-      <div class="score">${ring(l.ai_score)}</div>
+      ${isHardware(l) ? "" : `<div class="score">${ring(l.ai_score)}</div>`}
     </div>
     <div class="card-body">
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.hidden ? `<span class="stage sold">Descartada${DISCARD[l.hidden_why] ? ` · ${DISCARD[l.hidden_why]}` : ""}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
-      ${ai ? `<div class="chip-row">${levelChip(l)}${verdictChip(l)}${dealChip(l)}${worthChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
+      ${ai ? `<div class="chip-row">${levelChip(l)}${verdictChip(l)}${dealChip(l)}${worthChip(l)}${unseenChip(l)}</div>` : isHardware(l) ? `<div class="chip-row"><span class="level-chip">${hwKind(l)}</span></div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
@@ -1329,7 +1339,11 @@ function renderGrid() {
   if (rows.length) return empty.classList.add("hidden");
   empty.classList.remove("hidden");
   const anyFilter = Object.entries(state.filters).some(([k, v]) => k !== "sort" && v);
-  const brand = state.filters.brand;
+  if (hwTab() && !anyFilter) {
+    empty.innerHTML = `<div class="big">🔩</div><h3>Aún no hay Floyds ni pastillas</h3><p>Van a aparecer aquí a medida que salgan en las búsquedas.</p>`;
+    return;
+  }
+  const brand = hwTab() ? "" : state.filters.brand;
   const brandTotal = brandRows().length;
   if (brand && state.listings.length) {
     empty.innerHTML = `<div class="big">🎸</div><h3>Nada de ${esc(brand)} en esta pestaña</h3>
@@ -1366,13 +1380,14 @@ function renderGrid() {
 const DISCARD = { no_interesa: "Ya no me interesa", vendido: "Se vendió", no_resulto: "No resultó el trato" };
 
 async function toggleListing(id, field, why = null) {
-  const l = state.listings.find((x) => x.id === id) || state.current;
+  const l = [...state.listings, ...state.hardware].find((x) => x.id === id) || state.current;
   const updated = await api(`/api/listings/${encodeURIComponent(id)}`, { method: "PATCH", body: { [field]: !l[field], ...(why ? { hidden_why: why } : {}) } });
   Object.assign(l, updated);
   syncBaseListingPatch(updated, { removeIfHidden: field === "hidden" });
   if (state.current?.id === id) { state.current = { ...state.current, ...updated }; renderModal(); }
   if (field === "hidden" && updated.hidden && !state.filters.hidden) {
     state.listings = state.listings.filter((x) => x.id !== id);
+    state.hardware = state.hardware.filter((x) => x.id !== id);
     toast("Descartada. La recuperas marcando «Ocultos» en los filtros.");
   }
   if (state.filters.favorites || state.filters.stage || state.filters.hidden) {

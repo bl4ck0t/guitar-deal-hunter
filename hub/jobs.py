@@ -1354,7 +1354,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         try:
             # Solo entra lo que por el título es guitarra: pianos y baterías no llegan ni a la base ni a la IA.
             seen = fb.recent(settings=settings, is_known=_known_cards("facebook"))
-            items = [i for i in seen if relevance.classify(i["title"]) == relevance.GUITAR]
+            items = [i for i in seen if relevance.classify(i["title"]) in (relevance.GUITAR, relevance.HARDWARE)]
             known = db.known_external_ids("facebook")
             unclear += [i for i in seen if i not in items and i["external_id"] not in known]
             new = sum(1 for i in items if db.upsert_listing(i)[1])
@@ -1381,6 +1381,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
 
     # 1) El portero rescata las que tienen un título raro. Puntaje rápido con la tarjeta: en un minuto ya hay ranking y se sabe cuáles vale la pena abrir.
     try_claude(lambda: portero.run(log, unclear), "rescued")
+    try_claude(lambda: portero.clean(log), "cleaned")
     try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
 
     # 2) Detalle de los que faltan, primero los mejores, y verificación rotativa de precios y vendidos (0 cuota IA).

@@ -28,8 +28,9 @@ class CatalogTest(unittest.TestCase):
         ai = {"at": "2026-12-31T05", "llm": "Claude · Opus 5.6", "verified": True, "analysis": "Texto"}
         done = lambda **k: catalogo._deep({"ai": {**ai, **k}}, "2026-12-31T04", "opus")
         self.assertTrue(done())
-        for change in ({"at": "2026-12-31T03"}, {"llm": "ChatGPT · luna"}, {"analysis_old": True}, {"analysis": ""}, {"verified": False}):
+        for change in ({"at": "2026-12-31T03"}, {"llm": "ChatGPT · luna"}, {"analysis": ""}, {"verified": False}):
             self.assertFalse(done(**change), change)
+        self.assertTrue(done(analysis_old=True))  # el texto que quedó atrás se reescribe aparte, sin quitarle el turno a las que faltan
         self.assertTrue(catalogo._scored({"ai": {"verified": True}}, "z", "light"))  # el light no rehace lo ya visto con fotos
 
     def test_waits_for_the_quota_and_keeps_a_weekly_reserve(self):
@@ -65,6 +66,7 @@ class CatalogTest(unittest.TestCase):
             for l in part:
                 l["ai"].update(verified=True, at="z", llm="Claude · Opus 5.6")
 
+        self.enterContext(patch.object(catalogo.portero, "clean"))
         jobs_ = Mock(rank_pending=ranked, verify_listings=looked, explain_one=lambda i, **_: rows[i]["ai"].update(analysis="Texto"))
         team = Mock(guarded=lambda fn, *_: fn)
         with patch.object(catalogo, "_rows", lambda: list(rows.values())), patch.object(catalogo, "_models", return_value=0), patch.object(db, "get_listing", rows.get):

@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 GUITAR, BASS, ACOUSTIC, GEAR, OTHER = "guitarra", "bajo", "acustica", "equipo", "otro"
+HARDWARE = "hardware"  # lo único suelto que interesa: Floyds y pastillas de guitarra
 
 _BASS = re.compile(
     r"\b(?:bajo|bjo|bass|bajos|sting\s?ray|bongo|sadowsky|spector|precision (?:american|deluxe|player|standard))\b|\bsoun?d?gear\b|\b(?:gsr|srx|srh|srf|btb|tmb)\s?-?\d+|\bsr\s?-?\d{3,4}\b")
@@ -64,6 +65,20 @@ _SELLS_BASS = re.compile(r"\b(?:vend[oe]|permuto|remato|ofrezco|venta de)\s+(?:(
 _WANTED = re.compile(r"(?:busco|se busca|compro|buscando)\b")
 
 
+# Floyds y pastillas sueltos. Lo que se nombra antes manda: «Jackson RR EMG» es una guitarra, «Cápsulas EMG de Jackson» son pastillas.
+_PARTS = re.compile(r"\b(?:floyd|lo[ -]?pro edge|edge (?:pro|zero|iii)|kahler|capsulas?|pastillas?|pickups?|humbuckers?|dimarzio|di marzio|seymour|duncan|emg|fishman|bare ?knuckle)\b")
+_NOT_PARTS = re.compile(r"\b(?:bajo|bass|spb|contrabajo|p ?bass|jazz bass|acusticas?|electroacusticas?|microfonos?|tornillos?|pernos?|calibrador\w*|entonador\w*|herramientas?|soporte|cables?|pedal(?:es)?|"
+                        r"cuerpos?|mastil|clavijeros?|clavijas?|amplificador\w*|preamp|partes|repuestos|accesorios|afinador)\b")
+
+
+def _hardware(t: str) -> bool:
+    part = _PARTS.search(t)
+    if not part or _NOT_PARTS.search(t):
+        return False
+    before = t[:part.start()]
+    return not _NOUN.search(before) and (not _BRAND.search(before) or bool(re.match(r"(?:vendo )?(?:puente|tremolo|sistema)\b", t)))
+
+
 def normalize(text: str | None) -> str:
     t = unicodedata.normalize("NFKD", (text or "").lower())
     return re.sub(r"\s+", " ", "".join(c for c in t if not unicodedata.combining(c)))
@@ -88,7 +103,7 @@ def doubtful(title: str | None, price: int | None, kind: str) -> str | None:
     """¿Puede ser una guitarra lo que el filtro no dejó pasar? "abrir" si el título no alcanza para saberlo y hay que leer el aviso,
     "preguntar" si dice algo que las reglas no conocen, None si no hay duda. Un precio real de menos de $40.000 o de auto dice por sí solo que no es."""
     t = normalize(title)
-    if kind == GUITAR or price and price >= 1000 and not _MADE_UP.fullmatch(str(price)) and not CHEAP <= price <= DEAR:
+    if kind in (GUITAR, HARDWARE) or price and price >= 1000 and not _MADE_UP.fullmatch(str(price)) and not CHEAP <= price <= DEAR:
         return None
     if kind == OTHER:
         if _VEHICLE.search(t) or _WANTED.match(t) or _INSTRUMENT.search(t):
@@ -116,6 +131,8 @@ def classify(title: str | None, description: str | None = None) -> str:
         return OTHER
     if _WANTED.match(t):  # aviso de alguien que busca, no que vende
         return OTHER
+    if _hardware(t):
+        return HARDWARE
     if (other := _INSTRUMENT.search(t)) and (not noun or other.start() < noun.start()) and not _EXTRA.search(t[:other.start()]):
         return OTHER  # las marcas de guitarra también hacen mandolinas y ukeleles
     gear = _GEAR.search(t)

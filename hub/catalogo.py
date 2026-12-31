@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import config, db, mejoras, ranker, scoring, tasacion, vara
+from . import config, db, mejoras, portero, ranker, scoring, tasacion, vara
 
 KEY = "_catalogo"
 MODES = {"light": "Catálogo light", "opus": "Catálogo pesado · Opus 5.6", "astra": "Catálogo pesado · Astra"}
@@ -45,8 +45,13 @@ def _scored(l: dict, since: str, mode: str = "") -> bool:
 
 
 def _deep(l: dict, since: str, mode: str) -> bool:
+    """Ya pasó por todo en esta vuelta. Que después se mueva su precio y el texto quede atrás no la devuelve a la fila: eso se reescribe aparte."""
     ai = l.get("ai") or {}
-    return bool(ai.get("verified") and _scored(l, since, mode) and ai.get("analysis") and not ai.get("analysis_old"))
+    return bool(ai.get("verified") and _scored(l, since, mode) and ai.get("analysis"))
+
+
+def _texted(l: dict) -> bool:
+    return not (l.get("ai") or {}).get("analysis_old")
 
 
 def status() -> dict:
@@ -158,7 +163,8 @@ def _models(log, limit: int) -> int:
 
 def _study(log, rows: list[dict], mode: str, since: str, done: dict, jobs, equipo) -> bool:
     """Ficha, fotos y análisis escrito de las siguientes."""
-    todo = [l for l in rows if not _deep(l, since, mode) and _tried[f"fondo:{l['id']}"] < 2][:GROUP]
+    left = [l for l in rows if _tried[f"fondo:{l['id']}"] < 2]
+    todo = [l for l in left if not _deep(l, since, mode)][:GROUP] + [l for l in left if _deep(l, since, mode) and not _texted(l)][:GROUP // 2]
     if not todo:
         return False
     log(f"{MODES[mode]}: {sum(_deep(l, since, mode) for l in rows)} de {len(rows)} ya tienen análisis a fondo; siguen {len(todo)}…")
@@ -170,7 +176,7 @@ def _study(log, rows: list[dict], mode: str, since: str, done: dict, jobs, equip
     def write(l: dict) -> None:
         jobs.check_cancel()
         now = db.get_listing(l["id"]) or {}
-        if (now.get("ai") or {}).get("verified") and not now.get("hidden") and not _deep(now, since, mode):
+        if (now.get("ai") or {}).get("verified") and not now.get("hidden") and not (_deep(now, since, mode) and _texted(now)):
             jobs.explain_one(l["id"], force=True, lean=True)
 
     ranker.parallel(equipo.guarded(write, log, "Análisis"), todo, 4)
@@ -180,6 +186,7 @@ def _study(log, rows: list[dict], mode: str, since: str, done: dict, jobs, equip
 
 def _step(log, mode: str, since: str, done: dict, jobs, equipo) -> str:
     """El siguiente pedazo: "sigue", "descansa" (terminó una tanda del resto) o "" si no queda nada."""
+    portero.clean(log, 5000)  # primero, que no quede nada que no sea guitarra: así no gasta en lo que sobra
     rows = _rows()
     if mode == "light":
         if _score(log, rows, 160, mode, since, done, jobs):

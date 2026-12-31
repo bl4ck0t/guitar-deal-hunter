@@ -600,6 +600,7 @@ def _sync(log: Callable[[str], None], radar_only: bool = False, destination: tup
         listings = db.list_listings(scope=scope, limit=5000, show_hidden=True)
         # Lo que dejó de ser una guitarra (lo corregiste tú, o se vio en sus fotos) viaja una vez más: si no, seguiría en la lista del celular.
         listings += [l for l in db.list_listings(scope=scope, limit=5000, show_hidden=True, discarded=True) if l["id"] in have]
+        listings += db.list_listings(scope=scope, limit=5000, show_hidden=True, hardware=True)
         fichas_map = {k: v for k, v in db.get_fichas().items() if k != "_portero"}
         if radar_only:
             listings = [l for l in listings if l["source"] in ("facebook", "mercadolibre")]

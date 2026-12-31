@@ -73,9 +73,36 @@ def run(log: Callable[[str], None], cards: Iterable[dict] = ()) -> int:
                     continue
                 x = db.upsert_listing(x)[0]
             db.set_gate(x["id"], word)
-            found += word == "si"
+            found += word in ("si", "hardware")
             opening += word == "abrir"
     if rejected:
         db.save_ficha(MEMORY, {"no": [*turned, *rejected][-600:]})
     log(f"  {found} eran guitarras eléctricas" + (f"; {opening} se abrirán para ver qué son." if opening else "."))
     return found
+
+
+def clean(log: Callable[[str], None], limit: int = LOT * LOTS) -> int:
+    """Confirma, una vez por aviso, que lo guardado sea una guitarra eléctrica o hardware. Lo demás (clases, cuerdas, juguetes…) sale de las listas.
+    Ante la duda se queda. Devuelve cuántos salieron."""
+    todo = [x for x in db.unchecked() if _failed[x["id"]] < 2][:limit]
+    if not todo:
+        return 0
+    log(f"Portero: confirmando que {len(todo)} avisos sean guitarras, Floyds o pastillas…")
+    settings, count = db.get_settings(), Counter()
+
+    def one(lot: list[dict]) -> None:
+        try:
+            said = ranker.gate(lot, settings)
+        except ranker.ClaudeError:
+            _failed.update(x["id"] for x in lot)
+            raise
+        for x, word in zip(lot, said):
+            if word is None:
+                _failed[x["id"]] += 1
+                continue
+            db.set_gate(x["id"], "duda" if word == "abrir" else word)
+            count[word] += 1
+
+    ranker.parallel(one, [todo[k:k + LOT] for k in range(0, len(todo), LOT)], 4)
+    log(f"  {count['no']} no eran guitarras y salieron de las listas; {count['hardware']} son hardware.")
+    return count["no"]

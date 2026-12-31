@@ -2376,13 +2376,13 @@ async function loadCatalog() {
   const s = await api("/api/catalog"), live = ["andando", "pausa"].includes(s.estado);
   const back = s.vuelve ? ` Sigue solo el ${new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}.` : "";
   $("#catalog-status").textContent = !s.modo ? "Vuelve a analizar todas las guitarras."
-    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.puntuadas} de ${s.total} con puntaje${s.modo === "light" ? "" : `, ${s.a_fondo} con análisis a fondo`}. ${s.motivo || ""}${back}`;
+    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? "" : `Importantes: ${s.importantes_listas} de ${s.importantes_total} completas. `}En total, ${s.puntuadas} de ${s.total} con puntaje${s.modo === "light" ? "" : `, ${s.a_fondo} con análisis a fondo`}. ${s.motivo || ""}${back}`;
   $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live);
 }
 const CATALOG_ASK = {
   light: "Vuelve a puntuar todas las guitarras con los modelos de siempre. ¿Partir?",
-  opus: "Analiza TODAS las guitarras con Opus 5.6. Usa mucha cuota de tu plan de Claude y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
-  astra: "Analiza TODAS las guitarras con Astra. Usa mucha cuota de tu plan de ChatGPT y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+  opus: "Analiza con Opus 5.6: primero las importantes completas, después el resto de a poco. Usa mucha cuota de tu plan de Claude y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+  astra: "Analiza con Astra: primero las importantes completas, después el resto de a poco. Usa mucha cuota de tu plan de ChatGPT y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
 };
 
 async function startJob(path, body = {}) {

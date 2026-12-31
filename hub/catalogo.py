@@ -1,7 +1,8 @@
 """Actualizar el catálogo completo con un solo modelo, para que todas las guitarras queden medidas con la misma mano.
 
 Light: cada agente con su modelo de siempre. Pesado: todos con el mejor (Opus 5.6 o Astra), pensando al máximo y sin mezclar proveedores.
-Primero pasa todo el catálogo por el puntaje, el nivel, los precios y los upgrades; después, de la mejor a la peor, fotos y análisis a fondo una por una.
+El pesado hace primero las importantes (tus favoritas y las de 60 puntos o más) completas: puntaje, nivel, precios, upgrades, fotos y análisis escrito.
+El resto va después de a poco, en tandas chicas con descanso entre una y otra, de la mejor a la peor.
 Cada avance queda guardado en el aviso: si se corta la app o se acaba la cuota, sigue solo desde donde quedó. Trabaja por turnos para no frenar las búsquedas.
 """
 from __future__ import annotations
@@ -14,9 +15,11 @@ from . import config, db, mejoras, ranker, scoring, tasacion, vara
 
 KEY = "_catalogo"
 MODES = {"light": "Catálogo light", "opus": "Catálogo pesado · Opus 5.6", "astra": "Catálogo pesado · Astra"}
-BY = {"opus": "Opus 5.6", "astra": "astra"}  # cómo firma cada modelo lo que puntúa
 TURN = 20 * 60  # después de esto deja pasar a las búsquedas que toquen y retoma
 GROUP = 8
+TOP = 60  # desde este puntaje es importante
+SOME, REST = 40, 3600  # cada tanda del resto: cuántas puntúa, y cuánto descansa después
+MODELS = 200  # modelos por tanda, los más prometedores primero
 _tried: Counter = Counter()  # lo que no resultó en esta sesión: no se insiste para siempre
 
 
@@ -38,7 +41,7 @@ def _rows() -> list[dict]:
 def _scored(l: dict, since: str, mode: str = "") -> bool:
     """Puntuada en esta vuelta y, en el pesado, por ese modelo: lo que el piloto puntúe entremedio con otro no cuenta."""
     ai = l.get("ai") or {}
-    return (ai.get("at") or "") >= since and BY.get(mode, "") in str(ai.get("llm") or "") or mode == "light" and bool(ai.get("verified"))
+    return (ai.get("at") or "") >= since and ranker.SIGNS.get(mode, "") in str(ai.get("llm") or "") or mode == "light" and bool(ai.get("verified"))
 
 
 def _deep(l: dict, since: str, mode: str) -> bool:
@@ -51,7 +54,8 @@ def status() -> dict:
     if not s.get("modo"):
         return {"modo": None}
     rows, since, mode = _rows(), s["desde"], s["modo"]
-    return {**s, "nombre": MODES[s["modo"]], "total": len(rows), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
+    top = [l for l in rows if _important(l)]
+    return {**s, "nombre": MODES[mode], "importantes_total": len(top), "importantes_listas": sum(_deep(l, since, mode) for l in top), "total": len(rows), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
 
 
 def begin(mode: str) -> None:
@@ -61,7 +65,7 @@ def begin(mode: str) -> None:
     if s.get("modo") == mode and s.get("estado") in ("pausa", "detenido", "andando"):
         _set(estado="andando", vuelve=0, motivo="")
     else:
-        _set(modo=mode, desde=db.now(), estado="andando", vuelve=0, motivo="", modelos=False)
+        _set(modo=mode, desde=db.now(), estado="andando", vuelve=0, motivo="", modelos=False, importantes=False)
 
 
 def stop() -> None:
@@ -109,7 +113,12 @@ def run(log) -> dict:
                 log("Turno terminado: dejo pasar a las búsquedas y retomo.")
                 return done
             try:
-                if not _step(log, mode, since, done, jobs, equipo):
+                went = _step(log, mode, since, done, jobs, equipo)
+                if went == "descansa":
+                    _pause("Terminó una tanda; las que faltan van de a poco.", time.time() + REST)
+                    log("Tanda lista. Descanso una hora y sigo.")
+                    return done
+                if not went:
                     _set(estado="listo", motivo="", termino=db.now())
                     log(f"✓ {MODES[mode]}: todo el catálogo quedó al día.")
                     return done
@@ -126,34 +135,31 @@ def run(log) -> dict:
                 time.sleep(65)
 
 
-def _step(log, mode: str, since: str, done: dict, jobs, equipo) -> bool:
-    """El siguiente pedazo de trabajo, o False si no queda nada."""
-    rows = _rows()
-    left = [l for l in rows if not _scored(l, since, mode) and _tried[l["id"]] < 2]
-    # 1) Puntaje. Lo ya evaluado con sus fotos no vuelve al filtro por texto: en el pesado se rehace entero en el paso 3.
-    if plain := [l for l in left if not (l.get("ai") or {}).get("verified")][:160]:
-        log(f"{MODES[mode]}: puntuando {len(plain)} de {len(left)} que faltan…")
-        for l in plain:
-            _tried[l["id"]] += 1
-        done["puntuadas"] += jobs.rank_pending(log, [l["id"] for l in plain])["ranked"]
-        return True
-    # 2) Cada modelo: nivel, precios y upgrades.
-    if not state().get("modelos"):
-        for table in (vara, tasacion, mejoras):
-            table._missed.clear()
-        vara.run(log, 5000, force=True)
-        tasacion.run(log, 5000)
-        mejoras.run(log, 5000)
-        _set(modelos=True)
-        return True
-    if mode == "light":
+def _important(l: dict) -> bool:
+    return bool(l.get("favorite") or l.get("stage")) or (l.get("ai_score") or 0) >= TOP
+
+
+def _score(log, rows: list[dict], size: int, mode: str, since: str, done: dict, jobs) -> bool:
+    """Lo ya evaluado con sus fotos no vuelve al filtro por texto: en el pesado se rehace entero al analizarlo a fondo."""
+    left = [l for l in rows if not _scored(l, since, mode) and _tried[l["id"]] < 2 and not (l.get("ai") or {}).get("verified")]
+    if not (part := left[:size]):
         return False
-    # 3) Una por una: ficha, fotos y análisis escrito.
+    log(f"{MODES[mode]}: puntuando {len(part)} de {len(left)} que faltan…")
+    for l in part:
+        _tried[l["id"]] += 1
+    done["puntuadas"] += jobs.rank_pending(log, [l["id"] for l in part])["ranked"]
+    return True
+
+
+def _models(log, limit: int) -> int:
+    """Nivel, precios y upgrades de los modelos que falten, los más prometedores primero."""
+    return vara.run(log, limit, force=True) + tasacion.run(log, limit) + mejoras.run(log, limit)
+
+
+def _study(log, rows: list[dict], mode: str, since: str, done: dict, jobs, equipo) -> bool:
+    """Ficha, fotos y análisis escrito de las siguientes."""
     todo = [l for l in rows if not _deep(l, since, mode) and _tried[f"fondo:{l['id']}"] < 2][:GROUP]
     if not todo:
-        for table in (vara, tasacion, mejoras):  # modelos que recién se descubrieron al ver las fotos
-            table.run(log, 5000)
-        equipo.decide(log, "local")
         return False
     log(f"{MODES[mode]}: {sum(_deep(l, since, mode) for l in rows)} de {len(rows)} ya tienen análisis a fondo; siguen {len(todo)}…")
     for l in todo:
@@ -170,3 +176,33 @@ def _step(log, mode: str, since: str, done: dict, jobs, equipo) -> bool:
     ranker.parallel(equipo.guarded(write, log, "Análisis"), todo, 4)
     done["a_fondo"] += sum(_deep(db.get_listing(l["id"]) or {}, since, mode) for l in todo)
     return True
+
+
+def _step(log, mode: str, since: str, done: dict, jobs, equipo) -> str:
+    """El siguiente pedazo: "sigue", "descansa" (terminó una tanda del resto) o "" si no queda nada."""
+    rows = _rows()
+    if mode == "light":
+        if _score(log, rows, 160, mode, since, done, jobs):
+            return "sigue"
+        _models(log, 5000)
+        return ""
+    top = [l for l in rows if _important(l)]
+    if _score(log, top, 160, mode, since, done, jobs):
+        return "sigue"
+    if not state().get("modelos"):
+        for table in (vara, tasacion, mejoras):
+            table._missed.clear()
+        _models(log, MODELS)
+        _set(modelos=True)
+        return "sigue"
+    if _study(log, top, mode, since, done, jobs, equipo):
+        return "sigue"
+    if not state().get("importantes"):
+        _models(log, MODELS)  # modelos que recién se descubrieron al ver las fotos
+        equipo.decide(log, "local")
+        _set(importantes=True)
+        log("✓ Las importantes quedaron completas. El resto va de a poco.")
+        return "descansa"
+    worked = _score(log, rows, SOME, mode, since, done, jobs)
+    worked = bool(_models(log, MODELS)) or worked
+    return "descansa" if _study(log, _rows(), mode, since, done, jobs, equipo) or worked else ""

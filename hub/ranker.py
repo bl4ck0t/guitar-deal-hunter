@@ -1102,6 +1102,7 @@ PLAN = {
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
 # Catálogo pesado: mientras corre, todos los agentes usan este único modelo, pensando al máximo. Un solo proveedor, para que quede parejo.
+SIGNS = {"opus": "Opus 5.6", "astra": "astra"}  # cómo firma cada uno lo que hace
 HEAVY = {"opus": ("claude", "claude-opus-5-6"), "astra": ("gpt", "astra")}
 NAMES = {"claude-opus-5-6": "Opus 5.6"}
 _heavy: dict = {}
@@ -1110,15 +1111,16 @@ _heavy: dict = {}
 @contextmanager
 def heavy(mode: str | None, since: str = ""):
     """`since`: lo que cada agente dejó guardado antes de esa hora se hace de nuevo."""
-    _heavy.update(step=HEAVY.get(mode or ""), since=since)
+    _heavy.update(step=HEAVY.get(mode or ""), since=since, sign=SIGNS.get(mode or "", ""))
     try:
         yield
     finally:
         _heavy.clear()
 
 
-def redo_since() -> str:
-    return _heavy.get("since") or ""
+def outdated(entry: dict) -> bool:
+    """¿Hay que hacerlo de nuevo en este catálogo? Sí, si es de antes o si lo hizo otro modelo (el piloto trabaja entremedio con los suyos)."""
+    return str(entry.get("at") or "") < (_heavy.get("since") or "") or (_heavy.get("sign") or "") not in str(entry.get("por") or "")
 
 
 LOW = 15  # con menos % de ChatGPT, ese resto queda para lo que pidas tú: lo masivo pasa a Gemini y lo de fondo espera

@@ -18,10 +18,11 @@ class CatalogTest(unittest.TestCase):
         cfg = {"llm_provider": "smart", "chatgpt_enabled": True}
         with ranker.heavy("opus", "2026-01-01"):
             self.assertEqual({tuple(ranker._steps(t, cfg)) for t in ranker.PLAN}, {(("claude", "claude-opus-5-6"),)})
-            self.assertEqual(ranker.redo_since(), "2026-01-01")
+            mine = {"at": "2026-02", "por": "Claude · Opus 5.6"}
+            self.assertEqual([ranker.outdated(x) for x in (mine, {**mine, "at": "2025"}, {**mine, "por": "ChatGPT · gpt-6.3-astra"})], [False, True, True])
         with ranker.heavy(None, "x"):  # light: cada agente con el suyo
             self.assertEqual(ranker._steps("quick", cfg)[0], ("gpt", "luna"))
-        self.assertEqual((ranker._steps("vara", cfg)[0], ranker.redo_since()), (("gpt", "astra"), ""))
+        self.assertEqual((ranker._steps("vara", cfg)[0], ranker.outdated({})), (("gpt", "astra"), False))
 
     def test_what_counts_as_done(self):
         ai = {"at": "2026-12-31T05", "llm": "Claude · Opus 5.6", "verified": True, "analysis": "Texto"}
@@ -44,10 +45,38 @@ class CatalogTest(unittest.TestCase):
         ranker._claude_limits.clear()
         self.saved["vuelve"] = 1
         self.assertTrue(catalogo.resume_due())
-        with patch.object(catalogo, "_step", side_effect=[True, False]):
+        with patch.object(catalogo, "_step", side_effect=["sigue", ""]):
             catalogo.run(Mock())
         self.assertEqual((self.saved["estado"], self.saved["desde"]), ("listo", since))  # siguió, no partió de nuevo
         self.assertFalse(catalogo.resume_due())
+
+    def test_important_ones_go_first_and_the_rest_in_small_batches(self):
+        rows = {i: {"id": i, "ai_score": s, "ai": {}, "favorite": f} for i, s, f in [("fav", 20, 1), ("top", 80, 0), *[(f"r{n}", 30, 0) for n in range(100)]]}
+        made = []
+
+        def ranked(_log, ids):
+            made.append(("puntaje", len(ids), "fav" in ids))
+            for i in ids:
+                rows[i]["ai"] = {"at": "z", "llm": "Claude · Opus 5.6"}
+            return {"ranked": len(ids)}
+
+        def looked(_log, part, lean):
+            made.append(("fotos", len(part), any(l["id"] == "fav" for l in part)))
+            for l in part:
+                l["ai"].update(verified=True, at="z", llm="Claude · Opus 5.6")
+
+        jobs_ = Mock(rank_pending=ranked, verify_listings=looked, explain_one=lambda i, **_: rows[i]["ai"].update(analysis="Texto"))
+        team = Mock(guarded=lambda fn, *_: fn)
+        with patch.object(catalogo, "_rows", lambda: list(rows.values())), patch.object(catalogo, "_models", return_value=0), patch.object(db, "get_listing", rows.get):
+            go = lambda: catalogo._step(Mock(), "opus", "a", {"puntuadas": 0, "a_fondo": 0}, jobs_, team)
+            self.assertEqual([go() for _ in range(4)], ["sigue", "sigue", "sigue", "descansa"])
+            self.assertEqual(made, [("puntaje", 2, True), ("fotos", 2, True)])  # solo las importantes, y completas
+            self.assertEqual(go(), "descansa")
+            self.assertEqual(made[2:], [("puntaje", catalogo.SOME, False), ("fotos", catalogo.GROUP, False)])
+            turns = 0
+            while go():
+                turns += 1
+            self.assertEqual((turns, all(catalogo._deep(l, "a", "opus") for l in rows.values())), (12, True))
 
     def test_stopping_does_not_come_back_by_itself(self):
         catalogo.begin("astra")

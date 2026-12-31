@@ -56,7 +56,7 @@ def exercise(browser, width, height):
     api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
                                 buyer_profile="", trade_max_clp=3340000, autopilot=True)
     api["/api/models"] = {}
-    api["/api/catalog"] = {"modo": "opus", "estado": "pausa", "nombre": "Catálogo pesado · Opus 5.6", "total": 9, "puntuadas": 7, "a_fondo": 2, "vuelve": 1798707600, "motivo": "Se acabó la cuota."}
+    api["/api/catalog"] = {"modo": "opus", "estado": "pausa", "nombre": "Catálogo pesado · Opus 5.6", "total": 9, "puntuadas": 7, "a_fondo": 2, "importantes_total": 3, "importantes_listas": 1, "vuelve": 1798707600, "motivo": "Se acabó la cuota."}
     api["/api/market-study"] = {}
     api["/api/analysis-status"] = {"per_day": 12, "used": 3, "left": 9, "why": "", "paused": False, "pending": 40,
                                    "looks": {"per_day": 48, "used": 24, "left": 24, "why": "", "paused": False, "pending": 79},
@@ -249,7 +249,7 @@ def exercise(browser, width, height):
         assert page.locator("#catalog").is_visible() == (not mobile)
         if not mobile:
             activate("#catalog > summary")
-            page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('7 de 9 con puntaje, 2 con análisis')")
+            page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('Importantes: 1 de 3 completas. En total, 7 de 9 con puntaje, 2 con análisis')")
             assert page.locator("#catalog [data-catalog=parar]").is_visible()
             if SHOTS:
                 page.screenshot(path=f"{SHOTS}/catalogo.png")

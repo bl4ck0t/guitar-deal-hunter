@@ -166,7 +166,7 @@ def pending(settings: dict) -> list[tuple[str, list[dict], dict | None]]:
     out = []
     for k, group in groups.items():
         entry, sheet = done.get(k), sheets.get(k)
-        if entry and entry.get("p") == now and str(entry.get("at") or "") >= ranker.redo_since() and (entry.get("f") or not (sheet or {}).get("ok")) or _missed.get(k, 0) > 1:
+        if entry and entry.get("p") == now and not ranker.outdated(entry) and (entry.get("f") or not (sheet or {}).get("ok")) or _missed.get(k, 0) > 1:
             continue
         out.append((k, group, sheet))
     return sorted(out, key=lambda x: (-max(scoring.raw(l) for l in x[1]), x[0]))

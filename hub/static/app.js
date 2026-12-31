@@ -1636,7 +1636,7 @@ function dealHTML(l) {
 // Es del modelo como sale de fábrica: si este aviso ya trae cambios, el comprador lo descuenta.
 function upgradeHTML(l) {
   const u = upgrade(l);
-  return u ? `<section class="deal-box"><h4>Con un par de upgrades</h4><span class="reach in">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>
+  return u ? `<section class="deal-box"><h4>${u.cambios > 1 ? "Con dos upgrades" : "Con un solo upgrade"}</h4><span class="reach in">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>
     <p>${esc(upText(u))} <span class="muted">Estimado para el modelo de fábrica: revisa si esta ya trae algo cambiado.</span></p></section>` : "";
 }
 

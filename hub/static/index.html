@@ -114,6 +114,16 @@
             <button type="button" role="tab" aria-selected="false" data-market="international">🌎 Internacional <b id="count-international"></b></button>
           </div>
           <button type="button" id="btn-sync-freshness" class="btn sm" title="Revisa precios y retira vendidos/eliminados en rotación sin gastar cuota IA">↻ Revisar vigentes</button>
+          <details class="action-more hidden" id="catalog">
+            <summary class="btn sm" title="Vuelve a analizar todas las guitarras con IA">✦ Catálogo</summary>
+            <div class="action-menu">
+              <p id="catalog-status" class="muted" role="status"></p>
+              <button type="button" data-catalog="light" title="Cada agente con su modelo de siempre: puntaje, nivel, precios y upgrades">Light · rápido y barato</button>
+              <button type="button" data-catalog="opus" title="Todos los agentes con Opus 5.6, más fotos y análisis escrito de cada guitarra">Pesado · Opus 5.6</button>
+              <button type="button" data-catalog="astra" title="Todos los agentes con Astra, más fotos y análisis escrito de cada guitarra">Pesado · Astra (ChatGPT)</button>
+              <button type="button" data-catalog="parar" class="hidden">Detener</button>
+            </div>
+          </details>
           <button type="button" id="btn-ml-top" class="btn sm hidden" title="Abre Mercado Libre en una ventana de la app: guarda avisos y precios de cada página que recorres">↻ Mercado Libre</button>
           <button type="button" id="btn-goto-imports" class="btn sm hidden" data-goto="imports">＋ Buscar / importar afuera</button>
         </div>

@@ -56,6 +56,7 @@ def exercise(browser, width, height):
     api["/api/settings"].update(llm_provider="google_hybrid", prefer_claude_via_google=True,
                                 buyer_profile="", trade_max_clp=3340000, autopilot=True)
     api["/api/models"] = {}
+    api["/api/catalog"] = {"modo": "opus", "estado": "pausa", "nombre": "Catálogo pesado · Opus 5.6", "total": 9, "puntuadas": 7, "a_fondo": 2, "vuelve": 1798707600, "motivo": "Se acabó la cuota."}
     api["/api/market-study"] = {}
     api["/api/analysis-status"] = {"per_day": 12, "used": 3, "left": 9, "why": "", "paused": False, "pending": 40,
                                    "looks": {"per_day": 48, "used": 24, "left": 24, "why": "", "paused": False, "pending": 79},
@@ -242,6 +243,18 @@ def exercise(browser, width, height):
         page.select_option("#rank-more", key)
         assert page.locator("#rank-tabs .on").count() == 0 and page.input_value("#rank-more") == key
 
+    def check_catalog():
+        """El nivel va en cada tarjeta, y el botón de catálogo solo está en el PC."""
+        assert page.locator("[data-id=fb-1] .level-chip").first.inner_text() == "Nivel 8"
+        assert page.locator("#catalog").is_visible() == (not mobile)
+        if not mobile:
+            activate("#catalog > summary")
+            page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('7 de 9 con puntaje, 2 con análisis')")
+            assert page.locator("#catalog [data-catalog=parar]").is_visible()
+            if SHOTS:
+                page.screenshot(path=f"{SHOTS}/catalogo.png")
+            activate("#catalog > summary")
+
     def check_scout():
         choose("descubrir")
         assert page.locator("#grid .card").count() == 1 and page.locator("#scout-run").is_visible()
@@ -288,6 +301,7 @@ def exercise(browser, width, height):
         assert page.locator(".tab[data-view=international]").is_hidden()
         check_width()
         check_mobile_search()
+        check_catalog()
         check_scout()
         check_prices()
         page.evaluate("document.querySelector('[data-tab=para_mi]').focus()")

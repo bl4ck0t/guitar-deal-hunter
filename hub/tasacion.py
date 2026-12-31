@@ -68,7 +68,7 @@ def pending() -> list[tuple[str, list[dict], dict | None]]:
     out = []
     for k, group in groups.items():
         entry, known = done.get(k), bool((sheets.get(k) or {}).get("ok"))
-        if entry and entry.get("v") == VERSION and entry.get("at", "") > since and (entry.get("f") or not known) or _missed.get(k, 0) > 1:
+        if entry and entry.get("v") == VERSION and entry.get("at", "") > max(since, ranker.redo_since()) and (entry.get("f") or not known) or _missed.get(k, 0) > 1:
             continue
         out.append((k, group, sheets.get(k)))
     return sorted(out, key=lambda x: (-max(scoring.raw(l) for l in x[1]), x[0]))

@@ -378,6 +378,12 @@ const upTab = () => state.tab === "mejorables" && !state.filters.discarded;
 const UP_SHORT = { "Con pastillas": "Pastillas", "Con pastillas y trastes nuevos": "+ trastes nuevos", "Su máximo potencial": "Máximo" };
 const upSteps = (l, u) => `<div class="up-steps"><span>Hoy trae ${esc(u.trae)}</span>
   ${u.steps.map((s) => `<div title="${esc(s.what)}"><span>${esc(UP_SHORT[s.name])}</span><b>${Math.round(s.score)}</b></div>`).join("")}</div>`;
+// El nivel de la guitarra en todas las tarjetas. En «Precio/calidad» ya sale, comparado con lo normal.
+function levelChip(l) {
+  const niv = l.ai?.level?.niv ?? l.ai?.parts?.niv;
+  if (!niv || (state.tab === "calidad" && !state.filters.discarded && worth(l))) return "";
+  return `<span class="level-chip" title="Qué tan buena es la guitarra, de 0 a 10, sin mirar el precio ni si te sirve">Nivel ${lvl(niv)}</span>`;
+}
 function worthChip(l) {
   const u = upTab() ? upgrade(l) : null;
   if (u) return `<span class="reach in" title="Puntaje de hoy y en su máximo potencial. Nivel ${lvl(u.niv)} → ${lvl(u.tope)}">Potencial: ${Math.round(l.ai_score)} → ${Math.round(u.steps.at(-1).score)}</span>`;
@@ -480,6 +486,7 @@ function paintMarketButtons() {
   $("#btn-ml-top").classList.toggle("hidden", !state.desktop || abroad);
   $("#btn-goto-imports").classList.toggle("hidden", !state.internationalEnabled || !abroad);
   $("#btn-sync-freshness")?.classList.toggle("hidden", state.cloud);
+  $("#catalog").classList.toggle("hidden", state.cloud || abroad);
 }
 
 function syncMarketChrome() {
@@ -1180,7 +1187,7 @@ const podHTML = (l, tag) => `
       <span class="pod-rank">${esc(tag)}</span>
       <div class="pod-photo"><div class="noimg">🎸</div>${l.photos?.[0] ? framed(l.photos[0]) : ""}</div>
       <div class="pod-body">
-        <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}${worthChip(l)}</div>
+        <div class="pod-head">${ring(l.ai_score)}${levelChip(l)}${dealChip(l)}${worthChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
         <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
         ${upTab() && upgrade(l) ? upSteps(l, upgrade(l)) : ""}
@@ -1248,7 +1255,7 @@ function cardHTML(l) {
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.hidden ? `<span class="stage sold">Descartada${DISCARD[l.hidden_why] ? ` · ${DISCARD[l.hidden_why]}` : ""}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
-      ${ai ? `<div class="chip-row">${verdictChip(l)}${dealChip(l)}${worthChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
+      ${ai ? `<div class="chip-row">${levelChip(l)}${verdictChip(l)}${dealChip(l)}${worthChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">
@@ -2364,6 +2371,20 @@ async function pollJob() {
   }
 }
 
+// Catálogo completo: el pesado puede tomar días y sigue solo cuando vuelve la cuota.
+async function loadCatalog() {
+  const s = await api("/api/catalog"), live = ["andando", "pausa"].includes(s.estado);
+  const back = s.vuelve ? ` Sigue solo el ${new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}.` : "";
+  $("#catalog-status").textContent = !s.modo ? "Vuelve a analizar todas las guitarras."
+    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.puntuadas} de ${s.total} con puntaje${s.modo === "light" ? "" : `, ${s.a_fondo} con análisis a fondo`}. ${s.motivo || ""}${back}`;
+  $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live);
+}
+const CATALOG_ASK = {
+  light: "Vuelve a puntuar todas las guitarras con los modelos de siempre. ¿Partir?",
+  opus: "Analiza TODAS las guitarras con Opus 5.6. Usa mucha cuota de tu plan de Claude y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+  astra: "Analiza TODAS las guitarras con Astra. Usa mucha cuota de tu plan de ChatGPT y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+};
+
 async function startJob(path, body = {}) {
   try {
     await api(path, { method: "POST", body });
@@ -2814,6 +2835,13 @@ function bind() {
   });
   $("#btn-ml").addEventListener("click", () => openMl());
   $("#btn-ml-top").addEventListener("click", () => openMl());
+  $("#catalog").addEventListener("toggle", (e) => { if (e.target.open) loadCatalog().catch((x) => toast(x.message, true)); });
+  $("#catalog").addEventListener("click", async (e) => {
+    const mode = e.target.closest("[data-catalog]")?.dataset.catalog;
+    if (!mode || (CATALOG_ASK[mode] && !confirm(CATALOG_ASK[mode]))) return;
+    $("#catalog").open = false;
+    await startJob("/api/catalog", { modo: mode });
+  });
   $("#search-list").addEventListener("click", (e) => {
     const link = e.target.closest('a[href^="https://listado.mercadolibre.cl/"]');
     if (!link || !state.desktop) return;

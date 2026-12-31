@@ -613,6 +613,8 @@ button.stat:hover, .stat.active { border-color: rgba(138, 180, 248, 0.5); backgr
 .rank-tabs b:empty { display: none; }
 .rank-bar .rank-tabs { flex: 0 1 auto; }
 .rank-bar { justify-content: flex-start; }
+.level-chip { flex: none; padding: 3px 9px; border-radius: 8px; background: rgba(138,180,248,.16); color: #b9d0ff; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+#catalog-status { margin: 0; padding: 6px 10px; max-width: 260px; font-size: 12px; line-height: 1.4; }
 .rank-more { flex: none; }
 .brand-picker { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .brand-select {

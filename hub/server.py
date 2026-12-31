@@ -760,7 +760,35 @@ def export_csv(scope: Literal["", "local", "international", "import"] = "", bran
 # ------------------------------------------------------------------ jobs
 @app.post("/api/job/cancel")
 def cancel_job() -> dict:
+    if (jobs.current() or {}).get("kind") == "catalogo" and jobs.busy():
+        jobs.catalogo.stop()  # detenerla es no seguir: si no, el piloto la retomaría
     return {"cancelled": jobs.cancel()}
+
+
+class CatalogBody(BaseModel):
+    modo: Literal["light", "opus", "astra", "parar"]
+
+
+@app.get("/api/catalog")
+def catalog_status() -> dict:
+    return jobs.catalogo.status()
+
+
+@app.post("/api/catalog")
+def catalog(body: CatalogBody) -> dict:
+    """Pasa todo el catálogo por la IA. En pausa sigue solo; «parar» lo deja donde va."""
+    if config.IS_CLOUD:
+        raise HTTPException(400, "El catálogo se actualiza en tu PC y luego se sincroniza aquí.")
+    if body.modo == "parar":
+        jobs.catalogo.stop()
+        if (jobs.current() or {}).get("kind") == "catalogo":
+            jobs.cancel()
+        return jobs.catalogo.status()
+    if jobs.busy():
+        raise HTTPException(409, "Ya hay una tarea en curso.")
+    jobs.catalogo.begin(body.modo)
+    _start("catalogo", jobs.catalogo.MODES[body.modo], jobs.catalogo.run)
+    return jobs.catalogo.status()
 
 
 class VerifyTopBody(BaseModel):

@@ -120,7 +120,7 @@ def pending(settings: dict) -> list[tuple[str, list[dict], dict | None]]:
     out = []
     for k, group in groups.items():
         entry, sheet = known.get(k), sheets.get(k)
-        if entry and entry.get("v") == VERSION and (entry.get("f") or not (sheet or {}).get("ok")) or _missed.get(k, 0) > 1:
+        if entry and entry.get("v") == VERSION and str(entry.get("at") or "") >= ranker.redo_since() and (entry.get("f") or not (sheet or {}).get("ok")) or _missed.get(k, 0) > 1:
             continue
         out.append((k, group, sheet))
     return sorted(out, key=lambda x: (-max(scoring.raw(l) for l in x[1]), x[0]))
@@ -135,7 +135,7 @@ def unread(settings: dict) -> list[tuple[dict, dict, dict | None]]:
         entry, ai = known.get(key_of.get(l["id"]) or ""), l.get("ai") or {}
         if entry and entry["base"] >= 7 and ai.get("parts") and scoring.raw(l) >= MIN_SCORE and not l.get("hidden") and not (l.get("attributes") or {}).get("Vendido") \
                 and scoring.FAKE_PRICE <= (l.get("price") or 0) and (not reach or l["price"] <= reach) and _level([l]) <= LEVELS[1] \
-                and (read_.get(l["id"]) or {}).get("h") != _sign(l) and _missed.get(l["id"], 0) < 2:
+                and ((read_.get(l["id"]) or {}).get("h") != _sign(l) or str(read_[l["id"]].get("at") or "") < ranker.redo_since()) and _missed.get(l["id"], 0) < 2:
             out.append((l, entry, sheets.get(key_of[l["id"]])))
     return sorted(out, key=lambda x: (-scoring.raw(x[0]), x[0]["id"]))
 

@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import median
@@ -1100,6 +1101,26 @@ PLAN = {
     **dict.fromkeys(("tasar", "mejoras", "potencial"), ("astra", "opus")),
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
+# Catálogo pesado: mientras corre, todos los agentes usan este único modelo, pensando al máximo. Un solo proveedor, para que quede parejo.
+HEAVY = {"opus": ("claude", "claude-opus-5-6"), "astra": ("gpt", "astra")}
+NAMES = {"claude-opus-5-6": "Opus 5.6"}
+_heavy: dict = {}
+
+
+@contextmanager
+def heavy(mode: str | None, since: str = ""):
+    """`since`: lo que cada agente dejó guardado antes de esa hora se hace de nuevo."""
+    _heavy.update(step=HEAVY.get(mode or ""), since=since)
+    try:
+        yield
+    finally:
+        _heavy.clear()
+
+
+def redo_since() -> str:
+    return _heavy.get("since") or ""
+
+
 LOW = 15  # con menos % de ChatGPT, ese resto queda para lo que pidas tú: lo masivo pasa a Gemini y lo de fondo espera
 _codex_retry_at = _claude_retry_at = _gemini_retry_at = 0.0
 _claude_limits: dict[str, dict] = {}  # último aviso de cuota que entregó la propia CLI, por ventana
@@ -1130,6 +1151,8 @@ def _steps(task: str, cfg: dict, only: tuple[str, ...] = ()) -> list[tuple[str, 
     """Quién atiende, en orden: [(proveedor, modelo)]."""
     if task == "ping":  # «Probar Google»
         return [("gemini", "")]
+    if only_one := _heavy.get("step"):
+        return [only_one]
     gpt, claude = PLAN.get(task, ("sol", "sonnet"))
     steps = [("gemini", "")]
     if cfg.get("llm_provider") == "smart" and cfg.get("chatgpt_enabled") is True:
@@ -1198,6 +1221,8 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
                 on_text(remote["result"])
             return remote
 
+    if _heavy.get("step"):
+        effort, thinking, timeout = "high", True, max(timeout, 900)
     cfg = {} if config.IS_CLOUD else _router_settings()
     smart = cfg.get("llm_provider") == "smart"
     # En modo inteligente de escritorio, ninguna clave heredada puede sustituir la suscripción.
@@ -1245,7 +1270,7 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
         global _claude_retry_at
         if not claude_available():
             return None
-        _call_context.label = f"Claude · {alias.title()}"
+        _call_context.label = f"Claude · {NAMES.get(alias) or alias.title()}"
         emitted = False
 
         def emit(chunk: str) -> None:
@@ -1269,7 +1294,7 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
                     result = once(system, schema)
             else:
                 result = once(system, None)
-            return {**result, "_provider": "claude", "_model": f"Claude {alias.title()}"}
+            return {**result, "_provider": "claude", "_model": f"Claude {NAMES.get(alias) or alias.title()}"}
         except (ClaudeError, OSError, subprocess.SubprocessError) as exc:
             if stopping.is_set():
                 raise ClaudeError("Detenido.") from exc

@@ -1084,7 +1084,7 @@ _explain_locks: dict[str, threading.Lock] = {}
 explain_live: dict[str, str] = {}  # texto que la IA va escribiendo, para mostrarlo en vivo
 
 
-def explain_one(lid: str, force: bool = False) -> str:
+def explain_one(lid: str, force: bool = False, lean: bool = False) -> str:
     """Análisis desarrollado. Se escribe una vez y se reutiliza hasta que el aviso se vuelva a puntuar."""
     with _explain_dict_lock:
         lock = _explain_locks.setdefault(lid, threading.Lock())
@@ -1097,7 +1097,9 @@ def explain_one(lid: str, force: bool = False) -> str:
             return ai["analysis"]
         explain_live[lid] = ""
         try:  # primero los datos: sin eso el texto repetiría suposiciones
-            if ai.get("verified"):
+            if ai.get("verified") and lean:
+                pass  # recién evaluada: buscar su precio en internet se deja para las finalistas
+            elif ai.get("verified"):
                 fichas.ensure([row], db.get_settings(), lambda _msg: None)  # por si su precio aún no está comprobado
                 recompute()
                 row = db.get_listing(lid)
@@ -1454,6 +1456,8 @@ def scheduler_loop() -> None:
                     last_try = time.time()
                     last_freshness = time.time()
                     start("refresh", "Piloto automático", lambda log: refresh(log, overdue_searches(), recent=True))
+                elif catalogo.resume_due():
+                    start("catalogo", catalogo.MODES[catalogo.state()["modo"]], catalogo.run)
                 elif time.time() - last_freshness > 5400 and db.get_settings().get("autopilot") and (
                         db.listings_to_recheck("facebook", limit=1)
                         or (config.INTERNATIONAL_ENABLED and db.stale_reverb_listings(max_age_hours=6, limit=1))):
@@ -1486,4 +1490,4 @@ def start_scheduler() -> None:
     sync.start()
 
 
-from . import equipo  # noqa: E402  (al final: equipo también usa este módulo)
+from . import catalogo, equipo  # noqa: E402  (al final: equipo también usa este módulo)

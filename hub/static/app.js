@@ -1,4 +1,4 @@
-import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -369,6 +369,12 @@ function scoreColor(s) {
 function ring(score, lg = false) {
   if (score == null) return `<div class="ring none ${lg ? "lg" : ""}" title="Sin analizar"><b>—</b></div>`;
   return `<div class="ring ${lg ? "lg" : ""}" style="--p:${score};--c:${scoreColor(score)}" title="Puntaje IA"><b>${Math.round(score)}</b></div>`;
+}
+
+// Solo en su pestaña: por qué está ahí.
+function worthChip(l) {
+  const w = state.tab === "calidad" && !state.filters.discarded ? worth(l) : null;
+  return w ? `<span class="reach in" title="Nivel de la guitarra, de 0 a 10, frente al que se consigue normalmente por ${clp(l.price)}. El orden también cuenta su estado.">Nivel ${Math.round(w.level)} · lo normal es ${Math.round(w.usual)}</span>` : "";
 }
 
 // Sin confirmar: el aviso de Mercado Libre no ha vuelto a aparecer al recorrerlo.
@@ -1157,7 +1163,7 @@ const podHTML = (l, tag) => `
       <span class="pod-rank">${esc(tag)}</span>
       <div class="pod-photo"><div class="noimg">🎸</div>${l.photos?.[0] ? framed(l.photos[0]) : ""}</div>
       <div class="pod-body">
-        <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}</div>
+        <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}${worthChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
         <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
         <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
@@ -1224,7 +1230,7 @@ function cardHTML(l) {
       ${l.stage ? `<span class="stage">${esc(STAGE[l.stage] || l.stage)}</span>` : ""}
       ${l.hidden ? `<span class="stage sold">Descartada${DISCARD[l.hidden_why] ? ` · ${DISCARD[l.hidden_why]}` : ""}</span>` : ""}
       ${l.attributes?.Vendido ? `<span class="stage sold">Vendida</span>` : ""}
-      ${ai ? `<div class="chip-row">${verdictChip(l)}${dealChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
+      ${ai ? `<div class="chip-row">${verdictChip(l)}${dealChip(l)}${worthChip(l)}${unseenChip(l)}</div>` : `<span class="pending">Pendiente de análisis</span>${dealChip(l)}`}
       ${l.scout ? '<div class="scout-badge">' + esc(l.scout.reason) + '</div>' : ""}
       <div class="card-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
       <div class="price-row">

@@ -13,7 +13,7 @@ SHOTS = os.environ.get("GUITAR_HUB_SHOTS")  # carpeta opcional para mirar las ca
 LISTING = {
     "id": "fb-1", "source": "facebook", "title": "Ibanez RG5170B", "brand": "Ibanez",
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
-    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas»."}},
+    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas».", "niv": 8}},
     "description": "De prueba", "attributes": {}, "url": "#",
     "scout": {"priority": 50, "bargain": True, "reason": "Precio bajo y pistas en el aviso. Confirma el modelo."},
 }
@@ -292,7 +292,12 @@ def exercise(browser, width, height):
         assert page.locator("#rank-tabs [aria-selected=true]").count() == 1
         key("Home")
         key("ArrowRight")
+        assert page.evaluate("document.activeElement.dataset.tab") == "calidad"
+        assert shown() == ["fb-1"] and "Nivel 8 · lo normal es 6" in page.locator("#podium .pod").inner_text()
+        check_width()
+        key("ArrowRight")
         assert page.evaluate("document.activeElement.dataset.tab") == "gangas"
+        assert "lo normal es" not in page.locator("#podium").inner_text()
         assert shown() == ["fb-4", "fb-1"]
         assert page.locator("[data-tab=gangas] b").inner_text() == "2"
         activate("#podium .pod")

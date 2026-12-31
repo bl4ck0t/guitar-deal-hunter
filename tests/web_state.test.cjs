@@ -101,6 +101,18 @@ test("el orden es siempre el del puntaje; lo que te ofrecen no se salta Gangas, 
   assert.deepEqual(rowsInTab(rows, "nuevas", true), []);
 });
 
+test("precio/calidad premia el nivel frente a lo normal a ese precio, sin copias, caras ni dudosas", () => {
+  const row = (id, price, niv, ai = {}, extra = {}) => ({ ...listing, id, price, ...extra, ai: { verdict: "buena", fair_price_clp: price * 1.1, level: { niv }, parts: { est: 8, niv: 1 }, ...ai } });
+  const rows = [
+    row("normal", 1000000, 6), row("buena", 1000000, 8), row("mejor", 600000, 8), row("top", 2600000, 10),
+    row("copia", 300000, 10, { price_basis: { otra_version: true } }), row("cara", 600000, 8, { verdict: "cara" }), row("sin identificar", 400000, 8, { model: "RG (modelo por confirmar)" }),
+    row("sospechosamente barata", 600000, 8, { fair_price_clp: 1500000 }), row("no te sirve", 600000, 8, {}, { ai_score: 45 }),
+    row("maltratada", 1000000, 8, { parts: { est: 4 } }), row("abreviada", 650, 8), { ...trade, ai: { ...trade.ai, level: { niv: 10 } } }, listing,
+  ];
+  assert.deepEqual(ids(rankedRows(rows, "calidad", {}, true)), ["mejor", "top", "buena"]);
+  assert.equal(tabCount(rows, "calidad", true), 3);
+});
+
 test("a igual puntaje va primero la decisión final, luego la que pide menos plata", () => {
   const row = (id, pone, extra = {}) => ({ ...listing, id, ai: { ...listing.ai, decision: undefined, decided_rank: undefined, trato: { acepta: true, con: "Gibson", pone }, ...extra } });
   const rows = [row("cara", 700000), row("barata", 100000), row("elegida", 750000, { decided_rank: 2 }), { ...row("baja", 0), ai_score: 79 }];

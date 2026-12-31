@@ -44,8 +44,23 @@ function extendedRange(l) {
     || /\brg[a-z]*\d*7\d{2,3}[a-z]*\b(?=.*\b7\b)|\b(km-?7|c-?7|te-?7|sl7|ht\s?7|e-?8|c-?8|universe|uv\d{2,3}|rgaix7u?|rg1527|rg7\d{3}|rgd7\d{3}|az24027|m80m)\b/.test(t);
 }
 
+// Precio/calidad: cuánto nivel trae frente a lo que se consigue normalmente por esa plata, sea del modelo que sea.
+// «Lo normal» es la recta del nivel (0 a 10) según el precio, medida con 1.466 avisos de Chile el 30-dic-2026. Doblar el precio sube 1,25 el nivel.
+const usualLevel = (price) => Math.max(1, Math.min(10, 1.8 * Math.log(price) - 18.8));
+const WORTH_MIN = 1; // al menos un punto entero sobre lo normal
+function worth(l) {
+  const ai = l.ai, p = { ...ai?.parts, ...ai?.level }, fair = ai?.fair_price_clp;
+  if (!p.niv || !fair || !realPrice(l) || offered(l) || BAD.includes(ai.verdict) || ai.verdict === "cara") return null;
+  if (/confirmar|desconocid/i.test(ai.model || "")) return null; // sin saber cuál es, su nivel es una suposición
+  // Una copia o una versión dudosa hereda el nivel del modelo famoso; y a menos de la mitad de su valor, suele ser otra guitarra.
+  if (ai.price_basis?.otra_version || l.price < fair * 0.5) return null;
+  const usual = usualLevel(l.price);
+  return { level: p.niv, usual, edge: p.niv - usual + ((p.est ?? 8) - 8) * 0.3 - (p.riesgo || 0) * 0.15 };
+}
+
 const TABS = {
   para_mi: ["★ Mejores para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  calidad: ["Precio/calidad", "Te sirven (60 puntos o más) y traen más nivel de lo que se consigue normalmente por esa plata, sin pasarse de su precio justo. Primero la que más guitarra te da por peso.", (l) => l.ai_score >= 60 && (worth(l)?.edge ?? 0) >= WORTH_MIN],
   gangas: ["Bajo su valor", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
   descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
@@ -217,8 +232,12 @@ function rankedRows(base, tab, filters, group) {
     const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
     return rows.sort((a, b) => backed(a) - backed(b) || discount(b) - discount(a));
   }
+  if (tab === "calidad") {
+    const edge = new Map(rows.map((l) => [l, worth(l).edge]));
+    return rows.sort((a, b) => edge.get(b) - edge.get(a) || byScore(a, b));
+  }
   if (tab === "bajaron") return rows.sort((a, b) => lastDrop(b) - lastDrop(a) || byScore(a, b));
   return rows.sort(byScore);
 }
 
-export { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };
+export { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };

@@ -32,12 +32,14 @@ function matchesDeal(l, want, cash) {
   const fits = deal?.ofrecida ? !deal.piden : realPrice(l) && (deal ? !deal.falta : !cash || l.price <= cash);
   return (want === "alcanza" || acceptsTrade(l)) && (want === "acepta" || fits);
 }
+// El nombre sin lo que el vendedor busca a cambio: «permuto por una de 8 cuerdas» no la vuelve de 8.
+const nameOf = (l) => `${String(l.title || "").replace(/\b(permut|cambi|busco|por una)[^]*$/i, "")} ${l.ai?.model || ""} ${l.ai?.std_name || ""}`.toLowerCase();
 function extendedRange(l) {
   // Lo contado manda: tu corrección, y si no, las cuerdas que contaron los agentes en las fotos y la ficha.
   const counted = (l.seen?.revisado && l.seen.cuerdas) || l.ai?.seen?.cuerdas;
   if (counted) return counted >= 7;
   // Sin conteo: el modelo en el título manda; "busco una de 7" en la descripción no convierte a una de 6 en una de 7.
-  const t = `${l.title} ${l.ai?.model || ""}`.toLowerCase();
+  const t = nameOf(l);
   const own = (l.description || "").toLowerCase().slice(0, 160);
   const rx = /\b([789]|siete|ocho|nueve)[\s-]?(cuerdas|strings?)\b/;
   return rx.test(t) || (rx.test(own) && !/(permut|cambi|busco|parte de pago)[^.\n]{0,60}([789]|siete|ocho)/.test(own))
@@ -64,31 +66,66 @@ function worth(l) {
 }
 
 // Upgradeables: buena base, te alcanza, y solo con otras pastillas (hub/mejoras.py leyó el aviso y sabe cuáles trae hoy) sube de liga.
-// Solo las que llegan a nivel 7 o más. En el orden manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el total (MONEY);
+// Solo las que llegan a nivel 7 o más. Arriba las que terminan con más nivel en su última etapa razonable; si empatan, manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el total (MONEY);
 // el puntaje final pesa la mitad y tu primer rol tiene ventaja (FIRST).
 const UP = { base: 7, queda: 7, gana: 1, cal: 7, score: 50 };
+const SANE = [0.75, 1.5]; // un cambio que cuesta más que esta parte de la guitarra es un despropósito: solo pastillas, y con todo lo demás
 const GAIN = 3, MONEY = 6, FIRST = 10;
 const levelPoints = (n) => 45 * (n / 10) ** 1.5; // los mismos puntos que da el nivel en hub/scoring.py
 function upgrade(l) {
   const m = l.ai?.mejora, p = m?.trae && reliable(l);
-  if (!p || m.seguro < 2 || m.base < UP.base || m.queda < UP.queda || m.queda - p.niv < UP.gana || p.cal < UP.cal || (p.est ?? 8) < 6 || dealOf(l)?.falta) return null;
-  const total = l.price + m.costo, gain = levelPoints(m.queda) - levelPoints(p.niv), score = Math.min(100, l.ai_score + gain);
-  return { ...m, niv: p.niv, total, score, edge: score / 2 + GAIN * gain + MONEY * (m.queda - usualLevel(total)) + (m.primero ? FIRST : 0) };
+  if (!p || m.seguro < 2 || m.base < UP.base || m.queda < UP.queda || m.queda - p.niv < UP.gana || p.cal < UP.cal || (p.est ?? 8) < 6 || dealOf(l)?.falta || m.costo > l.price * SANE[0]) return null;
+  const total = l.price + m.costo, gain = levelPoints(m.queda) - levelPoints(p.niv);
+  const at = (queda) => Math.min(100, l.ai_score + levelPoints(queda) - levelPoints(p.niv)), score = at(m.queda);
+  // De a poco: solo pastillas, más trastes nuevos y todo lo que le falte. Cada etapa incluye la anterior.
+  const [frets, top] = m.etapas || [];
+  const steps = [["Con pastillas", m, m.que], frets && ["Con pastillas y trastes nuevos", frets, "Trastes de acero inoxidable"], top && ["Su máximo potencial", top, m.extra]]
+    .filter(Boolean).map(([name, s, what]) => ({ name, what, costo: s.costo, queda: s.queda, total: l.price + s.costo, score: at(s.queda) }));
+  if (top && !m.extra) steps.pop(); // si no le falta nada más, esa etapa repite la anterior
+  const sane = steps.filter((s, i) => !i || (s.costo <= l.price * SANE[1] && s.costo > steps[i - 1].costo)); // si no cuesta más, no le hacía falta
+  return { ...m, steps: sane, tope: sane.at(-1).queda, niv: p.niv, total, score, edge: score / 2 + GAIN * gain + MONEY * (m.queda - usualLevel(total)) + (m.primero ? FIRST : 0) };
+}
+
+// A qué rol tuyo pertenece cada guitarra. Una sola lista por guitarra: mandan las cuerdas, después la forma y al final el puente.
+const EIGHT = /\b([89]|ocho|nueve)[\s-]?(cuerdas|strings?)\b|\b(e-?8|c-?8|m80m|m8m|kx508\w*|rg[a-z]*8\d*[a-z]*(?=.*\b8\b)|rga8|rg8|rg2228\w*)\b/;
+const VEE = /\bflying[\s-]?v\b|\brhoads\b|\bking v\b|\brr-?\d*\w?\b|\bv-?\d{2,4}\b|\bv\d\.\d\w*|\barrow\b|\balexi\b|\brazorback v\b|\bjrv\w*/;
+const EXPLORER = /\bexplorer\b|\bdestroyer\b|\bdt[t]?-?\d{2,4}\w*|\brd\b|\bex-?\d{2,4}\b|\bsnakebyte\b/;
+const POINTY = /\bwarrior\b|\bkelly\b|\bwarlock\b|\bmockingbird\b|\brazorback\b|\bxiphos\b|\bbeast\b|\bstealth\b|\bm-?(ii|2)\b/;
+const LOCKING = /\bfloyd\b|\bedge\b|\blo-?pro\b|\bfr\b|\bofr\b|\bkahler\b/;
+const SUPERSTRAT = /\b(ibanez|jackson|esp|ltd|charvel|kramer|schecter|solar|dean|fernandes|b\.?c\.? ?rich)\b/;
+function role(l) {
+  if (l.ai?.verdict === "sospechosa") return "";
+  const name = `${l.brand || ""} ${nameOf(l)}`.toLowerCase();
+  const counted = (l.seen?.revisado && l.seen.cuerdas) || l.ai?.seen?.cuerdas;
+  if (extendedRange(l)) return (counted ? counted >= 8 : EIGHT.test(name)) ? "ocho" : "siete";
+  if (VEE.test(name)) return "uve";
+  if (EXPLORER.test(name)) return "explorer";
+  const bridge = (l.seen?.revisado && l.seen.puente) || l.ai?.seen?.puente || "";
+  if (POINTY.test(name) || (SUPERSTRAT.test(name) && (LOCKING.test(plain(l)) || /^tr[eé]molo|floyd/i.test(bridge)) && bridge !== "fijo")) return "thrasher";
+  return bridge !== "trémolo" && /^Para tu rol.*dropeado/i.test(l.ai?.level?.sirve || "") ? "dropeo" : "";
 }
 
 const TABS = {
-  para_mi: ["★ Mejores para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  para_mi: ["La más idónea para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
+  gangas: ["Las gangas", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
+  mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por lo que pagas.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
+  siete: ["Las de 7", "Guitarras de 7 cuerdas, de mayor a menor puntaje.", (l) => role(l) === "siete"],
+  thrasher: ["Las thrasher", "6 cuerdas con Floyd o Edge, o de forma puntuda, hechas para metal.", (l) => role(l) === "thrasher"],
+  uve: ["Las Flying V", "Flying V, Rhoads, King V y parecidas.", (l) => role(l) === "uve"],
+  ocho: ["Las de 8", "Guitarras de 8 cuerdas o más.", (l) => role(l) === "ocho"],
+  dropeo: ["Drop con puente fijo", "6 cuerdas de puente fijo que te sirven para tocar dropeado.", (l) => role(l) === "dropeo"],
+  explorer: ["Explorer, RD y Destroyer", "Las de forma Explorer, RD o Destroyer.", (l) => role(l) === "explorer"],
   calidad: ["Precio/calidad", "Te sirven (60 puntos o más) y traen más nivel de lo que se consigue normalmente por esa plata, sin pasarse de su precio justo. Primero la que más guitarra te da por peso.", (l) => l.ai_score >= 60 && (worth(l)?.edge ?? 0) >= WORTH_MIN],
-  mejorables: ["Upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que más suben por lo que pagas en total, con ventaja para lo que más buscas.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
-  gangas: ["Bajo su valor", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
-  descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
-  bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
-  siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
   permuta: ["Aceptan permuta", "El vendedor acepta permuta. Primero las de Marketplace, donde el cambio se hace en persona; al final las de Mercado Libre, que pueden estar en otra región.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
+  bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
   nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
+  descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
   todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
 };
+// A la vista solo lo más importante; tus roles y el resto van en el selector de al lado.
+const MAIN = ["para_mi", "gangas", "mejorables"];
+const GROUPS = { "Mis roles": ["siete", "thrasher", "uve", "ocho", "dropeo", "explorer"], "Otras listas": ["calidad", "permuta", "bajaron", "nuevas", "descubrir", "revisar", "todas"] };
 
 // El número de la tarjeta es siempre el orden de la lista. Si empatan: la decisión final, la que pide menos plata y la más nueva.
 const rank = (l) => l.ai?.decided_rank ?? 99;
@@ -252,8 +289,9 @@ function rankedRows(base, tab, filters, group) {
     return rows.sort((a, b) => backed(a) - backed(b) || discount(b) - discount(a));
   }
   if (tab === "calidad" || tab === "mejorables") {
-    const edge = new Map(rows.map((l) => [l, (tab === "calidad" ? worth : upgrade)(l).edge]));
-    return rows.sort((a, b) => edge.get(b) - edge.get(a) || byScore(a, b));
+    const by = new Map(rows.map((l) => [l, (tab === "calidad" ? worth : upgrade)(l)]));
+    const edge = new Map(rows.map((l) => [l, by.get(l).edge])), top = (l) => by.get(l).tope || 0; // upgradeables: arriba las que llegan más lejos
+    return rows.sort((a, b) => top(b) - top(a) || edge.get(b) - edge.get(a) || byScore(a, b));
   }
   if (tab === "permuta") {
     const far = (l) => Number(l.source === "mercadolibre");
@@ -263,4 +301,4 @@ function rankedRows(base, tab, filters, group) {
   return rows.sort(byScore);
 }
 
-export { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };
+export { TABS, MAIN, GROUPS, role, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, dedupeRows, countHiddenDuplicates, rowsInTab, tabCount, rankedRows, sellerRegion };

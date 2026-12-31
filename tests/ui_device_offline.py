@@ -13,7 +13,7 @@ SHOTS = os.environ.get("GUITAR_HUB_SHOTS")  # carpeta opcional para mirar las ca
 LISTING = {
     "id": "fb-1", "source": "facebook", "title": "Ibanez RG5170B", "brand": "Ibanez",
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
-    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas».", "niv": 8, "cal": 9}, "mejora": {"base": 8.5, "queda": 9, "costo": 300000, "seguro": 3, "que": "Fishman Fluence", "trae": "V7 y V8 de fábrica"}},
+    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas».", "niv": 8, "cal": 9}, "mejora": {"base": 8.5, "queda": 9, "costo": 300000, "seguro": 3, "que": "Fishman Fluence", "trae": "V7 y V8 de fábrica", "etapas": [{"queda": 9.3, "costo": 700000}, {"queda": 9.6, "costo": 1100000}], "extra": "Clavijas Gotoh y cejuela TUSQ"}},
     "description": "De prueba", "attributes": {}, "url": "#",
     "scout": {"priority": 50, "bargain": True, "reason": "Precio bajo y pistas en el aviso. Confirma el modelo."},
 }
@@ -238,8 +238,12 @@ def exercise(browser, width, height):
         assert requests == ["refresh", "cancel"]
         check_width()
 
+    def choose(key):
+        page.select_option("#rank-more", key)
+        assert page.locator("#rank-tabs .on").count() == 0 and page.input_value("#rank-more") == key
+
     def check_scout():
-        activate("[data-tab=descubrir]")
+        choose("descubrir")
         assert page.locator("#grid .card").count() == 1 and page.locator("#scout-run").is_visible()
         assert "Confirma el modelo" in page.locator("#grid .scout-badge").text_content()
         check_width()
@@ -256,12 +260,12 @@ def exercise(browser, width, height):
         assert page.locator("[data-price=muy_buena]").is_disabled()
         activate("[data-price=ganga]")
         assert shown() == ["fb-4"] and page.locator("[data-price=ganga]").get_attribute("aria-pressed") == "true"
-        assert page.locator("[data-tab=todas] b").inner_text() == "1", "las pestañas cuentan con el filtro puesto"
+        assert "(1)" in page.locator("#rank-more option[value=todas]").text_content(), "las pestañas cuentan con el filtro puesto"
         activate("[data-price=cara]")
         assert shown() == ["fb-3", "fb-4"], "se suman, en el mismo orden de siempre"
         assert n("buena") == "3", "el número de cada precio no depende de los otros precios marcados"
         check_width()
-        activate("[data-tab=permuta]")
+        choose("permuta")
         assert not shown() and "Ninguna con ese precio" in page.locator("#empty").inner_text()
         activate("#empty [data-price]")
         assert shown() == ["p-1"]
@@ -288,18 +292,29 @@ def exercise(browser, width, height):
         check_prices()
         page.evaluate("document.querySelector('[data-tab=para_mi]').focus()")
         key("End")
-        assert page.evaluate("document.activeElement.dataset.tab") == "todas"
+        assert page.evaluate("document.activeElement.dataset.tab") == "mejorables"
+        assert page.locator("#rank-tabs button").count() == 3
         assert page.locator("#rank-tabs [aria-selected=true]").count() == 1
-        key("Home")
-        key("ArrowRight")
-        assert page.evaluate("document.activeElement.dataset.tab") == "calidad"
+        choose("calidad")
+        if SHOTS:
+            page.wait_for_timeout(400)
+            page.screenshot(path=f"{SHOTS}/tabs-{width}.png")
         assert shown() == ["fb-1"] and "Nivel 8 · lo normal es 6" in page.locator("#podium .pod").inner_text()
         check_width()
-        key("ArrowRight")
-        assert page.evaluate("document.activeElement.dataset.tab") == "mejorables"
+        activate("[data-tab=mejorables]")
+        assert page.input_value("#rank-more") == ""
         assert shown() == ["fb-1"] and "Ponle: Fishman Fluence" in page.locator("#podium .pod").inner_text()
+        if SHOTS:
+            page.locator("#podium").screenshot(path=f"{SHOTS}/upgrades-{width}.png")
+            page.evaluate("document.querySelector('#podium .pod').click()")
+            wait_for("#modal:not(.hidden) .deal-box")
+            page.evaluate("[...document.querySelectorAll('#modal .deal-box')].at(-1).scrollIntoView()")
+            page.screenshot(path=f"{SHOTS}/upgrades-{width}-ficha.png")
+            key("Escape")
+        assert page.locator("#podium .up-steps div").count() == 3 and "Máximo" in page.locator("#podium .up-steps").inner_text()
         check_width()
-        key("ArrowRight")
+        page.evaluate("document.querySelector('[data-tab=mejorables]').focus()")
+        key("ArrowLeft")
         assert page.evaluate("document.activeElement.dataset.tab") == "gangas"
         assert "lo normal es" not in page.locator("#podium").inner_text()
         assert shown() == ["fb-4", "fb-1"]

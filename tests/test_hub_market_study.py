@@ -123,12 +123,18 @@ class MarketStudyTest(unittest.TestCase):
     def test_appraisal_lines(self):
         up = mejoras.read("0|7.5|6|7,5|1|$320.000|3|Fishman Fluence\n1|9|6|10|2|100000|2|EMG 81\n2|7|6|6|0|0|3|nada\nhola\n9|7|6|8|1|1|3|x", 3)
         self.assertEqual((up[0]["queda"], up[0]["costo"], up[0]["que"], "que" in up[2], len(up)), (7.5, 320_000, "Fishman Fluence", False, 3))
-        ads = mejoras.read_ads("0|Schecter Diamond de fábrica|A|5|7,5|$385.000|Nazgûl y Sentient\n1|Seymour Duncan Jazz y TB-4|A|6|8|300000|DiMarzio\n2|no se sabe|X|5|8|300000|EMG\n"
-                               "3|Duncan Designed HB-102 de fábrica|F|4|7|300000|EMG 81/85\n4|V7 y V8 de fábrica|F|8|9|300000|DiMarzio\n5|EMG-HZ de fábrica|F|5|7|300000|EMG 81/85", 6)
+        ads = mejoras.read_ads("0|Schecter Diamond de fábrica|A|5|7,5|$385.000|Nazgûl y Sentient|7,2|$735.000|10|1.000.000|Clavijas\n1|Seymour Duncan Jazz y TB-4|A|6|8|300000|DiMarzio|8|1|8|1|nada\n2|no se sabe|X|5|8|300000|EMG|8|1|8|1|nada\n"
+                               "3|Duncan Designed HB-102 de fábrica|F|4|7|300000|EMG 81/85|7|1|7|1|nada\n4|V7 y V8 de fábrica|F|8|9|300000|DiMarzio|8|1|8|1|nada\n5|EMG-HZ de fábrica|F|5|7|300000|EMG 81/85|7|600000|7|600000|nada", 6)
         self.assertEqual([i for i in ads if ads[i].get("que")], [0, 3, 5])  # unas pastillas buenas no se cambian, aunque el agente lo proponga
         row = {"title": "KM-7", "description": "Impecable", "ai": {}}
         ad = {**ads[0], "h": mejoras._sign(row)}
         self.assertEqual((mejoras.of(row, up[0], ad, 6)["queda"], mejoras.of(row, {**up[0], "base": 6}, ad, 6)["queda"]), (7.5, 7))  # la base manda
+        self.assertEqual(mejoras.of(row, up[0], ad, 6)["etapas"], [{"queda": 7.5, "costo": 735_000}, {"queda": 9.5, "costo": 1_000_000}])  # nunca baja, ni pasa del tope de su base
+        self.assertEqual(mejoras.read_ads("0|OEM|A|5|7|300000|Nazgûl|7|600000|8|900000|Floyd Rose Original", 1)[0]["extra"], "")  # el puente no se toca
+        for name in ("luthier", "potencial"):
+            text = ranker.skill(name)
+            self.assertTrue(text.startswith("Eres luthier") and "Responde SOLO una línea" in text, name)
+        self.assertEqual((ad["extra"], ads[5]["extra"]), ("Clavijas", ""))
         self.assertIsNone(mejoras.of({**row, "description": "Le puse EMG"}, up[0], ad, 6))  # el aviso cambió: hay que leerlo de nuevo
         self.assertIsNone(mejoras.of(row, up[0], None, 6)); self.assertIsNone(mejoras.of(row, up[0], ad, None))
         got = tasacion.read("0|1499|X|950|3\n1 | $2000 | E | 2600 | 2\n2|900|X|1000|3\nhola\n9|900|X|500|3\n3|999999|X|5|1", 5)

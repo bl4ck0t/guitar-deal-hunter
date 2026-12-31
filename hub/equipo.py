@@ -6,6 +6,7 @@ Cada agente hace una sola cosa y entrega un informe; ninguno es la verdad absolu
   filtro        (solo texto)         primer puntaje de todo lo nuevo                                               → ranker.rank_all
   vara          (solo nombres)       calce y nivel de cada modelo, todos con la misma escala                       → vara.py
   mejoras       (solo nombres)       qué cambiarle a cada modelo, cuánto cuesta y en qué nivel queda                    → mejoras.py
+  potencial     (el aviso entero)    qué trae hoy y cómo quedaría por etapas; instrucciones en skills/potencial.md      → mejoras.py
   vistazo       (un mosaico)         todas las fotos de un aviso juntas: qué guitarra es, cómo está y su portada    → revision.look
   cola          (sin IA)             ordena por importancia y reparte los análisis a fondo por día                 → cola.py
   observador    (fotos)              en las candidatas a finalista, anota lo que se ve sin saber el modelo          → ranker.observe

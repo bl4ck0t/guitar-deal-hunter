@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createDeviceCache } = require("../hub/static/device-cache.js");
-const { TABS, priceVerdict, applyClientFilters, matchesDeal, rankedRows, rowsInTab, tabCount, sellerRegion } = require("../hub/static/ranking.js");
+const { TABS, priceVerdict, applyClientFilters, matchesDeal, rankedRows, rowsInTab, tabCount, sellerRegion, upgrade, role, MAIN, GROUPS } = require("../hub/static/ranking.js");
 
 function fixture(request, onUnauthorized) {
   const entries = new Map();
@@ -121,6 +121,18 @@ test("upgradeables pide buena base, que mejore de verdad, que calce y que alcanc
     row("maltratada", 500000, {}, { parts: { est: 4 } }), row("sin estudiar", 500000, {}, { mejora: undefined }), listing];
   assert.deepEqual(ids(rankedRows(rows, "mejorables", {}, true)), ["salto", "barata", "normal"]);
   assert.equal(tabCount(rows, "mejorables", true), 3);
+  const staged = row("etapas", 500000, { etapas: [{ queda: 8, costo: 500000 }, { queda: 8.5, costo: 600000 }], extra: "Clavijas" });
+  assert.deepEqual(upgrade(staged).steps.map((s) => [s.name, s.total, Math.round(s.score)]), [["Con pastillas", 800000, 73], ["Con pastillas y trastes nuevos", 1000000, 76], ["Su máximo potencial", 1100000, 79]]);
+  staged.ai.mejora.etapas[0].costo = 300000; // ya trae buenos trastes
+  assert.deepEqual(upgrade(staged).steps.map((s) => s.name), ["Con pastillas", "Su máximo potencial"]);
+  staged.ai.mejora.etapas[0].costo = 500000;
+  staged.ai.mejora.etapas[1].costo = 900000; // cuesta casi el doble que la guitarra
+  assert.equal(upgrade(staged).steps.length, 2);
+  assert.equal(upgrade(row("despropósito", 350000)), null);
+  const far = row("llega lejos", 900000, { etapas: [{ queda: 8, costo: 500000 }, { queda: 9, costo: 600000 }], extra: "Clavijas" });
+  assert.deepEqual(ids(rankedRows([row("barata", 500000), far], "mejorables", {}, true)), ["llega lejos", "barata"]); // arriba la que termina con más nivel
+  staged.ai.mejora.extra = "";
+  assert.equal(upgrade(staged).steps.length, 2);
 });
 
 test("en permutas van primero las de Marketplace", () => {
@@ -180,7 +192,21 @@ test("el conteo revisado manda sobre texto ambiguo y deseos de permuta", () => {
     { ...listing, title: "Guitarra 7 cuerdas", seen: { revisado: true, cuerdas: 6 } },
     { ...trade, seen: { revisado: true, cuerdas: 8 } },
   ];
-  assert.deepEqual(ids(rowsInTab(rows, "siete", true)), ["p"]);
+  assert.deepEqual(ids(rowsInTab(rows, "ocho", true)), ["p"]);
+  assert.deepEqual(ids(rowsInTab(rows, "siete", true)), []);
+  const of = (title, ai = {}) => role({ title, ai });
+  assert.equal(of("Schecter C-7 7 cuerdas"), "siete");
+  assert.equal(of("Cort KX508MS 8 cuerdas"), "ocho");
+  assert.equal(of("Ibanez RG", { seen: { cuerdas: 8 } }), "ocho");
+  assert.equal(of("Jackson Rhoads RR3 Floyd Rose"), "uve");
+  assert.equal(of("Solar V1.6"), "uve");
+  assert.equal(of("Vendo o permuto baritono, permuto por una de 8 cuerdas"), "");
+  assert.equal(of("Gibson Explorer"), "explorer");
+  assert.equal(of("Ibanez RG550 puente Edge"), "thrasher");
+  assert.equal(of("ESP M-II"), "thrasher");
+  assert.equal(of("Fender Stratocaster", { seen: { puente: "trémolo" } }), "");
+  assert.equal(of("ESP LTD EC-1000", { seen: { puente: "fijo" }, level: { sirve: "Para tu rol «6 cuerdas para tocar dropeado»." } }), "dropeo");
+  assert.deepEqual([...MAIN, ...Object.values(GROUPS).flat()].sort(), Object.keys(TABS).sort()); // ninguna lista queda sin cómo abrirla
 });
 
 test("la búsqueda tolera tildes y el orden por precio deja montos ficticios al final", () => {

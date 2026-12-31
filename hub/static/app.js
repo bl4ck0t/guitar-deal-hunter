@@ -1,4 +1,4 @@
-import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, MAIN, GROUPS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -374,10 +374,13 @@ function ring(score, lg = false) {
 // Solo en su pestaña: por qué está ahí.
 const lvl = (n) => (Math.round(n * 2) / 2).toLocaleString("es-CL");
 const upTab = () => state.tab === "mejorables" && !state.filters.discarded;
-const upText = (u) => `${u.que}. Hoy trae ${u.trae}. Cuesta cerca de ${clp(u.costo)} y en total te queda en ${clp(u.total)}.`;
+// En la tarjeta van las etapas en corto; en la ficha, con lo que se le pone en cada una.
+const UP_SHORT = { "Con pastillas": "Pastillas", "Con pastillas y trastes nuevos": "+ trastes nuevos", "Su máximo potencial": "Máximo" };
+const upSteps = (l, u) => `<div class="up-steps"><span>Hoy trae ${esc(u.trae)}</span>
+  ${u.steps.map((s) => `<div title="${esc(s.what)}"><span>${esc(UP_SHORT[s.name])}</span><b>${Math.round(s.score)}</b><small>+ ${mil(s.costo)}</small></div>`).join("")}</div>`;
 function worthChip(l) {
   const u = upTab() ? upgrade(l) : null;
-  if (u) return `<span class="reach in" title="Puntaje que tendría con otras pastillas. Nivel ${lvl(u.niv)} → ${lvl(u.queda)}">Con pastillas: ${Math.round(l.ai_score)} → ${Math.round(u.score)}</span>`;
+  if (u) return `<span class="reach in" title="Puntaje de hoy y en su máximo potencial. Nivel ${lvl(u.niv)} → ${lvl(u.tope)}">Potencial: ${Math.round(l.ai_score)} → ${Math.round(u.steps.at(-1).score)}</span>`;
   const w = state.tab === "calidad" && !state.filters.discarded ? worth(l) : null;
   return w ? `<span class="reach in" title="Nivel de la guitarra, de 0 a 10, frente al que se consigue normalmente por ${clp(l.price)}. El orden también cuenta su estado.">Nivel ${Math.round(w.level)} · lo normal es ${Math.round(w.usual)}</span>` : "";
 }
@@ -738,7 +741,8 @@ function renderTabs() {
   const base = brandRows();
   const nav = $("#rank-tabs");
   if (!nav.childElementCount) {
-    for (const [key, [label]] of Object.entries(TABS)) {
+    for (const key of MAIN) {
+      const [label] = TABS[key];
       const button = document.createElement("button");
       button.type = "button";
       button.dataset.tab = key;
@@ -750,15 +754,22 @@ function renderTabs() {
   }
   for (const button of nav.children) {
     const key = button.dataset.tab;
-    button.hidden = key === "descubrir" && state.market !== "local";
     const on = !off && key === state.tab;
-    button.tabIndex = on || (off && button === nav.firstElementChild) ? 0 : -1;
+    button.tabIndex = on || ((off || !MAIN.includes(state.tab)) && button === nav.firstElementChild) ? 0 : -1;
     button.classList.toggle("on", on);
     button.setAttribute("aria-selected", String(on));
     const count = off ? "" : String(tabCount(base, key, groupTwins()));
     if (button.lastElementChild.textContent !== count) button.lastElementChild.textContent = count;
-    if (on) $("#grid").setAttribute("aria-label", TABS[key][0]);
   }
+  if (!off) $("#grid").setAttribute("aria-label", TABS[state.tab][0]);
+  const more = $("#rank-more"), other = !off && !MAIN.includes(state.tab);
+  if (document.activeElement !== more || more.value !== (other ? state.tab : "")) {
+    more.innerHTML = `<option value="">Mis roles y más</option>` + Object.entries(GROUPS).map(([name, keys]) => `<optgroup label="${name}">${keys
+      .filter((k) => k !== "descubrir" || state.market === "local")
+      .map((k) => `<option value="${k}">${esc(TABS[k][0])}${off ? "" : ` (${tabCount(base, k, groupTwins())})`}</option>`).join("")}</optgroup>`).join("");
+    more.value = other ? state.tab : "";
+  }
+  more.classList.toggle("on", other);
   if (off) $("#grid").setAttribute("aria-label", "Descartados");
   const selected = $(".on", nav);
   if (selected) {
@@ -1172,7 +1183,8 @@ const podHTML = (l, tag) => `
         <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}${worthChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
         <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
-        <div class="pod-why">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upText(upgrade(l)))}` : DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
+        ${upTab() && upgrade(l) ? upSteps(l, upgrade(l)) : ""}
+        <div class="pod-why">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upgrade(l).que)}` : DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
       </div>
     </article>`;
 
@@ -1254,7 +1266,8 @@ function cardHTML(l) {
         })() : ""}
         ${ai && DECISION[ai.decision] ? `<span class="ver ${DECISION[ai.decision][2]}" title="${esc(`${llmName(ai)}: ${ai.decision_why || ""}`)}">${DECISION[ai.decision][1]}${esc(DECISION[ai.decision][0])}</span>` : ai ? checkedChip(ai, l.ai_score || 0) : ""}
       </div>
-      ${ai ? `<div class="card-sum">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upText(upgrade(l)))}` : esc(gist(ai))}</div>` : ""}
+      ${ai && upTab() && upgrade(l) ? upSteps(l, upgrade(l)) : ""}
+      ${ai ? `<div class="card-sum">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upgrade(l).que)}` : esc(gist(ai))}</div>` : ""}
       <div class="card-foot"><span>${isInternational(l) ? "🌍" : "📍"} ${esc(l.location || "Sin ubicación")}</span><span>${timeAgo(l.posted_at || l.first_seen)}</span></div>
     </div>
   </article>`;
@@ -1636,8 +1649,9 @@ function dealHTML(l) {
 // Es del modelo como sale de fábrica: si este aviso ya trae cambios, el comprador lo descuenta.
 function upgradeHTML(l) {
   const u = upgrade(l);
-  return u ? `<section class="deal-box"><h4>Solo con otras pastillas</h4><span class="reach in">Puntaje ${Math.round(l.ai_score)} → ${Math.round(u.score)}</span>
-    <p>${esc(upText(u))} <span class="muted">Es una estimación: confirma con el vendedor qué pastillas trae.</span></p></section>` : "";
+  return u ? `<section class="deal-box"><h4>Upgrades de a poco</h4><span class="reach in">Hoy: ${Math.round(l.ai_score)} puntos</span>
+    <ul>${u.steps.map((s) => `<li><span><b>${esc(s.name)}</b><small>${esc(s.what)}</small></span><span><b>${Math.round(s.score)} puntos</b><small>+ ${clp(s.costo)} · total ${clp(s.total)}</small></span></li>`).join("")}</ul>
+    <p>Hoy trae ${esc(u.trae)}. <span class="muted">Cada etapa incluye la anterior. Es una estimación: confirma con el vendedor qué pastillas trae.</span></p></section>` : "";
 }
 
 function breakdownHTML(ai) {
@@ -2651,7 +2665,7 @@ async function loadModelLibrary() {
 }
 
 const AGENT_NAMES = {
-  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", mejoras: "Luthier (upgrades)", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", economist: "Economista", verify: "Evaluador con fotos",
+  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", mejoras: "Luthier (upgrades)", potencial: "Analista de potencial", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", economist: "Economista", verify: "Evaluador con fotos",
   count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
   ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
 };
@@ -3000,13 +3014,16 @@ function bind() {
     next.focus({ preventScroll: true });
     next.click();
   });
+  const openTab = (key) => {
+    state.tab = state.rankTabs[state.market] = key;
+    localStorage[`rankTab_${state.market}`] = key;
+    if (state.filters.discarded) { state.filters.discarded = $("#f-discarded").checked = false; loadDeals(); } else renderDeals();
+  };
   $("#rank-tabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-tab]");
-    if (!b) return;
-    state.tab = state.rankTabs[state.market] = b.dataset.tab;
-    localStorage[`rankTab_${state.market}`] = b.dataset.tab;
-    if (state.filters.discarded) { state.filters.discarded = $("#f-discarded").checked = false; loadDeals(); } else renderDeals();
+    if (b) openTab(b.dataset.tab);
   });
+  $("#rank-more").addEventListener("change", (e) => openTab(e.target.value || "para_mi"));
   $("#f-brand")?.addEventListener("change", (e) => {
     state.filters.brand = e.target.value;
     renderDeals();

@@ -9,6 +9,8 @@ Enrutamiento inteligente y eficiente por tarea:
 """
 from __future__ import annotations
 
+from functools import cache
+
 import base64
 import ipaddress
 import json
@@ -28,7 +30,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 
-from . import deal, relevance, revision, scoring
+from . import config, deal, relevance, revision, scoring
 from .config import LEGACY_MODEL_MAP
 from .photos import size as photo_size
 
@@ -1095,7 +1097,7 @@ PLAN = {
     **dict.fromkeys(("verify", "look", "explain", "identify", "ask", "reco", "count"), ("sol", "sonnet")),  # lo que juzga o se lee; contando cuerdas acierta más que terra y gasta igual
     "final": ("sol", "opus"),
     **dict.fromkeys(("price", "economist"), ("sol", "opus")),  # la plata es lo más sensible: ahí nunca va un modelo barato
-    **dict.fromkeys(("tasar", "mejoras"), ("astra", "opus")),
+    **dict.fromkeys(("tasar", "mejoras", "potencial"), ("astra", "opus")),
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
 LOW = 15  # con menos % de ChatGPT, ese resto queda para lo que pidas tú: lo masivo pasa a Gemini y lo de fondo espera
@@ -1442,6 +1444,12 @@ def _structured(result: dict) -> dict:
             except (ValueError, json.JSONDecodeError) as exc:
                 raise ClaudeError("La IA no devolvió JSON válido.") from exc
     return out
+
+
+@cache
+def skill(name: str) -> str:
+    """Instrucciones de un agente: hub/skills/<nombre>.md, sin su encabezado. Para cambiar lo que hace, se edita ese archivo."""
+    return re.sub(r"\A---\n.*?\n---\n", "", (config.ROOT / "skills" / f"{name}.md").read_text(encoding="utf-8").replace("\r\n", "\n"), flags=re.S).strip()
 
 
 def profile(settings: dict) -> str:

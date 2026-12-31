@@ -22,6 +22,7 @@ if (Test-Path -LiteralPath $pem) { $extra = @('--add-data', "$pem;.") }
     --paths $root `
     --add-data "$(Join-Path $root 'hub\static');hub\static" `
     --add-data "$native;hub\native" `
+    --add-data "$(Join-Path $root 'hub\skills');hub\skills" `
     --collect-submodules uvicorn `
     --hidden-import duckduckgo_search `
     --hidden-import bs4 `

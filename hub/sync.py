@@ -72,7 +72,8 @@ def _merge_price_history(a: list[dict], b: list[dict]) -> list[dict]:
 def _note_effect(ai: dict | None) -> dict | None:
     """Lo que tu nota cambió en la evaluación, tal como la entendió quien te respondió en el celular."""
     parts, before = (ai or {}).get("parts") or {}, (ai or {}).get("before_note")
-    return {"parts": {k: parts[k] for k in ("nota", "est", "sin_permuta", "descartada") if k in parts}, "before_note": {"est": before.get("est", 10)}} if before else None
+    return {"parts": {k: parts[k] for k in ("nota", "est", "sin_permuta", "descartada") if k in parts}, "before_note": {"est": before.get("est", 10)},
+            "confirmado": ai.get("confirmado") or {}} if before else None
 
 
 def _settled_trades() -> tuple[list[dict], dict[str, list]]:

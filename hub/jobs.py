@@ -153,6 +153,56 @@ def _names_guitar(title: str | None) -> bool:
     return bool(_NOUN.search(t) or _BRAND.search(t))
 
 
+# Lo que dejaron tus notas: ninguna evaluación nueva lo borra.
+FROM_NOTES = ("confirmado", "supuesto", "version", "notas_leidas", "releer")
+
+
+def _with_facts(ai: dict) -> dict:
+    """La marca, el modelo y el país que confirmaste mandan sobre los que ponga cualquier agente."""
+    said = ai.get("confirmado") or {}
+    return {**ai, **{field: said[k] for k, field in (("marca", "brand"), ("modelo", "model"), ("origen", "origin")) if said.get(k)}}
+
+
+def _confirm(row: dict, ai: dict, facts: dict) -> tuple[dict, dict | None]:
+    """Aplica a la evaluación los datos que afirmaste en tus notas. Devuelve la evaluación y lo visto en fotos ya corregido (None si no cambia).
+    Otra versión del mismo código, hecha en otro país, pasa a tener su propia ficha y sus propios precios."""
+    facts = {k: v for k, v in facts.items() if v}
+    if facts.get("modelo") and scoring.build_key(facts.get("marca") or ai.get("brand"), facts["modelo"]) == scoring.build_key(ai.get("brand"), ai.get("model")) \
+            and "modelo" not in (ai.get("confirmado") or {}):
+        facts.pop("modelo")  # el mismo modelo escrito de otra forma no es una corrección
+    ai = {**ai, "notas_leidas": 1}
+    if facts == (ai.get("confirmado") or {}):
+        return ai, None
+    if not facts:
+        return _forget_facts(row, ai)
+    seen, was = row.get("seen") or {}, ai.get("supuesto") or {"ai": {k: v for k, v in ai.items() if k not in FROM_NOTES}, "seen": row.get("seen")}
+    new = _with_facts({**{k: v for k, v in ai.items() if k not in (*DECISION, "key", "version", "revisiones", "questions_for_seller")}, "confirmado": facts, "supuesto": was})
+    if facts.get("origen"):
+        base = scoring.model_key(new)
+        sheet = (db.get_fichas([base]).get(base) if base else None) or {}
+        known = revision.countries(sheet.get("origen") if sheet.get("ok") and sheet.get("origen") else was["ai"].get("origin"))
+        mine = revision.countries(facts["origen"]) or {scoring._norm_ascii(facts["origen"]).strip()}
+        if known and known != mine:
+            new["version"] = re.sub(r"[^a-z]+", "-", scoring._norm_ascii(sorted(mine)[0])).strip("-")
+    if ai.get("verified"):
+        new.pop("verified")  # se evaluó suponiendo otra cosa
+        new["releer"] = True
+    _outdate(new)
+    hard = {k: facts[k] for k in ("cuerdas", "puente", "mastil") if facts.get(k)}
+    return new, {**seen, **hard, "revisado": 1, "por_ti": 1} if hard else None
+
+
+def _forget_facts(row: dict, ai: dict) -> tuple[dict, dict | None]:
+    """Borraste la nota que traía los datos: vuelve la evaluación que había antes de ella."""
+    if not (was := ai.get("supuesto")):
+        return ai, None
+    back = {**was["ai"], "notas_leidas": 1}
+    _outdate(back)
+    hard = {k: v for k, v in (ai.get("confirmado") or {}).items() if k in ("cuerdas", "puente", "mastil")}
+    now = row.get("seen") or {}
+    return back, (was.get("seen") or {}) if hard and all(now.get(k) == v for k, v in hard.items()) else None
+
+
 def _keep_note(listing: dict, old: dict, res: dict) -> dict:
     """Tu nota ya la interpretó el agente que te respondió: al evaluar de nuevo se mantiene su efecto, no se vuelve a interpretar."""
     was, before, new = old.get("parts") or {}, old.get("before_note"), res.get("parts")
@@ -174,6 +224,7 @@ def _save_ai(listing: dict, res: dict) -> None:
         # Si el título no nombra ninguna («2025 Ford Ranger»), Claude tiene razón y se descarta al tiro.
         res = {**res, "verdict": "sin_datos", "score": 25, "dijo_no_guitarra": True}
     old = listing.get("ai") or {}
+    res = _with_facts({**res, **{k: old[k] for k in FROM_NOTES if k in old}})
     if old.get("identification") and not res.get("identification"):
         res = {**res, "identification": old["identification"]}
     if old.get("analysis"):
@@ -763,7 +814,9 @@ def _similar_candidates(src: dict, limit: int = 20) -> list[dict]:
 
 def _restore_without_notes(row: dict, settings: dict, *, run_recompute: bool = True) -> dict:
     """Restaura la evaluación previa cuando el usuario borra todas sus notas (0 cuota IA)."""
-    ai = row.get("ai") or {}
+    ai, seen = _forget_facts(row, row.get("ai") or {})
+    if ai.get("supuesto") is None and (row.get("ai") or {}).get("supuesto"):
+        db.update_listing(row["id"], ai=ai, ai_score=float(ai.get("score") or 0), **({"seen": seen} if seen is not None else {}))
     before = ai.get("before_note")
     if before and ai.get("parts"):
         keep = {**before, "nota": 0.0}
@@ -795,6 +848,11 @@ def adopt_notes(lid: str, theirs: dict | None, fresh: set[str]) -> bool:
     if last["role"] == "user":
         return True
     if theirs and ai.get("parts"):
+        ai, seen = _confirm(row, ai, theirs.get("confirmado") or {})
+        if ai.get("analysis"):
+            ai |= {"analysis_old": True, "releer": True}
+        if seen is not None:
+            db.update_listing(lid, seen=seen)
         new = _keep_note(row, theirs, {**ai, "parts": {**(ai.get("before_note") or ai["parts"]), "nota": 0.0}})
         db.update_listing(lid, ai=new, ai_score=float(new["score"]))
     return False
@@ -847,10 +905,11 @@ def rescore(lid: str, reply_to: str | None = None) -> dict:
 
     updated_ai = {**ai, "parts": keep, "before_note": before}
     updated_ai.pop("skip_model_pref", None)
+    updated_ai, seen = _confirm(row, updated_ai, got.get("datos") or {})
+    if updated_ai.get("analysis"):  # el análisis se escribió sin conocer esta nota
+        updated_ai |= {"analysis_old": True, "releer": True}
     scored = imports.apply_scoring(updated_ai, row, settings)
-    if old_score is not None and abs(scored["score"] - float(old_score)) > 5:
-        _outdate(scored)
-    db.update_listing(lid, ai=scored, ai_score=float(scored["score"]), ai_stale=False)
+    db.update_listing(lid, ai=scored, ai_score=float(scored["score"]), ai_stale=False, **({"seen": seen} if seen is not None else {}))
 
     # Guarda la preferencia en la biblioteca `models` si aplica al modelo/diseño (se hereda en futuros avisos).
     raw_k = scoring.model_key(scored)
@@ -962,6 +1021,15 @@ def delete_note(lid: str, note_id: str) -> dict | None:
     if not updated:
         return None
     remaining = db.get_note_thread(updated)
+    if removed_entry and removed_entry.get("role") == "user" and (ai_now := updated.get("ai")):
+        if any(e.get("role") == "user" for e in remaining) and ai_now.get("supuesto"):  # no se sabe de cuál nota salió cada dato: se releen las que quedan
+            ai_now, seen = _forget_facts(updated, ai_now)
+            ai_now.pop("notas_leidas", None)
+            db.update_listing(lid, **({"seen": seen} if seen is not None else {}))
+        _outdate(ai_now)
+        db.update_listing(lid, ai=ai_now)
+        recompute()
+        updated = db.get_listing(lid)
     has_user = any(e.get("role") == "user" for e in remaining)
     has_auto = any(e.get("auto_from") for e in remaining)
     if removed_entry and removed_entry.get("auto_from"):
@@ -1045,8 +1113,45 @@ def explain_one(lid: str, force: bool = False) -> str:
             explain_live.pop(lid, None)
         now = (db.get_listing(lid) or {}).get("ai")
         if now and now.get("at") == ai.get("at"):  # si entremedio se volvió a puntuar, este texto ya no corresponde
-            db.update_listing(lid, ai={**{k: v for k, v in now.items() if k != "analysis_old"}, "analysis": text})
+            db.update_listing(lid, ai={**{k: v for k, v in now.items() if k not in ("analysis_old", "releer")}, "analysis": text})
         return text
+
+
+def _noted(l: dict) -> bool:
+    return bool((l.get("ai") or {}).get("parts")) and any(e.get("role") == "user" for e in db.get_note_thread(l))
+
+
+def notes_waiting() -> bool:
+    """¿Hay notas tuyas sin leer, o un análisis que todavía no las toma en cuenta?"""
+    return any((l.get("ai") or {}).get("releer") or _noted(l) and not l["ai"].get("notas_leidas") for l in db.list_listings(limit=5000))
+
+
+def read_notes(log, limit: int = 20, rewrite: int = 5) -> int:
+    """Que ninguna nota tuya quede fuera de la evaluación: lee los datos de las que se respondieron antes de que se guardaran,
+    y termina lo que quedó a medias (evaluar de nuevo y reescribir el análisis)."""
+    todo = [l for l in db.list_listings(limit=5000) if _noted(l) and not l["ai"].get("notas_leidas")][:limit]
+    if todo:
+        log(f"Tus notas: leyendo los datos de {len(todo)} avisos…")
+
+    def one(l: dict) -> None:
+        check_cancel()
+        got = ranker.rescore_note(l, db.get_note_thread(l), db.get_settings())
+        now = db.get_listing(l["id"])
+        ai, seen = _confirm(now, now["ai"], got.get("datos") or {})
+        if ai.get("confirmado") and ai.get("confirmado") != now["ai"].get("confirmado"):
+            log(f"  «{l['title'][:50]}»: " + ", ".join(str(v) if not isinstance(v, list) else ", ".join(v) for v in ai["confirmado"].values()) + ".")
+            if ai.get("analysis"):
+                ai["releer"] = True
+        db.update_listing(l["id"], ai=ai, **({"seen": seen} if seen is not None else {}))
+
+    ranker.parallel(equipo.guarded(one, log, "Lector de notas"), todo, 3)
+    if todo:
+        recompute()
+    again = [l for l in db.list_listings(limit=5000) if (l.get("ai") or {}).get("releer")][:rewrite]
+    if again:
+        log(f"Tus notas: actualizando el análisis de {len(again)} avisos…")
+        ranker.parallel(equipo.guarded(lambda l: explain_one(l["id"], force=True), log, "Análisis"), again, 2)
+    return len(again)
 
 
 def explain_top(log, limit: int) -> dict:
@@ -1297,6 +1402,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     try_claude(lambda: revision.look(log), "looked")
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
+    try_claude(lambda: read_notes(log), "notes")
     try_claude(lambda: analyze_top(log, read_missing="facebook" not in totals["blocked"]), "verified")
     try_claude(lambda: equipo.price_top(log, scope="local"), "priced")
     try_claude(lambda: equipo.covers_top(log, scope="local"), "covers")
@@ -1355,9 +1461,9 @@ def scheduler_loop() -> None:
                     last_verify = time.time()  # mirar la cola también cuesta: una vez cada tres horas
                     from . import cola
                     looks = revision.allowance(cfg)["left"] and revision.waiting(cfg)
-                    if vara.due(cfg) or tasacion.due() or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
+                    if notes_waiting() or vara.due(cfg) or tasacion.due() or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
                         start("verify", "Piloto automático: analizando las más importantes",
-                              lambda log: {"judged": vara.run(log), "appraised": tasacion.run(log), "looked": revision.look(log), "verified": analyze_top(log),
+                              lambda log: {"notes": read_notes(log), "judged": vara.run(log), "appraised": tasacion.run(log), "looked": revision.look(log), "verified": analyze_top(log),
                                            "priced": equipo.price_top(log, scope=scope_default),
                                            "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
                 elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \

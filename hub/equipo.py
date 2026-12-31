@@ -204,7 +204,7 @@ def _attend(order: dict, listing: dict, settings: dict) -> dict:
         return out
     titles = [listing["title"][:90]]
     if agent == "modelo":
-        got = ranker.research([{"m": 0, "marca": listing["ai"]["brand"], "modelo": listing["ai"]["model"], "titulos": titles, "pregunta": question}], settings).get(0)
+        got = ranker.research([{"m": 0, "marca": listing["ai"]["brand"], "modelo": listing["ai"]["model"], "titulos": titles, "pregunta": question, **fichas.confirmed(listing["ai"])}], settings).get(0)
         if got and got["ok"]:
             db.merge_ficha(key, got)
             out.update(respuesta=got.get("respuesta") or got.get("ojo") or "Ficha del modelo actualizada.", ficha=True)

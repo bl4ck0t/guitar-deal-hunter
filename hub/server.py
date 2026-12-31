@@ -670,6 +670,9 @@ def add_listing_note(lid: str, body: NoteCreateBody) -> dict:
             row = jobs.rescore(lid, reply_to=entry.get("id"))
         except ranker.ClaudeError as exc:
             raise HTTPException(502, str(exc))
+    elif (row.get("ai") or {}).get("analysis"):  # guardada sin IA: al menos se avisa que el análisis no la conoce
+        db.update_listing(lid, ai={**row["ai"], "analysis_old": True})
+        row = db.get_listing(lid)
     return {**row, "ficha": jobs.ficha_of(row.get("ai"))}
 
 

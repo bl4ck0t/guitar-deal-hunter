@@ -493,6 +493,50 @@ class ImportsTest(unittest.TestCase):
         self.assertEqual(restored["ai_score"], initial_score)
         self.assertFalse(restored["ai"]["parts"]["sin_permuta"])
 
+    def test_a_fact_in_a_note_corrects_the_evaluation_and_the_analysis(self) -> None:
+        from unittest.mock import patch
+        from hub import fichas, jobs, ranker, scoring
+
+        row, _ = db.upsert_listing({"source": "facebook", "external_id": "fact-note-1", "url": "https://www.facebook.com/marketplace/item/777009/",
+                                    "title": "Jackson soloist sl2 con upgrades", "price": 850_000, "currency": "CLP", "location": "Santiago"}, "jackson")
+        ai = scoring.apply({"brand": "Jackson", "model": "Soloist SL2", "origin": "Japón", "verdict": "precio_justo", "verified": 1, "key": "jackson sl2 soloist",
+                            "analysis": "La guitarra: es una MJ japonesa.", "decision": "preguntar", "decision_why": "Falta el país.",
+                            "parts": {"cal": 8.0, "niv": 8.0, "est": 7.0, "base": 1_700_000, "riesgo": 0.0, "nota": 0.0, "tope": None, "sin_permuta": False}}, 850_000, db.get_settings())
+        db.update_listing(row["id"], ai=ai, ai_score=float(ai["score"]), ai_stale=False)
+        db.merge_ficha("jackson sl2 soloist", {"ok": True, "nombre": "Jackson MJ Series Soloist SL2", "origen": "Japón", "src": ["https://x.cl"]})
+        _, note = db.add_note_entry(row["id"], "user", "Es indonesa no es japonesa")
+        reply = {"g": 0.0, "est": 7.0, "sp": False, "x": None, "respuesta": "Corregido: es indonesa.", "llm": "x", "datos": {"origen": "Indonesia"}}
+        with patch.object(ranker, "rescore_note", return_value=reply):
+            got = jobs.rescore(row["id"], reply_to=note["id"])["ai"]
+        self.assertEqual((got["origin"], got["confirmado"]), ("Indonesia", {"origen": "Indonesia"}))
+        self.assertEqual(scoring.model_key(got), "jackson sl2 soloist @indonesia", "no comparte ficha ni precios con la japonesa")
+        self.assertEqual(fichas.canon(scoring.model_key(got), {"ok": True, "nombre": "Jackson Pro Series Soloist SL2"}), "jackson pro sl2 soloist @indonesia")
+        self.assertTrue(got["releer"] and got["analysis_old"])
+        self.assertFalse(got.get("verified") or got.get("decision"))
+
+        def evaluate(log, rows, **_):  # el evaluador insiste en que es japonesa: manda lo que dijiste
+            jobs._save_ai(rows[0], {**{k: v for k, v in ai.items() if k not in ("analysis", "decision")}, "key": scoring.model_key(rows[0]["ai"]), "at": "2026-12-31T00:00:00+00:00"})
+        with patch.object(jobs, "verify_listings", side_effect=evaluate), patch.object(ranker, "explain", return_value="La guitarra: es indonesa.") as wrote:
+            self.assertTrue(jobs.notes_waiting())
+            self.assertEqual(jobs.read_notes(lambda _m: None), 1)
+            self.assertFalse(jobs.notes_waiting())
+            self.assertEqual(jobs.read_notes(lambda _m: None), 0, "no se repite")
+        self.assertEqual(wrote.call_count, 1)
+        self.assertEqual(wrote.call_args[0][0]["ai"]["origin"], "Indonesia")
+        done = db.get_listing(row["id"])["ai"]
+        self.assertEqual((done["origin"], done["analysis"], done.get("releer"), done.get("analysis_old")), ("Indonesia", "La guitarra: es indonesa.", None, None))
+
+        back = jobs.delete_note(row["id"], note["id"])["ai"]
+        self.assertEqual((back["origin"], scoring.model_key(back), back.get("confirmado"), back["analysis_old"]), ("Japón", "jackson sl2 soloist", None, True))
+
+    def test_confirming_the_known_country_does_not_split_the_model(self) -> None:
+        from hub import jobs, ranker, scoring
+        ai = {"brand": "Ibanez", "model": "RG1527", "origin": "Japón", "verdict": "precio_justo", "verified": 1, "key": "ibanez rg1527"}
+        new, seen = jobs._confirm({"seen": None}, ai, {"origen": "Japón", "cuerdas": 7, "modelo": "Prestige RG1527"})
+        self.assertEqual((scoring.model_key(new), new["confirmado"]), ("ibanez rg1527", {"origen": "Japón", "cuerdas": 7}))
+        self.assertEqual((seen["cuerdas"], seen["por_ti"]), (7, 1))
+        self.assertEqual(ranker.note_facts({"marca": None, "origen": "desconocido", "cuerdas": True, "puente": "raro", "otros": ["año 2015", 3]}), {"otros": ["año 2015"]})
+
     def test_standardize_name_and_note_propagation_to_copies(self) -> None:
         from unittest.mock import patch
         from hub import jobs, ranker, scoring

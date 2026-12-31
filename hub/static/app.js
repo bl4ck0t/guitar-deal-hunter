@@ -1577,12 +1577,13 @@ function analysisHTML(l) {
       const body = m ? p.slice(m[0].length).replace(/^./, (c) => c.toUpperCase()) : p;
       return `<div class="ana-card">${title ? `<h5>${esc(title)}</h5>` : ""}<p>${esc(body)}</p></div>`;
     }).join("");
-    return `<div class="ana-grid">${blocks}</div>` + (l.ai?.analysis_old && status !== "cargando" ? `<div class="ana-stale">
+    const said = Object.entries(l.ai?.confirmado || {}).flatMap(([k, v]) => (k === "cuerdas" ? `${v} cuerdas` : k === "puente" ? `puente ${v}` : k === "mastil" ? `mástil ${v}` : v));
+    return (said.length ? `<p class="muted" style="margin:0 0 8px;font-size:12.5px">✓ Confirmado por ti: ${esc(said.join(" · "))}</p>` : "") + `<div class="ana-grid">${blocks}</div>` + (l.ai?.analysis_old && status !== "cargando" ? `<div class="ana-stale">
       <span class="muted">Texto anterior al último cambio.</span>
       <button class="btn sm ghost" data-act="explain">Actualizar (gasta cuota)</button>${status ? `<span class="err-text">${esc(status)}</span>` : ""}
     </div>` : "");
   }
-  if (status === "cargando") return `<p class="muted" style="margin:6px 0"><span class="spinner"></span> ${l.ai?.verified ? "Redactando análisis…" : "Investigando modelo y revisando fotos…"}</p>`;
+  if (status === "cargando") return `<p class="muted" style="margin:6px 0"><span class="spinner"></span> ${l.ai?.releer ? (l.ai.verified ? "Reescribiendo el análisis con tu nota…" : "Evaluando de nuevo con tus datos: ficha, precio y fotos…") : l.ai?.verified ? "Redactando análisis…" : "Investigando modelo y revisando fotos…"}</p>`;
   if (status) return `<p class="err-text">${esc(status)}</p><button class="btn sm" data-act="explain">Reintentar</button>`;
   if (l.ai && l.ai.verdict !== "no_es_guitarra") return `<div class="ana-empty">
     <p class="muted" style="margin:0;font-size:12.5px">${l.ai.verified ? "El análisis escrito se hace cuando lo pides y queda guardado." : l.ai.mirada ? "Modelo y fotos ya revisados. Falta investigarla a fondo: pulsa si no quieres esperar su turno." : "Nota preliminar: pulsa para revisar fotos, investigar el modelo y redactar el análisis completo."}</p>
@@ -3182,6 +3183,7 @@ function bind() {
           state.current = l;
           renderModal();
           $(".note-forum .note-post:last-child")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+          if (l.ai?.releer) explain(id, true); // el análisis se rehace con lo que acabas de contar
         }
         loadDeals({ forceNetwork: true });
       } catch (err) {

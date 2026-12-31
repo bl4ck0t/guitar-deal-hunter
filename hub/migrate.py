@@ -46,6 +46,9 @@ def rekey(c: sqlite3.Connection) -> dict[str, str]:
                 names.setdefault(old, Counter())[new] += 1
 
     def renamed(old: str, sheet: dict | None = None) -> str:
+        if " @" in old:  # la versión de otro país conserva su apellido
+            base, _, version = old.partition(" @")
+            return f"{renamed(base)} @{version}"
         first, _, rest = old.partition(" ")
         own = None
         if (sheet or {}).get("ok") and sheet.get("nombre"):

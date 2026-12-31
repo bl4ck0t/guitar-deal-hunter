@@ -228,7 +228,8 @@ def model_key(ai: dict | None) -> str | None:
         return ai["key"]  # ya verificada: conserva la ficha con que se contrastó aunque se haya corregido el nombre
     if not ai or not ai.get("brand") or not ai.get("model") or ai.get("verdict") not in PRICED:
         return None
-    return build_key(ai["brand"], ai["model"])
+    key = build_key(ai["brand"], ai["model"])
+    return f"{key} @{ai['version']}" if key and ai.get("version") else key  # otra versión del mismo código: su ficha y sus precios van aparte
 
 
 _TITLE_NOISE = re.compile(

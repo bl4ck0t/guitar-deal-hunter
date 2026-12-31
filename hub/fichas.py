@@ -74,10 +74,10 @@ def canon(key: str, ficha: dict | None) -> str:
     """Nombre único del modelo: «SE Holcomb 7» y «Mark Holcomb SVN» llegan a la misma ficha, así que comparten precios."""
     if not ficha or not ficha.get("ok") or not ficha.get("nombre"):
         return key
-    brand = key.split(" ")[0]
+    brand, version = key.split(" ")[0], key.partition(" @")[2] or None
     name = re.sub(r"\(.*?\)", " ", ficha["nombre"])
     name = re.sub(rf"^\s*{re.escape(brand)}\b", " ", name, flags=re.I)
-    return scoring.model_key({"brand": brand, "model": name, "verdict": "buena"}) or key
+    return scoring.model_key({"brand": brand, "model": name, "verdict": "buena", "version": version}) or key
 
 
 def other_version(basis: dict, own: int | None, verified: bool) -> bool:
@@ -431,8 +431,14 @@ def reprice(key: str, ficha: dict, titles: list[str], settings: dict, log=lambda
     return got
 
 
+def confirmed(ai: dict) -> dict:
+    """El país que comprobó el comprador, para que se investigue esa versión y no otra con el mismo nombre."""
+    made = (ai.get("confirmado") or {}).get("origen")
+    return {"origen_confirmado": made} if made else {}
+
+
 def _ask(batch: list[tuple[str, list[dict]]]) -> list[dict]:
-    return [{"m": i, "marca": g[0]["ai"]["brand"], "modelo": g[0]["ai"]["model"], "titulos": [l["title"][:90] for l in g[:4]]} for i, (_, g) in enumerate(batch)]
+    return [{"m": i, "marca": g[0]["ai"]["brand"], "modelo": g[0]["ai"]["model"], "titulos": [l["title"][:90] for l in g[:4]], **confirmed(g[0]["ai"])} for i, (_, g) in enumerate(batch)]
 
 
 def enrich_ficha_images(key: str, ficha: dict | None = None, *, limit: int = 6, force: bool = False) -> list[dict]:

@@ -57,6 +57,11 @@ def facts(text: str) -> set[tuple[str, str]]:
     return out | {("modelo", c) for c in codes(text)}
 
 
+def countries(text) -> set[str]:
+    """Países de fabricación que nombra un texto: «hecha en Indonesia» → indonesia."""
+    return {name for group, name in facts(str(text or "")) if group == "origen"}
+
+
 def own_code(ai: dict) -> str | None:
     """El código del modelo que anotó la IA, si lo tiene: «Ibanez RG550 Genesis» → rg550."""
     return next((w for w in (scoring.build_key(ai.get("brand"), ai.get("model")) or "").split()[1:] if scoring._is_code(w)), None)

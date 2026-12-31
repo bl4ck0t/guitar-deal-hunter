@@ -63,20 +63,23 @@ function worth(l) {
   return { level: p.niv, usual, edge: p.niv - usual + ((p.est ?? 8) - 8) * 0.3 - (p.riesgo || 0) * 0.15 };
 }
 
-// Upgradeables: buena base, te alcanza, y con uno o dos cambios (hub/mejoras.py) sube de liga: mientras más suba con menos cambios, mejor. `edge` compara cómo queda con lo que se
-// consigue normalmente por el total (guitarra más mejoras) y suma cuánto calza contigo y si cumple tu primer rol, el que más buscas.
+// Upgradeables: buena base, te alcanza, y solo con otras pastillas (hub/mejoras.py leyó el aviso y sabe cuáles trae hoy) sube de liga.
+// Solo las que llegan a nivel 7 o más. En el orden manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el total (MONEY);
+// el puntaje final pesa la mitad y tu primer rol tiene ventaja (FIRST).
 const UP = { base: 7, queda: 7, gana: 1, cal: 7, score: 50 };
+const GAIN = 3, MONEY = 6, FIRST = 10;
+const levelPoints = (n) => 45 * (n / 10) ** 1.5; // los mismos puntos que da el nivel en hub/scoring.py
 function upgrade(l) {
-  const m = l.ai?.mejora, p = m && reliable(l);
+  const m = l.ai?.mejora, p = m?.trae && reliable(l);
   if (!p || m.seguro < 2 || m.base < UP.base || m.queda < UP.queda || m.queda - p.niv < UP.gana || p.cal < UP.cal || (p.est ?? 8) < 6 || dealOf(l)?.falta) return null;
-  const total = l.price + m.costo;
-  return { ...m, niv: p.niv, total, edge: m.queda - usualLevel(total) + (m.queda - p.niv - 1) * 1.5 - ((m.cambios || 1) - 1) + (l.ai_score - 60) / 10 + (m.primero ? 1.5 : 0) };
+  const total = l.price + m.costo, gain = levelPoints(m.queda) - levelPoints(p.niv), score = Math.min(100, l.ai_score + gain);
+  return { ...m, niv: p.niv, total, score, edge: score / 2 + GAIN * gain + MONEY * (m.queda - usualLevel(total)) + (m.primero ? FIRST : 0) };
 }
 
 const TABS = {
   para_mi: ["★ Mejores para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
   calidad: ["Precio/calidad", "Te sirven (60 puntos o más) y traen más nivel de lo que se consigue normalmente por esa plata, sin pasarse de su precio justo. Primero la que más guitarra te da por peso.", (l) => l.ai_score >= 60 && (worth(l)?.edge ?? 0) >= WORTH_MIN],
-  mejorables: ["Upgradeables", "Buena base, te alcanza la plata, y con un solo cambio que de verdad se nota, casi siempre las pastillas, queda cañón. Primero las que más suben con menos, con ventaja para lo que más buscas.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
+  mejorables: ["Upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que más suben por lo que pagas en total, con ventaja para lo que más buscas.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
   gangas: ["Bajo su valor", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
   descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],

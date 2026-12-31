@@ -657,6 +657,7 @@ def recompute() -> int:
             l["ai"] = new_ai
 
     judged, doubted, cap_of, better = vara.table(), vara.distrusted(settings), vara.rules(settings), mejoras.table()
+    pickups = mejoras.checked()
     first = next((r.get("nombre") for r in settings.get("my_roles") or []), None)  # lo que más buscas
     for key, group in groups.items():
         # Al investigar un modelo puede cambiar de nombre: mientras la vara no pase de nuevo, vale lo que juzgó con el anterior.
@@ -702,7 +703,7 @@ def recompute() -> int:
             if (said := revision.trade(l)) is not None and not old.get("before_note"):  # el aviso lo dice; tu nota manda sobre el aviso
                 old = {**old, "parts": {**old["parts"], "sin_permuta": not said}}
             candidate = {**{k: v for k, v in old.items() if k != "mejora"}, "level": level, "price_basis": basis}
-            if not mejoras.done(l) and (up := mejoras.of(better.get(key), level.get("niv") or old["parts"].get("niv"))):
+            if up := mejoras.of({**l, "ai": old}, better.get(key), pickups.get(l["id"]), level.get("niv") or old["parts"].get("niv")):
                 candidate["mejora"] = {**up, **({"primero": 1} if first and level.get("sirve") == vara.fit(first, vara.FULL) else {})}
             if old.get("decision") and old.get("raw") is None and not _decision_expired(l, {**old, "raw": 0}, settings):
                 candidate["decided_raw"] = old.get("score")  # versiones anteriores: la nota de entonces todavía no incluía la decisión

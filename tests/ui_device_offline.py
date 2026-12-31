@@ -13,7 +13,7 @@ SHOTS = os.environ.get("GUITAR_HUB_SHOTS")  # carpeta opcional para mirar las ca
 LISTING = {
     "id": "fb-1", "source": "facebook", "title": "Ibanez RG5170B", "brand": "Ibanez",
     "ai_score": 86, "price": 900000, "kind": "guitarra", "first_seen": "2025-02-02",
-    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas».", "niv": 8, "cal": 9}, "mejora": {"base": 8.5, "queda": 9, "costo": 300000, "seguro": 3, "que": "Fishman Fluence y clavijas con bloqueo"}},
+    "photos": ["front", "back"], "ai": {"verdict": "buena", "fair_price_clp": 1100000, "analysis": "Prueba", "headline": "Superstrat japonesa.", "level": {"sirve": "Para tu rol «Tocatas».", "niv": 8, "cal": 9}, "mejora": {"base": 8.5, "queda": 9, "costo": 300000, "seguro": 3, "que": "Fishman Fluence", "trae": "V7 y V8 de fábrica"}},
     "description": "De prueba", "attributes": {}, "url": "#",
     "scout": {"priority": 50, "bargain": True, "reason": "Precio bajo y pistas en el aviso. Confirma el modelo."},
 }

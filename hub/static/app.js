@@ -374,10 +374,10 @@ function ring(score, lg = false) {
 // Solo en su pestaña: por qué está ahí.
 const lvl = (n) => (Math.round(n * 2) / 2).toLocaleString("es-CL");
 const upTab = () => state.tab === "mejorables" && !state.filters.discarded;
-const upText = (u) => `${u.que}. Cuesta cerca de ${clp(u.costo)} y en total te queda en ${clp(u.total)}.`;
+const upText = (u) => `${u.que}. Hoy trae ${u.trae}. Cuesta cerca de ${clp(u.costo)} y en total te queda en ${clp(u.total)}.`;
 function worthChip(l) {
   const u = upTab() ? upgrade(l) : null;
-  if (u) return `<span class="reach in" title="Nivel de la guitarra, de 0 a 10: como viene y con las mejoras puestas">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>`;
+  if (u) return `<span class="reach in" title="Puntaje que tendría con otras pastillas. Nivel ${lvl(u.niv)} → ${lvl(u.queda)}">Con pastillas: ${Math.round(l.ai_score)} → ${Math.round(u.score)}</span>`;
   const w = state.tab === "calidad" && !state.filters.discarded ? worth(l) : null;
   return w ? `<span class="reach in" title="Nivel de la guitarra, de 0 a 10, frente al que se consigue normalmente por ${clp(l.price)}. El orden también cuenta su estado.">Nivel ${Math.round(w.level)} · lo normal es ${Math.round(w.usual)}</span>` : "";
 }
@@ -1636,8 +1636,8 @@ function dealHTML(l) {
 // Es del modelo como sale de fábrica: si este aviso ya trae cambios, el comprador lo descuenta.
 function upgradeHTML(l) {
   const u = upgrade(l);
-  return u ? `<section class="deal-box"><h4>${u.cambios > 1 ? "Con dos upgrades" : "Con un solo upgrade"}</h4><span class="reach in">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>
-    <p>${esc(upText(u))} <span class="muted">Estimado para el modelo de fábrica: revisa si esta ya trae algo cambiado.</span></p></section>` : "";
+  return u ? `<section class="deal-box"><h4>Solo con otras pastillas</h4><span class="reach in">Puntaje ${Math.round(l.ai_score)} → ${Math.round(u.score)}</span>
+    <p>${esc(upText(u))} <span class="muted">Es una estimación: confirma con el vendedor qué pastillas trae.</span></p></section>` : "";
 }
 
 function breakdownHTML(ai) {

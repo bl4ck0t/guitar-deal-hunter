@@ -1615,7 +1615,7 @@ function dealHTML(l) {
   const deal = dealOf(l), { budget_max_clp: cap = 0, entregas: mine = [] } = state.money || {};
   if (!deal) return "";
   const says = deal.ofrecida ? (deal.piden ? ["mid", `Te la ofrecen por tu ${deal.piden}, que hoy no entregas`] : ["in", "Te la ofrecen en permuta"])
-    : deal.acepta ? ["in", "Acepta permuta"] : deal.acepta === false ? ["out", "Solo venta"] : ["maybe", "No dice si acepta permuta: pregúntale"];
+    : deal.acepta ? ["in", "Acepta permuta"] : deal.acepta === false ? ["out", "Solo venta"] : deal.lejos ? ["out", "Mercado Libre: solo con plata, puede estar en otra región"] : ["maybe", "No dice si acepta permuta: pregúntale"];
   const way = (name, value, cash, best) => {
     const over = cap && cash > cap ? cash - cap : 0;
     return `<li class="${best ? "best" : ""}${over ? " over" : ""}"><span><b>${esc(name)}</b>${value ? `<small>${clp(value)}</small>` : ""}</span>
@@ -1623,9 +1623,9 @@ function dealHTML(l) {
   };
   const known = (!deal.ofrecida || deal.piden) && realPrice(l); // si te piden algo que no entregas, esto es lo que podrías ofrecer
   // Si lo tuyo vale más que la guitarra, nadie te va a pagar la diferencia: esa opción no se muestra.
-  const ways = known && deal.acepta !== false ? mine.filter((x) => x.value <= l.price)
+  const ways = known && deal.acepta !== false && !deal.lejos ? mine.filter((x) => x.value <= l.price)
     .map((x) => way(`Tu ${x.name}`, x.value, l.price - x.value, x.short === deal.con)) : [];
-  if (known && (deal.acepta === false || (cap && l.price <= cap))) ways.push(way("Solo con plata", 0, l.price, false));
+  if (known && (deal.acepta === false || deal.lejos || (cap && l.price <= cap))) ways.push(way("Solo con plata", 0, l.price, false));
   return `<section class="deal-box"><h4>Cómo la consigues</h4><span class="reach ${says[0]}">${esc(says[1])}</span>
     ${ways.length ? `<ul>${ways.join("")}</ul>` : ""}
     ${deal.ofrecida || realPrice(l) ? "" : "<p>El aviso no tiene un precio real: pregúntale cuánto pide.</p>"}

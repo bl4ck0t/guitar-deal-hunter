@@ -81,7 +81,7 @@ const TABS = {
   descubrir: ["Por descubrir", "Modelos con indicios de calidad y posibles gangas. Falta confirmar identidad, estado o precio.", (l) => Boolean(l.scout)],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
   siete: ["7 y 8 cuerdas", "Guitarras de rango extendido.", (l) => extendedRange(l) && l.ai?.verdict !== "sospechosa"],
-  permuta: ["Aceptan permuta", "El vendedor acepta permuta. De mayor a menor puntaje.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
+  permuta: ["Aceptan permuta", "El vendedor acepta permuta. Primero las de Marketplace, donde el cambio se hace en persona; al final las de Mercado Libre, que pueden estar en otra región.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
   nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
   revisar: ["Faltan datos", "Sin descripción o sin analizar todavía.", (l) => !l.ai || l.ai.verdict === "sin_datos"],
   todas: ["Todas", "Todo lo guardado que es guitarra eléctrica.", () => true],
@@ -251,6 +251,10 @@ function rankedRows(base, tab, filters, group) {
   if (tab === "calidad" || tab === "mejorables") {
     const edge = new Map(rows.map((l) => [l, (tab === "calidad" ? worth : upgrade)(l).edge]));
     return rows.sort((a, b) => edge.get(b) - edge.get(a) || byScore(a, b));
+  }
+  if (tab === "permuta") {
+    const far = (l) => Number(l.source === "mercadolibre");
+    return rows.sort((a, b) => far(a) - far(b) || byScore(a, b));
   }
   if (tab === "bajaron") return rows.sort((a, b) => lastDrop(b) - lastDrop(a) || byScore(a, b));
   return rows.sort(byScore);

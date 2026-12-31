@@ -85,6 +85,14 @@ class DealTest(unittest.TestCase):
                          "entregando su Gibson pone $1.240.000: pasa su tope de efectivo por $440.000")
         self.assertEqual(deal.of(ad(1_500_000, asks.format("Gibson Les Paul Studio 1996"), "permuta"), CFG), {"acepta": True, "ofrecida": True})
 
+    def test_mercado_libre_is_cash_unless_the_ad_says_it_trades(self):
+        silent, says = ad(1_500_000, source="mercadolibre"), ad(1_500_000, "Vendo o permuto", "mercadolibre")
+        self.assertEqual(deal.of(silent, CFG), {"acepta": None, "lejos": True, "falta": 700_000})
+        self.assertIn("solo en efectivo", deal.told(silent, CFG))
+        self.assertIsNone(deal.opening(silent, CFG))
+        self.assertEqual(deal.of(says, CFG)["con"], "Gibson")
+        self.assertEqual(deal.of(ad(1_500_000), CFG)["con"], "Gibson")  # Marketplace: se le pregunta
+
     def test_without_the_preference_it_only_informs(self):
         cfg = {**CFG, "trade_first": False}
         self.assertEqual(deal.rows(deal.of(ad(2_000_000, "Permuto"), cfg), 2_000_000, cfg), [])

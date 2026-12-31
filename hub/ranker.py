@@ -1481,7 +1481,7 @@ def _budget(settings: dict) -> dict:
     cash, trade = int(settings.get("budget_max_clp") or 0), int(settings.get("trade_max_clp") or 0)
     if settings.get("trade_first") and (mine := deal.offers(settings)):
         return {"efectivo_max": cash, "entrega_una_de": {x["name"]: x["value"] for x in mine}, "regla": "las consigue en permuta: entrega UNA de esas cosas por una guitarra que valga lo mismo o más y pone la diferencia, como máximo efectivo_max; nunca recibe plata a favor"}
-    return {"efectivo": cash, **({"con_permuta": trade, "entregando_una_de": [x["name"] for x in deal.offers(settings)]} if trade > cash else {})}
+    return {"efectivo": cash, **({"con_permuta": trade, "entregando_una_de": [x["name"] for x in deal.offers(settings)], "regla": "la permuta se hace en persona, con avisos de Facebook Marketplace; los de Mercado Libre van solo en efectivo, salvo que el aviso diga que permuta"} if trade > cash else {})}
 
 
 def _compact(i: int, l: dict, desc_limit: int = 600) -> dict:

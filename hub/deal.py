@@ -1,6 +1,7 @@
 """El trato: cómo conseguirías cada guitarra entregando UNA de tus cosas y poniendo la menor plata posible.
 
-Solo cuentas, sin IA. Entregas algo tuyo solo por una guitarra que vale lo mismo o más, y la diferencia la pones tú: nadie te da plata a favor. Lo que entregas es lo que marcaste «sí» en Mi setup; el tope de efectivo se pone en Ajustes.
+Solo cuentas, sin IA. Entregas algo tuyo solo por una guitarra que vale lo mismo o más, y la diferencia la pones tú: nadie te da plata a favor. Un cambio se hace en persona: en Mercado Libre, que muestra
+avisos de todo el país y no dice de dónde son, solo se propone si el aviso dice que permuta. Lo que entregas es lo que marcaste «sí» en Mi setup; el tope de efectivo se pone en Ajustes.
 """
 from __future__ import annotations
 
@@ -66,6 +67,9 @@ def of(row: dict, settings: dict, ai: dict | None = None) -> dict | None:
         return None  # una tienda de afuera no recibe permutas: su costo ya se muestra aparte
     price, says, cap = row.get("price"), accepts(row, ai), int(settings.get("budget_max_clp") or 0)
     out: dict = {"acepta": says}
+    far = row.get("source") == "mercadolibre" and not says
+    if far and says is None:
+        out["lejos"] = True  # se cuenta solo en efectivo
     if row.get("source") == "permuta":
         asked = re.search(r"a cambio de tu (.+?)(?: y (?:te pasan|pones)\b|, sin plata)", str(row.get("description") or ""))
         words = set(re.findall(r"[a-z0-9]+", scoring._norm_ascii(asked[1]))) if asked else set()
@@ -77,7 +81,7 @@ def of(row: dict, settings: dict, ai: dict | None = None) -> dict | None:
         out["piden"] = short({"modelo": asked[1]})  # no lo entregas: queda ver qué podrías ofrecerle tú
     if not price or price < scoring.FAKE_PRICE:
         return out
-    swap = best(price, settings) if says is not False else None
+    swap = best(price, settings) if says is not False and not far else None
     if swap and (says or price > cap or settings.get("trade_first")):
         out.update(con=swap["short"], pone=swap["cash"])
     need = out.get("pone", price)
@@ -121,6 +125,8 @@ def told(row: dict, settings: dict) -> str:
     if deal.get("ofrecida") and not deal.get("piden"):
         return "se la ofrecen en permuta"
     says = {True: "acepta permuta", False: "no acepta permuta", None: "no dice si acepta permuta"}[deal.get("acepta")]
+    if deal.get("lejos"):
+        says = "es de Mercado Libre, puede estar en otra región: solo en efectivo, sin permuta"
     if deal.get("piden"):
         says = f"se la ofrecen, pero por su {deal['piden']}, que no entrega; habría que contraofertar"
     if not price or price < scoring.FAKE_PRICE:

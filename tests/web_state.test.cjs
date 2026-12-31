@@ -123,6 +123,11 @@ test("upgradeables pide buena base, que mejore de verdad, que calce y que alcanc
   assert.equal(tabCount(rows, "mejorables", true), 2);
 });
 
+test("en permutas van primero las de Marketplace", () => {
+  const row = (id, source, ai_score) => ({ ...listing, id, source, ai_score, ai: { ...listing.ai, trato: { acepta: true } } });
+  assert.deepEqual(ids(rankedRows([row("ml", "mercadolibre", 90), row("fb", "facebook", 60), row("fb2", "facebook", 70)], "permuta", {}, true)), ["fb2", "fb", "ml"]);
+});
+
 test("a igual puntaje va primero la decisión final, luego la que pide menos plata", () => {
   const row = (id, pone, extra = {}) => ({ ...listing, id, ai: { ...listing.ai, decision: undefined, decided_rank: undefined, trato: { acepta: true, con: "Gibson", pone }, ...extra } });
   const rows = [row("cara", 700000), row("barata", 100000), row("elegida", 750000, { decided_rank: 2 }), { ...row("baja", 0), ai_score: 79 }];

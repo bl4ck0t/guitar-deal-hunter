@@ -129,7 +129,7 @@ class MarketStudyTest(unittest.TestCase):
         row = {"title": "KM-7", "description": "Impecable", "ai": {}}
         ad = {**ads[0], "h": mejoras._sign(row)}
         self.assertEqual((mejoras.of(row, up[0], ad, 6)["queda"], mejoras.of(row, {**up[0], "base": 6}, ad, 6)["queda"]), (7.5, 7))  # la base manda
-        self.assertEqual(mejoras.of(row, up[0], ad, 6)["etapas"], [{"queda": 7.5, "costo": 735_000}, {"queda": 9.5, "costo": 1_000_000}])  # nunca baja, ni pasa del tope de su base
+        self.assertEqual(mejoras.of(row, up[0], ad, 6)["etapas"], [{"queda": 7.5, "costo": 550_000}, {"queda": 9.5, "costo": 815_000}])  # las pastillas van a precio de usadas; nunca baja, ni pasa del tope de su base
         self.assertEqual(mejoras.read_ads("0|OEM|A|5|7|300000|Nazgûl|7|600000|8|900000|Floyd Rose Original", 1)[0]["extra"], "")  # el puente no se toca
         for name in ("luthier", "potencial"):
             text = ranker.skill(name)

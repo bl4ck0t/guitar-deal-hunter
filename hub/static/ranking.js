@@ -66,15 +66,15 @@ function worth(l) {
 }
 
 // Upgradeables: buena base, te alcanza, y solo con otras pastillas (hub/mejoras.py leyó el aviso y sabe cuáles trae hoy) sube de liga.
-// Solo las que llegan a nivel 7 o más. Arriba las que terminan con más nivel en su última etapa razonable; si empatan, manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el total (MONEY);
+// Solo las que llegan a nivel 7 o más. Arriba las que terminan con más nivel en su última etapa; si empatan, manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el precio del aviso (MONEY). Lo que cuestan los upgrades no cuenta aquí: se ve al entrar;
 // el puntaje final pesa la mitad y tu primer rol tiene ventaja (FIRST).
 const UP = { base: 7, queda: 7, gana: 1, cal: 7, score: 50 };
-const SANE = [0.75, 1.5]; // un cambio que cuesta más que esta parte de la guitarra es un despropósito: solo pastillas, y con todo lo demás
+const SANE = 1.5; // mejoras que cuestan más que esto, frente al precio de la guitarra, llevan una advertencia en su ficha
 const GAIN = 3, MONEY = 6, FIRST = 10;
 const levelPoints = (n) => 45 * (n / 10) ** 1.5; // los mismos puntos que da el nivel en hub/scoring.py
 function upgrade(l) {
   const m = l.ai?.mejora, p = m?.trae && reliable(l);
-  if (!p || m.seguro < 2 || m.base < UP.base || m.queda < UP.queda || m.queda - p.niv < UP.gana || p.cal < UP.cal || (p.est ?? 8) < 6 || dealOf(l)?.falta || m.costo > l.price * SANE[0]) return null;
+  if (!p || m.seguro < 2 || m.base < UP.base || m.queda < UP.queda || m.queda - p.niv < UP.gana || p.cal < UP.cal || (p.est ?? 8) < 6 || dealOf(l)?.falta) return null;
   const total = l.price + m.costo, gain = levelPoints(m.queda) - levelPoints(p.niv);
   const at = (queda) => Math.min(100, l.ai_score + levelPoints(queda) - levelPoints(p.niv)), score = at(m.queda);
   // De a poco: solo pastillas, más trastes nuevos y todo lo que le falte. Cada etapa incluye la anterior.
@@ -82,8 +82,8 @@ function upgrade(l) {
   const steps = [["Con pastillas", m, m.que], frets && ["Con pastillas y trastes nuevos", frets, "Trastes de acero inoxidable"], top && ["Su máximo potencial", top, m.extra]]
     .filter(Boolean).map(([name, s, what]) => ({ name, what, costo: s.costo, queda: s.queda, total: l.price + s.costo, score: at(s.queda) }));
   if (top && !m.extra) steps.pop(); // si no le falta nada más, esa etapa repite la anterior
-  const sane = steps.filter((s, i) => !i || (s.costo <= l.price * SANE[1] && s.costo > steps[i - 1].costo)); // si no cuesta más, no le hacía falta
-  return { ...m, steps: sane, tope: sane.at(-1).queda, niv: p.niv, total, score, edge: score / 2 + GAIN * gain + MONEY * (m.queda - usualLevel(total)) + (m.primero ? FIRST : 0) };
+  const sane = steps.filter((s, i) => !i || s.costo > steps[i - 1].costo).map((s) => ({ ...s, caro: s.costo > l.price * SANE })); // si no cuesta más, no le hacía falta
+  return { ...m, steps: sane, tope: sane.at(-1).queda, niv: p.niv, total, score, edge: score / 2 + GAIN * gain + MONEY * (m.queda - usualLevel(l.price)) + (m.primero ? FIRST : 0) };
 }
 
 // A qué rol tuyo pertenece cada guitarra. Una sola lista por guitarra: mandan las cuerdas, después la forma y al final el puente.
@@ -108,7 +108,7 @@ function role(l) {
 const TABS = {
   para_mi: ["La más idónea para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
   gangas: ["Las gangas", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
-  mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por lo que pagas.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
+  mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por el precio del aviso. El costo de los upgrades se ve al entrar a cada una.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
   siete: ["Las de 7", "Guitarras de 7 cuerdas, de mayor a menor puntaje.", (l) => role(l) === "siete"],
   thrasher: ["Las thrasher", "6 cuerdas con Floyd o Edge, o de forma puntuda, hechas para metal.", (l) => role(l) === "thrasher"],
   uve: ["Las Flying V", "Flying V, Rhoads, King V y parecidas.", (l) => role(l) === "uve"],

@@ -113,7 +113,7 @@ test("precio/calidad premia el nivel frente a lo normal a ese precio, sin copias
   assert.equal(tabCount(rows, "calidad", true), 3);
 });
 
-test("upgradeables pide buena base, que mejore de verdad, que calce y que alcance; primero la que mejor queda por el total", () => {
+test("upgradeables pide buena base, que mejore de verdad, que calce y que alcance; el costo de los upgrades no mueve el orden", () => {
   const row = (id, price, mejora = {}, ai = {}, extra = {}) => ({ ...listing, id, price, ai_score: 65, ...extra,
     ai: { verdict: "buena", fair_price_clp: price * 1.1, level: { niv: 6, cal: 9 }, parts: { est: 8 }, mejora: { base: 7.5, queda: 7.5, costo: 300000, seguro: 3, que: "Pastillas", trae: "de fábrica", ...mejora }, ...ai } });
   const rows = [row("normal", 900000), row("barata", 500000), row("sin leer", 500000, { trae: undefined }), row("salto", 500000, { queda: 8 }), row("sin base", 500000, { base: 6 }), row("no mejora", 500000, { queda: 6.5 }), row("suposición", 500000, { seguro: 1 }),
@@ -127,8 +127,9 @@ test("upgradeables pide buena base, que mejore de verdad, que calce y que alcanc
   assert.deepEqual(upgrade(staged).steps.map((s) => s.name), ["Con pastillas", "Su máximo potencial"]);
   staged.ai.mejora.etapas[0].costo = 500000;
   staged.ai.mejora.etapas[1].costo = 900000; // cuesta casi el doble que la guitarra
-  assert.equal(upgrade(staged).steps.length, 2);
-  assert.equal(upgrade(row("despropósito", 350000)), null);
+  assert.deepEqual(upgrade(staged).steps.map((s) => s.caro), [false, false, true]); // no se esconde: la ficha avisa
+  const pricey = row("cara de mejorar", 500000, { costo: 900000 });
+  assert.equal(upgrade(pricey).edge, upgrade(row("barata", 500000)).edge);
   const far = row("llega lejos", 900000, { etapas: [{ queda: 8, costo: 500000 }, { queda: 9, costo: 600000 }], extra: "Clavijas" });
   assert.deepEqual(ids(rankedRows([row("barata", 500000), far], "mejorables", {}, true)), ["llega lejos", "barata"]); // arriba la que termina con más nivel
   staged.ai.mejora.extra = "";

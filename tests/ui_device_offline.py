@@ -304,6 +304,7 @@ def exercise(browser, width, height):
         activate("[data-tab=mejorables]")
         assert page.input_value("#rank-more") == ""
         assert shown() == ["fb-1"] and "Ponle: Fishman Fluence" in page.locator("#podium .pod").inner_text()
+        assert "$" not in page.locator("#podium .up-steps").inner_text()  # el costo va adentro
         if SHOTS:
             page.locator("#podium").screenshot(path=f"{SHOTS}/upgrades-{width}.png")
             page.evaluate("document.querySelector('#podium .pod').click()")

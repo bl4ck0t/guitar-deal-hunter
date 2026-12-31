@@ -54,6 +54,7 @@ _AD = re.compile(rf"^\W*(\d+)\s*\|\s*([^|]+?)\s*\|\s*([AFX])\s*\|{_NUM}\|{_NUM}\
 _GOOD = re.compile(r"duncan(?!\s+designed)|dimarzio|\bemg\b(?![\s-]*hz)|fishman|fluence|bare\s*knuckle|\bbkp\b|lundgren|tonerider|lollar|suhr|\bibz\b", re.I)
 _BRIDGE = re.compile(r"floyd|puente|tr[eé]molo|bridge|evertune|sustainiac|\bbloque\b", re.I)
 _NOTHING = re.compile(r"(?:nada|ninguna|ninguno|no aplica|-)\W*", re.I)
+USED = 200_000  # lo que cuesta un juego de pastillas usado, dicho por el comprador
 FINE = 7.5  # pastillas de esta nota para arriba no se cambian
 AD_BATCH, MIN_SCORE = 25, 50
 
@@ -90,11 +91,12 @@ def of(row: dict, entry: dict | None, ad: dict | None, niv: float | None) -> dic
     if not entry or not niv or not ad or not ad.get("que") or ad.get("h") != _sign(row):
         return None
     then = round(min(10.0, entry["base"] + 1, ad["queda"]), 1)
-    steps, last = [], (then, ad["costo"])
+    less = max(0, ad["costo"] - USED)  # las pastillas se compran usadas: lo leído con precio de nuevas baja en todas las etapas
+    steps, last = [], (then, ad["costo"] - less)
     for (level, cost), room in zip(ad.get("etapas") or [], (1.5, 2)):  # cada etapa incluye la anterior: ni baja el nivel ni cuesta menos
-        last = round(max(last[0], min(10.0, entry["base"] + room, level)), 1), max(last[1], cost)
+        last = round(max(last[0], min(10.0, entry["base"] + room, level)), 1), max(last[1], cost - less)
         steps.append({"queda": last[0], "costo": last[1]})
-    return {"base": entry["base"], "queda": then, "costo": ad["costo"], "seguro": entry["seguro"], "que": ad["que"], "trae": ad["trae"], "etapas": steps, "extra": ad.get("extra") or ""} if then > niv else None
+    return {"base": entry["base"], "queda": then, "costo": ad["costo"] - less, "seguro": entry["seguro"], "que": ad["que"], "trae": ad["trae"], "etapas": steps, "extra": ad.get("extra") or ""} if then > niv else None
 
 
 def _level(group: list[dict]) -> float:

@@ -374,10 +374,10 @@ function ring(score, lg = false) {
 // Solo en su pestaña: por qué está ahí.
 const lvl = (n) => (Math.round(n * 2) / 2).toLocaleString("es-CL");
 const upTab = () => state.tab === "mejorables" && !state.filters.discarded;
-// En la tarjeta van las etapas en corto; en la ficha, con lo que se le pone en cada una.
+// En la tarjeta van las etapas en corto y sin costo; en la ficha, lo que se le pone y cuánto cuesta cada una.
 const UP_SHORT = { "Con pastillas": "Pastillas", "Con pastillas y trastes nuevos": "+ trastes nuevos", "Su máximo potencial": "Máximo" };
 const upSteps = (l, u) => `<div class="up-steps"><span>Hoy trae ${esc(u.trae)}</span>
-  ${u.steps.map((s) => `<div title="${esc(s.what)}"><span>${esc(UP_SHORT[s.name])}</span><b>${Math.round(s.score)}</b><small>+ ${mil(s.costo)}</small></div>`).join("")}</div>`;
+  ${u.steps.map((s) => `<div title="${esc(s.what)}"><span>${esc(UP_SHORT[s.name])}</span><b>${Math.round(s.score)}</b></div>`).join("")}</div>`;
 function worthChip(l) {
   const u = upTab() ? upgrade(l) : null;
   if (u) return `<span class="reach in" title="Puntaje de hoy y en su máximo potencial. Nivel ${lvl(u.niv)} → ${lvl(u.tope)}">Potencial: ${Math.round(l.ai_score)} → ${Math.round(u.steps.at(-1).score)}</span>`;
@@ -1650,8 +1650,8 @@ function dealHTML(l) {
 function upgradeHTML(l) {
   const u = upgrade(l);
   return u ? `<section class="deal-box"><h4>Upgrades de a poco</h4><span class="reach in">Hoy: ${Math.round(l.ai_score)} puntos</span>
-    <ul>${u.steps.map((s) => `<li><span><b>${esc(s.name)}</b><small>${esc(s.what)}</small></span><span><b>${Math.round(s.score)} puntos</b><small>+ ${clp(s.costo)} · total ${clp(s.total)}</small></span></li>`).join("")}</ul>
-    <p>Hoy trae ${esc(u.trae)}. <span class="muted">Cada etapa incluye la anterior. Es una estimación: confirma con el vendedor qué pastillas trae.</span></p></section>` : "";
+    <ul>${u.steps.map((s) => `<li><span><b>${esc(s.name)}</b><small>${esc(s.what)}</small></span><span><b>${Math.round(s.score)} puntos</b><small>+ ${clp(s.costo)} · total ${clp(s.total)}</small>${s.caro ? "<small>⚠ Mucho gasto para esta guitarra</small>" : ""}</span></li>`).join("")}</ul>
+    <p>Hoy trae ${esc(u.trae)}. <span class="muted">Pastillas usadas, cerca de $200.000 el juego. Cada etapa incluye la anterior. Es una estimación: confirma con el vendedor qué pastillas trae.</span></p></section>` : "";
 }
 
 function breakdownHTML(ai) {

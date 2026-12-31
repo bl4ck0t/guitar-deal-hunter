@@ -9,7 +9,7 @@ import re
 from . import revision, scoring
 
 ACCEPTS, REFUSES = 8, 8  # puntos que suma decir que acepta permuta, o que resta decir que no, si diste prioridad a las permutas
-OVER_STEP, OVER_MAX = 50_000, 25  # un punto menos por cada $50.000 que pasan tu tope de efectivo
+OVER, OVER_MAX = 50, 40  # pasar tu tope de efectivo resta: 5 puntos por cada 10% de más. Un poco se negocia; mucho no es una opción, por buena que sea
 
 
 def value(item: dict) -> int:
@@ -89,18 +89,20 @@ def of(row: dict, settings: dict, ai: dict | None = None) -> dict | None:
 
 
 def rows(deal: dict | None, price: int | None, settings: dict) -> list[list]:
-    """Lo que el trato suma o resta en la nota. Sin prioridad a las permutas, es solo un dato que se muestra."""
-    if not deal or not settings.get("trade_first"):
+    """Lo que el trato suma o resta en la nota. Pasarse de tu tope resta siempre; aceptar permuta o no, solo si les diste prioridad."""
+    if not deal:
         return []
     out = []
-    if deal.get("piden"):
+    if not settings.get("trade_first"):
+        pass
+    elif deal.get("piden"):
         out.append([f"Te piden tu {deal['piden']}, que no entregas", -REFUSES])
     elif deal["acepta"] and (deal.get("ofrecida") or deal.get("con") or not price or price < scoring.FAKE_PRICE or not offers(settings)):  # si vale menos que todo lo tuyo, que permute no te sirve
         out.append(["Acepta permuta", ACCEPTS])
     elif deal["acepta"] is False:
         out.append(["No acepta permuta", -REFUSES])
-    if over := deal.get("falta"):
-        out.append([f"Pasa tu tope de efectivo por ${over:,}".replace(",", "."), -min(OVER_MAX, over / OVER_STEP)])
+    if (over := deal.get("falta")) and (cap := int(settings.get("budget_max_clp") or 0)):
+        out.append([f"Pasa tu tope de efectivo por ${over:,}".replace(",", "."), -min(OVER_MAX, OVER * over / cap)])
     return out
 
 

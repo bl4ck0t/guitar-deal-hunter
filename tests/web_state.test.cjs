@@ -113,6 +113,16 @@ test("precio/calidad premia el nivel frente a lo normal a ese precio, sin copias
   assert.equal(tabCount(rows, "calidad", true), 3);
 });
 
+test("upgradeables pide buena base, que mejore de verdad, que calce y que alcance; primero la que mejor queda por el total", () => {
+  const row = (id, price, mejora = {}, ai = {}, extra = {}) => ({ ...listing, id, price, ai_score: 65, ...extra,
+    ai: { verdict: "buena", fair_price_clp: price * 1.1, level: { niv: 6, cal: 9 }, parts: { est: 8 }, mejora: { base: 7.5, queda: 7.5, costo: 300000, seguro: 3, que: "Pastillas", ...mejora }, ...ai } });
+  const rows = [row("normal", 900000), row("barata", 500000), row("sin base", 500000, { base: 6 }), row("no mejora", 500000, { queda: 6.5 }), row("suposición", 500000, { seguro: 1 }),
+    row("no calza", 500000, {}, { level: { niv: 6, cal: 5 } }), row("no alcanza", 500000, {}, { trato: { acepta: false, falta: 200000 } }), row("cara", 500000, {}, { verdict: "cara" }),
+    row("maltratada", 500000, {}, { parts: { est: 4 } }), row("sin estudiar", 500000, {}, { mejora: undefined }), listing];
+  assert.deepEqual(ids(rankedRows(rows, "mejorables", {}, true)), ["barata", "normal"]);
+  assert.equal(tabCount(rows, "mejorables", true), 2);
+});
+
 test("a igual puntaje va primero la decisión final, luego la que pide menos plata", () => {
   const row = (id, pone, extra = {}) => ({ ...listing, id, ai: { ...listing.ai, decision: undefined, decided_rank: undefined, trato: { acepta: true, con: "Gibson", pone }, ...extra } });
   const rows = [row("cara", 700000), row("barata", 100000), row("elegida", 750000, { decided_rank: 2 }), { ...row("baja", 0), ai_score: 79 }];

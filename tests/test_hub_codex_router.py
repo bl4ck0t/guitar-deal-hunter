@@ -55,7 +55,7 @@ class SmartRouterTest(unittest.TestCase):
 
     def test_chatgpt_goes_first_with_the_right_model_for_each_agent(self):
         by = {"luna": ("gate", "quick", "cover", "seller_msg", "parse", "research"), "terra": ("glance", "observe", "observer"),
-              "sol": ("verify", "look", "explain", "identify", "ask", "reco", "count", "final", "price", "economist"), "astra": ("vara", "tasar")}
+              "sol": ("verify", "look", "explain", "identify", "ask", "reco", "count", "final", "price", "economist"), "astra": ("vara", "tasar", "mejoras")}
         for family, tasks in by.items():
             for task in tasks:
                 self.assertEqual(self.call(task)["_provider"], "chatgpt", task)

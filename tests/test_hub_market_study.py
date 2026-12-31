@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from hub import db, fichas, jobs, market_study, ranker, server, tasacion, trade
+from hub import db, fichas, jobs, market_study, mejoras, ranker, server, tasacion, trade
 
 
 class MarketStudyTest(unittest.TestCase):
@@ -121,6 +121,11 @@ class MarketStudyTest(unittest.TestCase):
         self.assertEqual(val(nuevo_clp=1_900_000)["nueva_clp"], 1_900_000)
 
     def test_appraisal_lines(self):
+        up = mejoras.read("0|7.5|6|7,5|$320.000|3|Fishman Fluence y clavijas\n1|9|6|10|100000|2|EMG 81\n2|7|6|6|0|3|nada\nhola\n9|7|6|8|1|3|x", 3)
+        self.assertEqual((up[0]["queda"], up[0]["costo"], up[0]["que"], "que" in up[2], len(up)), (7.5, 320_000, "Fishman Fluence y clavijas", False, 3))
+        self.assertEqual(mejoras.of(up[0], 5.5)["queda"], 7.0)  # la ganancia se suma al nivel de la vara
+        self.assertEqual(mejoras.of({**up[1], "base": 7}, 6)["queda"], 8.0)  # la base manda
+        self.assertIsNone(mejoras.of(up[2], 6)); self.assertIsNone(mejoras.of(up[0], None))
         got = tasacion.read("0|1499|X|950|3\n1 | $2000 | E | 2600 | 2\n2|900|X|1000|3\nhola\n9|900|X|500|3\n3|999999|X|5|1", 5)
         self.assertEqual(got, {0: {"nueva": 1499, "tipo": "X", "usada": 950, "seguro": 3}, 1: {"nueva": 2000, "tipo": "E", "usada": 2600, "seguro": 2}})
 

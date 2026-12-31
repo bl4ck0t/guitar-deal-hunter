@@ -1,4 +1,4 @@
-import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
+import { TABS, BAD, dealOf, matchesDeal, realPrice, priceVerdict, worth, upgrade, lastDrop, isNew, isGuitar, applyClientFilters, countHiddenDuplicates, tabCount, rankedRows } from "./ranking.js";
 import { createDeviceCache } from "./device-cache.js";
 import { createLightbox } from "./lightbox.js";
 
@@ -372,7 +372,12 @@ function ring(score, lg = false) {
 }
 
 // Solo en su pestaña: por qué está ahí.
+const lvl = (n) => (Math.round(n * 2) / 2).toLocaleString("es-CL");
+const upTab = () => state.tab === "mejorables" && !state.filters.discarded;
+const upText = (u) => `${u.que}. Cuesta cerca de ${clp(u.costo)} y en total te queda en ${clp(u.total)}.`;
 function worthChip(l) {
+  const u = upTab() ? upgrade(l) : null;
+  if (u) return `<span class="reach in" title="Nivel de la guitarra, de 0 a 10: como viene y con las mejoras puestas">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>`;
   const w = state.tab === "calidad" && !state.filters.discarded ? worth(l) : null;
   return w ? `<span class="reach in" title="Nivel de la guitarra, de 0 a 10, frente al que se consigue normalmente por ${clp(l.price)}. El orden también cuenta su estado.">Nivel ${Math.round(w.level)} · lo normal es ${Math.round(w.usual)}</span>` : "";
 }
@@ -398,6 +403,7 @@ function dealChip(l) {
   const chip = (cls, text, title = "") => `<span class="reach ${cls}"${title ? ` title="${esc(title)}"` : ""}>${esc(text)}</span>`;
   if (deal?.ofrecida) return deal.piden ? chip("mid", `⇄ Te piden tu ${deal.piden}`, `Hoy no la entregas.${deal.con ? ` Podrías ofrecerle tu ${deal.con} ${swapCash(deal.pone)}` : ""}${deal.falta ? `, que pasa tu tope por ${clp(deal.falta)}` : ""}`) : chip("in", "⇄ Te la ofrecen");
   const over = deal?.falta ? `Pasa tu tope de efectivo por ${clp(deal.falta)}` : "";
+  if (deal?.acepta === false && !over && cap && realPrice(l)) return chip("in", "✓ En presupuesto", `Solo venta. Hasta ${clp(cap)} en efectivo`);
   if (deal?.acepta === false) return chip("out", "Solo venta", ["El vendedor no acepta permuta", over].filter(Boolean).join(". "));
   if (deal?.con) return chip(deal.falta ? (deal.acepta ? "mid" : "out") : deal.acepta ? "in" : "maybe", `⇄ ${deal.con} ${swapCash(deal.pone)}`,
     [deal.acepta ? "Acepta permuta" : "No dice si acepta permuta: pregúntale", over].filter(Boolean).join(". "));
@@ -1166,7 +1172,7 @@ const podHTML = (l, tag) => `
         <div class="pod-head">${ring(l.ai_score)}${dealChip(l)}${worthChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
         <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
-        <div class="pod-why">${DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
+        <div class="pod-why">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upText(upgrade(l)))}` : DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
       </div>
     </article>`;
 
@@ -1248,7 +1254,7 @@ function cardHTML(l) {
         })() : ""}
         ${ai && DECISION[ai.decision] ? `<span class="ver ${DECISION[ai.decision][2]}" title="${esc(`${llmName(ai)}: ${ai.decision_why || ""}`)}">${DECISION[ai.decision][1]}${esc(DECISION[ai.decision][0])}</span>` : ai ? checkedChip(ai, l.ai_score || 0) : ""}
       </div>
-      ${ai ? `<div class="card-sum">${esc(gist(ai))}</div>` : ""}
+      ${ai ? `<div class="card-sum">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upText(upgrade(l)))}` : esc(gist(ai))}</div>` : ""}
       <div class="card-foot"><span>${isInternational(l) ? "🌍" : "📍"} ${esc(l.location || "Sin ubicación")}</span><span>${timeAgo(l.posted_at || l.first_seen)}</span></div>
     </div>
   </article>`;
@@ -1627,6 +1633,13 @@ function dealHTML(l) {
 }
 
 // Por qué tiene esa nota: cada parte y cuánto sumó.
+// Es del modelo como sale de fábrica: si este aviso ya trae cambios, el comprador lo descuenta.
+function upgradeHTML(l) {
+  const u = upgrade(l);
+  return u ? `<section class="deal-box"><h4>Con un par de upgrades</h4><span class="reach in">Nivel ${lvl(u.niv)} → ${lvl(u.queda)}</span>
+    <p>${esc(upText(u))} <span class="muted">Estimado para el modelo de fábrica: revisa si esta ya trae algo cambiado.</span></p></section>` : "";
+}
+
 function breakdownHTML(ai) {
   const b = ai?.breakdown;
   if (!b) return "";
@@ -2019,6 +2032,7 @@ function renderModal() {
             ${ai ? `<div class="lists">${list("A favor", (ai.pros || []).slice(0, 4), "pros")}${list("En contra", (ai.cons || []).slice(0, 4), "cons")}</div>` : ""}
             ${ai?.red_flags?.length ? list("⚠ Alertas", ai.red_flags, "flags") : ""}
             ${breakdownHTML(ai)}
+            ${upgradeHTML(l)}
             ${ai && ai.verdict !== "no_es_guitarra" ? `<div class="resumen-foot">
               ${hasFullAna
                 ? `<button type="button" class="btn sm ghost" data-mtab="ficha">📖 Leer análisis completo y ficha →</button>`
@@ -2637,7 +2651,7 @@ async function loadModelLibrary() {
 }
 
 const AGENT_NAMES = {
-  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", economist: "Economista", verify: "Evaluador con fotos",
+  gate: "Portero (qué es guitarra)", quick: "Puntaje rápido", vara: "Nivel de cada modelo", tasar: "Tasación de cada modelo", mejoras: "Luthier (upgrades)", glance: "Vistazo a las fotos", cover: "Portadas", observe: "Observador", research: "Investigador web", price: "Precios web", economist: "Economista", verify: "Evaluador con fotos",
   count: "Contador de cuerdas", look: "Dudas de fotos", identify: "Identificador", final: "Decisión final", explain: "Análisis escrito",
   ask: "Tus preguntas", reco: "Mi setup", observer: "Fotos de tu setup", seller_msg: "Mensajes al vendedor", parse: "Permutas", ping: "Prueba de conexión",
 };

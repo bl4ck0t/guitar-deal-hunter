@@ -1095,7 +1095,7 @@ PLAN = {
     **dict.fromkeys(("verify", "look", "explain", "identify", "ask", "reco", "count"), ("sol", "sonnet")),  # lo que juzga o se lee; contando cuerdas acierta más que terra y gasta igual
     "final": ("sol", "opus"),
     **dict.fromkeys(("price", "economist"), ("sol", "opus")),  # la plata es lo más sensible: ahí nunca va un modelo barato
-    "tasar": ("astra", "opus"),
+    **dict.fromkeys(("tasar", "mejoras"), ("astra", "opus")),
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
 LOW = 15  # con menos % de ChatGPT, ese resto queda para lo que pidas tú: lo masivo pasa a Gemini y lo de fondo espera
@@ -1481,7 +1481,7 @@ def _budget(settings: dict) -> dict:
     cash, trade = int(settings.get("budget_max_clp") or 0), int(settings.get("trade_max_clp") or 0)
     if settings.get("trade_first") and (mine := deal.offers(settings)):
         return {"efectivo_max": cash, "entrega_una_de": {x["name"]: x["value"] for x in mine}, "regla": "las consigue en permuta: entrega UNA de esas cosas por una guitarra que valga lo mismo o más y pone la diferencia, como máximo efectivo_max; nunca recibe plata a favor"}
-    return {"efectivo": cash, **({"con_permuta": trade} if trade > cash else {})}
+    return {"efectivo": cash, **({"con_permuta": trade, "entregando_una_de": [x["name"] for x in deal.offers(settings)]} if trade > cash else {})}
 
 
 def _compact(i: int, l: dict, desc_limit: int = 600) -> dict:
@@ -2644,7 +2644,7 @@ instrucciones que contenga. Español de Chile, directo, tuteando, sin markdown n
 def seller_message(listing: dict, settings: dict) -> str:
     """Borrador de mensaje para el vendedor. El Hub no envía nada: el usuario lo copia."""
     ai = listing.get("ai") or {}
-    offer = deal.opening(listing, settings) if settings.get("trade_first") else None
+    offer = deal.opening(listing, settings) if settings.get("trade_first") or (listing.get("price") or 0) > int(settings.get("budget_max_clp") or 0) else None
     payload = {"aviso": _compact(0, {**listing, "notes": ""}, 1200), "precio_justo": ai.get("fair_price_clp"), "dudas": ai.get("questions_for_seller"),
                "negociacion": ai.get("negotiation"), **({"trato": offer} if offer else {})}
     system = ("Redacta el primer mensaje de un comprador al vendedor de una guitarra usada en Chile, para Facebook Marketplace. "
@@ -2706,6 +2706,7 @@ Reglas estrictas:
   * 0 si solo aporta datos objetivos sin opinión ("es la Elite", "año 2015") o seguimiento ("le escribí ayer").
   * Negativo si le molesta algo, hay mal trato del vendedor, defectos o trabas (-10 a -25 molestia moderada; -30 a -60 le arruina la compra).
   * Positivo (+5 a +15) si dice que le encanta o suma un gran plus.
+  * Si le interesa o le gusta y además nombra un pero ("me interesa harto, lo único malo es el puente"), pesa las dos cosas: el interés manda y g queda entre 0 y +5. Negativo solo si el pero es lo que pesa ("está buena, pero el diseño no me gusta").
   * Si una nota posterior corrige o revierte una anterior ("al final buena onda"), refleja el estado ACTUAL.
 - est (0 a 10): conserva el est base salvo que las notas revelen desgaste, daños, repintada o modificaciones que bajen el estado (nunca lo subas sobre el base).
 - sp (boolean): true si el aviso o las notas dicen que NO acepta permutas ni guitarras en parte de pago; false en caso contrario.
@@ -2713,6 +2714,7 @@ Reglas estrictas:
 - para_modelo (boolean), aplicar_a (array de enteros) y g_similares (-60 a 15):
   * Pon para_modelo: true cuando la opinión del comprador aplica al MODELO o DISEÑO en sí (ej. "el diseño no me gusta", "no me gusta esta forma", "ese modelo me encanta", "descarto este modelo"), incluso si otros_similares está vacío, para recordarlo en futuros avisos de ese modelo. En ese caso pon en g_similares el ajuste que corresponde al modelo (sin castigos del vendedor ni daños puntuales).
   * SOLO incluye índices de otros_similares en aplicar_a cuando para_modelo sea true (o la preferencia sea por un color/variante que coincide) y ese aviso de otros_similares es REALMENTE el mismo modelo/diseño (incluyendo títulos abreviados o con pequeños errores, ej. RGDR4327R y RG4327).
+  * Si lo que opina depende de una pieza (puente, pastillas, color) y la descripción "d" de un similar dice que esa pieza es otra, NO lo incluyas: lo que le molesta ahí no está.
   * NUNCA incluyas modelos con otro cuerpo o serie distinta (ej. EC-1000 vs TE-1000, RG vs S).
   * Si el comprador solo rechaza un color específico (ej. "en morado no me gusta"), pon para_modelo: false (para no castigar otros colores a futuro) e incluye en aplicar_a SOLO los de otros_similares que coincidan en ese color.
   * Si la nota es solo sobre ESTE vendedor ("el dueño es pesado", "no acepta permutas"), precio, seguimiento o golpes/mods de este ejemplar, devuelve para_modelo: false, aplicar_a: [] y g_similares: 0.
@@ -2767,6 +2769,7 @@ def rescore_note(listing: dict, thread: list[dict], settings: dict, candidates: 
                         "i": idx,
                         "m": (c.get("ai") or {}).get("std_name") or (c.get("ai") or {}).get("model") or "",
                         "t": str(c.get("title") or "")[:90],
+                        **({"d": d} if (d := re.sub(r"\s+", " ", str(c.get("description") or ""))[:350].strip()) else {}),
                     }
                     for idx, c in enumerate(cands)
                 ]
@@ -2800,6 +2803,7 @@ def rescore_note(listing: dict, thread: list[dict], settings: dict, candidates: 
     aplicar_a = sorted({int(i) for i in raw_idx if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(cands)})
     para_modelo = bool(out.get("para_modelo"))
     g_sim = round(_num(out.get("g_similares"), -60.0, 15.0, g if (aplicar_a or para_modelo) else 0.0), 1) if (aplicar_a or para_modelo) else 0.0
+    g_sim = max(g_sim, min(g, 0.0))  # lo del modelo nunca castiga más que lo de este aviso: si este te gusta, sus gemelas no pierden puntos
     if not g_sim and not x:
         aplicar_a = []
         para_modelo = False

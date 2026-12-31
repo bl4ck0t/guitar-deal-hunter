@@ -431,6 +431,7 @@ class ImportsTest(unittest.TestCase):
             },
             "mayones",
         )
+        db.update_settings({"budget_max_clp": 3_000_000})
         base_ai = scoring.apply(
             {
                 "brand": "Mayones",

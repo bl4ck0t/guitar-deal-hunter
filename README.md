@@ -98,6 +98,7 @@ hub/
   portero.py           decide lo que ese filtro no reconoce
   scoring.py           puntaje, topes y nombre de cada modelo
   vara.py              calce y nivel de cada modelo, con una sola escala
+  mejoras.py           qué cambiarle a cada modelo, cuánto cuesta y cómo queda (pestaña Upgradeables)
   revision.py          reglas gratis y vistazo a las fotos
   cola.py              qué se analiza a fondo primero y cuántas por día
   equipo.py            orquestación del equipo de agentes

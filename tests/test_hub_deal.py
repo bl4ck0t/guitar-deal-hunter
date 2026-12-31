@@ -1,7 +1,8 @@
 """El trato: qué cosa tuya conviene entregar, cuánta plata pondrías y cómo pesa eso en la nota."""
 import unittest
+from unittest.mock import patch
 
-from hub import deal, revision, scoring
+from hub import deal, ranker, revision, scoring
 from hub.ranker import _expand
 
 MINE = [
@@ -79,7 +80,7 @@ class DealTest(unittest.TestCase):
         row = ad(2_580_000, asks.format("Ibanez J.Custom RG8420ZD"), "permuta")
         # Lo que piden no lo entregas: cuenta como cualquier otra de ese precio, con lo que podrías ofrecer tú.
         self.assertEqual(deal.of(row, CFG), {"acepta": True, "ofrecida": True, "piden": "RG8420ZD", "con": "Gibson", "pone": 1_240_000, "falta": 440_000})
-        self.assertEqual([v for _, v in deal.rows(deal.of(row, CFG), row["price"], CFG)], [-8, -8.8])
+        self.assertEqual([v for _, v in deal.rows(deal.of(row, CFG), row["price"], CFG)], [-8, -27.5])
         self.assertEqual(deal.told(row, CFG), "se la ofrecen, pero por su RG8420ZD, que no entrega; habría que contraofertar; "
                          "entregando su Gibson pone $1.240.000: pasa su tope de efectivo por $440.000")
         self.assertEqual(deal.of(ad(1_500_000, asks.format("Gibson Les Paul Studio 1996"), "permuta"), CFG), {"acepta": True, "ofrecida": True})
@@ -87,6 +88,8 @@ class DealTest(unittest.TestCase):
     def test_without_the_preference_it_only_informs(self):
         cfg = {**CFG, "trade_first": False}
         self.assertEqual(deal.rows(deal.of(ad(2_000_000, "Permuto"), cfg), 2_000_000, cfg), [])
+        self.assertEqual(deal.rows(deal.of(ad(700_000, "Solo venta"), cfg), 700_000, cfg), [])
+        self.assertEqual([v for _, v in deal.rows(deal.of(ad(880_000, "Solo venta"), cfg), 880_000, cfg)], [-5])  # pasarse del tope pesa igual
         self.assertNotIn("con", deal.of(ad(500_000), cfg))  # le alcanza en efectivo: no hace falta entregar nada
 
 
@@ -99,11 +102,23 @@ class ScoreTest(unittest.TestCase):
         base = self.score(ad(1_500_000))["score"]
         yes, no, far = self.score(ad(1_500_000, "Permuto")), self.score(ad(1_500_000, "Solo venta")), self.score(ad(4_500_000))
         self.assertEqual(yes["score"], base + 8)
-        self.assertEqual(no["score"], base - 8 - 14)
-        self.assertEqual(far["score"], base - 25)
+        self.assertEqual(no["score"], base - 8 - 40)
+        self.assertEqual(far["score"], base - 40)
         self.assertEqual(self.score(ad(300_000, "Permuto"))["score"], self.score(ad(300_000))["score"])  # más barata que todo lo tuyo: que permute no suma
         self.assertIn(["Acepta permuta", 8.0], yes["breakdown"]["extra"])  # siempre a la vista
         self.assertEqual(yes["raw"], yes["score"])  # también decide cuáles se analizan primero
+
+
+class NoteTest(unittest.TestCase):
+    def test_if_you_like_one_its_twins_are_not_punished(self):
+        row = {"id": "a", "title": "RG1527", "ai": {"parts": {"est": 8}}}
+        twin = {"id": "b", "title": "RG1527", "description": "Puente Gotoh", "ai": {}}
+        for g, sim, want, peers in ((3, -12, 0, []), (-15, -30, -15, [0]), (-15, 10, 10, [0]), (5, 5, 5, [0])):
+            out = {"g": g, "est": 8, "sp": False, "x": None, "datos": {}, "respuesta": "Ok", "para_modelo": True, "aplicar_a": [0], "g_similares": sim}
+            with patch.object(ranker, "_call", return_value={"structured_output": out}) as call:
+                got = ranker.rescore_note(row, [{"role": "user", "text": "me interesa, lo malo es el puente"}], {}, [twin])
+            self.assertEqual((got["g_similares"], got["aplicar_a"]), (want, peers))
+            self.assertIn("Puente Gotoh", call.call_args.args[0])
 
 
 class PriceAndSellerTest(unittest.TestCase):

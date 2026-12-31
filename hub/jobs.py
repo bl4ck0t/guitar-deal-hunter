@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from statistics import median
 from typing import Callable
 
-from . import config, db, deal, fichas, imports, market_study, model_cache, portero, ranker, relevance, revision, scoring, sync, tasacion, vara
+from . import config, db, deal, fichas, imports, market_study, mejoras, model_cache, portero, ranker, relevance, revision, scoring, sync, tasacion, vara
 from .photos import fetch_cached
 from .scrapers import SCRAPERS, SourceBlocked
 from .scrapers.common import Cancelled
@@ -656,7 +656,8 @@ def recompute() -> int:
             updates.append((l["id"], new_ai, None))
             l["ai"] = new_ai
 
-    judged, doubted, cap_of = vara.table(), vara.distrusted(settings), vara.rules(settings)
+    judged, doubted, cap_of, better = vara.table(), vara.distrusted(settings), vara.rules(settings), mejoras.table()
+    first = next((r.get("nombre") for r in settings.get("my_roles") or []), None)  # lo que más buscas
     for key, group in groups.items():
         # Al investigar un modelo puede cambiar de nombre: mientras la vara no pase de nuevo, vale lo que juzgó con el anterior.
         entry = judged.get(key) or next((judged[k] for l in group if (k := scoring.model_key(l["ai"])) in judged), None)
@@ -700,7 +701,9 @@ def recompute() -> int:
                 basis = {"certeza": "baja", "otra_version": True, "at": basis.get("at"), "valor": own, "avisos": 0, "usd": []} if other else basis
             if (said := revision.trade(l)) is not None and not old.get("before_note"):  # el aviso lo dice; tu nota manda sobre el aviso
                 old = {**old, "parts": {**old["parts"], "sin_permuta": not said}}
-            candidate = {**old, "level": level, "price_basis": basis}
+            candidate = {**{k: v for k, v in old.items() if k != "mejora"}, "level": level, "price_basis": basis}
+            if up := mejoras.of(better.get(key), level.get("niv") or old["parts"].get("niv")):
+                candidate["mejora"] = {**up, **({"primero": 1} if first and level.get("sirve") == vara.fit(first, vara.FULL) else {})}
             if old.get("decision") and old.get("raw") is None and not _decision_expired(l, {**old, "raw": 0}, settings):
                 candidate["decided_raw"] = old.get("score")  # versiones anteriores: la nota de entonces todavía no incluía la decisión
 
@@ -1279,6 +1282,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
         "ranked": 0,
         "judged": 0,
         "appraised": 0,
+        "upgrades": 0,
         "looked": 0,
         "verified": 0,
         "priced": 0,
@@ -1399,6 +1403,7 @@ def refresh(log, search_ids: list[int] | None = None, rank: bool | None = None, 
     try_claude(lambda: portero.run(log), "rescued")  # los que hubo que abrir para saber qué eran
     try_claude(lambda: vara.run(log), "judged")
     try_claude(lambda: tasacion.run(log), "appraised")
+    try_claude(lambda: mejoras.run(log), "upgrades")
     try_claude(lambda: revision.look(log), "looked")
     if totals["details"]:
         try_claude(lambda: rank_pending(log, scope="local")["ranked"], "ranked")
@@ -1461,9 +1466,9 @@ def scheduler_loop() -> None:
                     last_verify = time.time()  # mirar la cola también cuesta: una vez cada tres horas
                     from . import cola
                     looks = revision.allowance(cfg)["left"] and revision.waiting(cfg)
-                    if notes_waiting() or vara.due(cfg) or tasacion.due() or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
+                    if notes_waiting() or vara.due(cfg) or tasacion.due() or mejoras.due(cfg) or looks or cola.plan(cfg)["rows"] or equipo.undecided(auto=True, scope=scope_default):
                         start("verify", "Piloto automático: analizando las más importantes",
-                              lambda log: {"notes": read_notes(log), "judged": vara.run(log), "appraised": tasacion.run(log), "looked": revision.look(log), "verified": analyze_top(log),
+                              lambda log: {"notes": read_notes(log), "judged": vara.run(log), "appraised": tasacion.run(log), "upgrades": mejoras.run(log), "looked": revision.look(log), "verified": analyze_top(log),
                                            "priced": equipo.price_top(log, scope=scope_default),
                                            "decided": equipo.decide_top(log, auto=True, scope=scope_default)})
                 elif time.time() - last_explain > 3 * 3600 and (n := int(db.get_settings().get("auto_explain") or 0)) \

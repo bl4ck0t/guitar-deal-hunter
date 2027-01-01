@@ -766,7 +766,7 @@ def cancel_job() -> dict:
 
 
 class CatalogBody(BaseModel):
-    modo: Literal["light", "opus", "astra", "parar"]
+    modo: Literal["light", "opus", "astra", "parar", "corrido", "pausado"]
 
 
 @app.get("/api/catalog")
@@ -779,6 +779,9 @@ def catalog(body: CatalogBody) -> dict:
     """Pasa todo el catálogo por la IA. En pausa sigue solo; «parar» lo deja donde va."""
     if config.IS_CLOUD:
         raise HTTPException(400, "El catálogo se actualiza en tu PC y luego se sincroniza aquí.")
+    if body.modo in ("corrido", "pausado"):
+        jobs.catalogo.pace(body.modo == "corrido")
+        return jobs.catalogo.status()
     if body.modo == "parar":
         jobs.catalogo.stop()
         if (jobs.current() or {}).get("kind") == "catalogo":

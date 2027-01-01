@@ -19,6 +19,7 @@ TURN = 20 * 60  # después de esto deja pasar a las búsquedas que toquen y reto
 GROUP = 8
 TOP = 60  # desde este puntaje es importante
 SOME, REST = 40, 3600  # cada tanda del resto: cuántas puntúa, y cuánto descansa después
+RESTING = "Terminó una tanda; las que faltan van de a poco."
 MODELS = 200  # modelos por tanda, los más prometedores primero
 _tried: Counter = Counter()  # lo que no resultó en esta sesión: no se insiste para siempre
 
@@ -60,7 +61,8 @@ def status() -> dict:
         return {"modo": None}
     rows, since, mode = _rows(), s["desde"], s["modo"]
     top = [l for l in rows if _important(l)]
-    return {**s, "nombre": MODES[mode], "importantes_total": len(top), "importantes_listas": sum(_deep(l, since, mode) for l in top), "total": len(rows), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
+    hour = datetime.fromtimestamp(time.time() - 3600, timezone.utc).isoformat(timespec="seconds")
+    return {**s, "ultima_hora": sum(_deep(l, since, mode) and l["ai"]["at"] >= hour for l in rows), "nombre": MODES[mode], "importantes_total": len(top), "importantes_listas": sum(_deep(l, since, mode) for l in top), "total": len(rows), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
 
 
 def begin(mode: str) -> None:
@@ -76,6 +78,12 @@ def begin(mode: str) -> None:
 def stop() -> None:
     if state().get("estado") in ("andando", "pausa"):
         _set(estado="detenido", motivo="Lo detuviste tú.")
+
+
+def pace(nonstop: bool) -> None:
+    """De corrido, o con una hora de descanso entre tandas. Vale al tiro, también a mitad de una tanda; la pausa por cuota se respeta igual."""
+    resting = state().get("motivo") == RESTING
+    _set(corrido=nonstop, **({"vuelve": 0} if nonstop and resting else {}))
 
 
 def resume_due() -> bool:
@@ -119,8 +127,8 @@ def run(log) -> dict:
                 return done
             try:
                 went = _step(log, mode, since, done, jobs, equipo)
-                if went == "descansa":
-                    _pause("Terminó una tanda; las que faltan van de a poco.", time.time() + REST)
+                if went == "descansa" and not state().get("corrido"):
+                    _pause(RESTING, time.time() + REST)
                     log("Tanda lista. Descanso una hora y sigo.")
                     return done
                 if not went:

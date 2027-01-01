@@ -121,6 +121,8 @@
               <button type="button" data-catalog="light" title="Cada agente con su modelo de siempre: puntaje, nivel, precios y upgrades">Light · rápido y barato</button>
               <button type="button" data-catalog="opus" title="Todos los agentes con Opus 5.6, más fotos y análisis escrito de cada guitarra">Pesado · Opus 5.6</button>
               <button type="button" data-catalog="astra" title="Todos los agentes con Astra, más fotos y análisis escrito de cada guitarra">Pesado · Astra (ChatGPT)</button>
+              <button type="button" data-catalog="corrido" class="hidden" title="Una tanda tras otra. Solo para si se acaba la cuota, y ahí sigue solo cuando vuelve">⏩ Seguir sin descansos</button>
+              <button type="button" data-catalog="pausado" class="hidden" title="Descansa una hora después de cada tanda, para cuidar la cuota">Ir de a poco</button>
               <button type="button" data-catalog="parar" class="hidden">Detener</button>
             </div>
           </details>
@@ -151,6 +153,11 @@
       </section>
       <div class="hidden" id="deals-freshness" role="status"></div>
       <div class="stats" id="stats"></div>
+      <section id="deep-progress" class="deep-progress hidden" aria-label="Progreso del análisis a fondo">
+        <div class="deep-line"><b id="deep-title"></b><span id="deep-state" class="muted"></span></div>
+        <div class="deep-bar" id="deep-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i><i></i></div>
+        <p id="deep-detail" class="muted"></p>
+      </section>
 
       <!-- Compositor estilo Antigravity -->
       <section class="ask">

@@ -80,6 +80,24 @@ class CatalogTest(unittest.TestCase):
                 turns += 1
             self.assertEqual((turns, all(catalogo._deep(l, "a", "opus") for l in rows.values())), (12, True))
 
+    def test_nonstop_skips_the_rest_but_not_the_quota(self):
+        catalogo.begin("opus")
+        catalogo._pause(catalogo.RESTING, 9e12)
+        self.assertFalse(catalogo.resume_due())
+        catalogo.pace(True)
+        self.assertTrue(catalogo.resume_due())
+        with patch.object(catalogo, "_quota", return_value=None), patch.object(catalogo, "_step", side_effect=["descansa", "descansa", ""]) as step:
+            catalogo.run(Mock())
+        self.assertEqual((step.call_count, catalogo.state()["estado"]), (3, "listo"))
+        catalogo._pause("Se acabó la cuota de Claude de este rato.", 9e12)
+        catalogo.pace(True)
+        self.assertFalse(catalogo.resume_due())
+        catalogo._set(estado="andando")
+        catalogo.pace(False)
+        with patch.object(catalogo, "_quota", return_value=None), patch.object(catalogo, "_step", return_value="descansa") as step:
+            catalogo.run(Mock())
+        self.assertEqual((step.call_count, catalogo.state()["motivo"]), (1, catalogo.RESTING))
+
     def test_stopping_does_not_come_back_by_itself(self):
         catalogo.begin("astra")
         catalogo.stop()

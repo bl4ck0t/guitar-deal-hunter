@@ -249,10 +249,15 @@ def exercise(browser, width, height):
         """El nivel va en cada tarjeta, y el botón de catálogo solo está en el PC."""
         assert page.locator("[data-id=fb-1] .level-chip").first.inner_text() == "Nivel 8"
         assert page.locator("#catalog").is_visible() == (not mobile)
+        assert page.locator("#deep-title").inner_text() == "Análisis a fondo: 2 de 9 (22%)"
+        assert page.locator("#deep-bar").get_attribute("aria-valuenow") == "22" and "Importantes: 1 de 3" in page.locator("#deep-detail").inner_text()
+        if SHOTS:
+            page.screenshot(path=f"{SHOTS}/progreso-{width}.png")
         if not mobile:
             activate("#catalog > summary")
             page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('Importantes: 1 de 3 completas. En total, 7 de 9 con puntaje, 2 con análisis')")
             assert page.locator("#catalog [data-catalog=parar]").is_visible()
+            assert page.locator("#catalog [data-catalog=corrido]").is_visible() and page.locator("#catalog [data-catalog=pausado]").is_hidden()
             if SHOTS:
                 page.screenshot(path=f"{SHOTS}/catalogo.png")
             activate("#catalog > summary")

@@ -912,6 +912,7 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const seq = ++state.loadSeq;
   const isCurrent = () => seq === state.loadSeq && scope === state.market;
   const stats = loadStats(scope, { forceNetwork });
+  refreshDeep();
   const slow = setTimeout(() => {
     if (isCurrent()) updateRankingStatus("listings", state.listings.length
       ? "Estos son los avisos guardados en este dispositivo. Buscando cambios…"
@@ -2387,12 +2388,36 @@ async function pollJob() {
 }
 
 // Catálogo completo: el pesado puede tomar días y sigue solo cuando vuelve la cuota.
+const num = (n) => Number(n || 0).toLocaleString("es-CL");
+// La barra: lo claro ya tiene fotos y análisis escrito; lo tenue, solo puntaje.
+function paintDeep(s) {
+  const heavy = s.modo && s.modo !== "light", show = heavy && s.estado !== "listo" && state.market === "local";
+  $("#deep-progress").classList.toggle("hidden", !show);
+  if (!show) return;
+  const pct = (n) => (s.total ? (100 * n) / s.total : 0), deep = pct(s.a_fondo);
+  const shown = deep.toLocaleString("es-CL", { maximumFractionDigits: deep < 10 ? 1 : 0 });
+  $("#deep-title").textContent = `Análisis a fondo: ${num(s.a_fondo)} de ${num(s.total)} (${shown}%)`;
+  const back = s.vuelve * 1000 > Date.now() ? new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  $("#deep-state").textContent = s.estado === "detenido" ? "Detenido" : back ? `${/cuota/i.test(s.motivo) ? "Sin cuota por ahora" : "Descansando"} · sigue ${back}` : state.cloud ? "Avanza cuando la app del PC está abierta" : s.estado === "andando" ? "En curso" : "Sigue en un momento";
+  const bar = $("#deep-bar"), [done, scored] = bar.children;
+  bar.setAttribute("aria-valuenow", Math.round(deep));
+  done.style.width = `${deep}%`;
+  scored.style.width = `${Math.max(0, pct(s.puntuadas) - deep)}%`;
+  $("#deep-detail").textContent = `Importantes: ${num(s.importantes_listas)} de ${num(s.importantes_total)} · Con puntaje nuevo: ${num(s.puntuadas)}${s.ultima_hora ? ` · En la última hora: ${num(s.ultima_hora)} a fondo` : ""}`;
+}
+const refreshDeep = () => api("/api/catalog").then(paintDeep).catch(() => {}); // sin conexión se queda lo último
+
 async function loadCatalog() {
-  const s = await api("/api/catalog"), live = ["andando", "pausa"].includes(s.estado);
+  const s = await api("/api/catalog");
+  paintDeep(s);
+  const live = ["andando", "pausa"].includes(s.estado);
   const back = s.vuelve ? ` Sigue solo el ${new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}.` : "";
   $("#catalog-status").textContent = !s.modo ? "Vuelve a analizar todas las guitarras."
     : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? "" : `Importantes: ${s.importantes_listas} de ${s.importantes_total} completas. `}En total, ${s.puntuadas} de ${s.total} con puntaje${s.modo === "light" ? "" : `, ${s.a_fondo} con análisis a fondo`}. ${s.motivo || ""}${back}`;
   $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live);
+  const heavy = live && s.modo !== "light";
+  $("#catalog [data-catalog=corrido]").classList.toggle("hidden", !heavy || Boolean(s.corrido));
+  $("#catalog [data-catalog=pausado]").classList.toggle("hidden", !heavy || !s.corrido);
 }
 const CATALOG_ASK = {
   light: "Vuelve a puntuar todas las guitarras con los modelos de siempre. ¿Partir?",
@@ -2850,10 +2875,19 @@ function bind() {
   });
   $("#btn-ml").addEventListener("click", () => openMl());
   $("#btn-ml-top").addEventListener("click", () => openMl());
+  setInterval(() => { if (state.authenticated && !document.hidden && !$("#deep-progress").classList.contains("hidden")) refreshDeep(); }, 20000);
   $("#catalog").addEventListener("toggle", (e) => { if (e.target.open) loadCatalog().catch((x) => toast(x.message, true)); });
   $("#catalog").addEventListener("click", async (e) => {
     const mode = e.target.closest("[data-catalog]")?.dataset.catalog;
     if (!mode || (CATALOG_ASK[mode] && !confirm(CATALOG_ASK[mode]))) return;
+    if (mode === "corrido" || mode === "pausado") {
+      try {
+        await api("/api/catalog", { method: "POST", body: { modo: mode } });
+        await loadCatalog();
+        toast(mode === "corrido" ? "Listo: sigue de corrido, sin esperar una hora entre tandas." : "Listo: descansa una hora entre tandas.");
+      } catch (x) { toast(x.message, true); }
+      return;
+    }
     $("#catalog").open = false;
     await startJob("/api/catalog", { modo: mode });
   });

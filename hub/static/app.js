@@ -435,15 +435,14 @@ function delta(l) {
   if (!fair || !realPrice(l)) return "";
   const pct = Math.round(((l.price - fair) / fair) * 100);
   if (Math.abs(pct) < 2) return ""; // la etiqueta de precio ya lo dice
-  return `<span class="delta ${pct < 0 ? "down" : "up"}">${pct > 0 ? "+" : ""}${pct}%</span>`;
+  const about = sure(l.ai) ? "" : "≈"; // su valor es una estimación: aún no hay ventas comprobadas
+  return `<span class="delta ${pct < 0 ? "down" : "up"}" title="Frente a su valor${about ? " estimado: todavía no hay ventas comprobadas de este modelo" : ""}">${about}${pct > 0 ? "+" : ""}${pct}%</span>`;
 }
 
 // ------------------------------------------------------------------ vistas
 const MARKET_META = {
   local: {
-    eyebrow: "✦ RADAR DE GUITARRAS · CHILE",
     title: "Ofertas locales",
-    sub: "Oportunidades en Chile (Facebook Marketplace, Mercado Libre y permutas) filtradas según tu setup y gustos.",
     placeholder: "Pregunta, compara modelos o pide consejo…",
     chips: [
       "¿Cuáles son las 3 mejores compras hoy en Chile?",
@@ -459,9 +458,7 @@ const MARKET_META = {
     ],
   },
   international: {
-    eyebrow: "✦ RADAR DE GUITARRAS · TODO EL MUNDO",
     title: "Ofertas internacionales",
-    sub: "Oportunidades de todo el mundo (Reverb global, Japón, Europa, Reino Unido, EE. UU. y más) con costo estimado puesto en Chile.",
     placeholder: "Pregunta por una importación o compara…",
     chips: [
       "¿Cuáles son las 3 mejores importaciones hoy?",
@@ -495,9 +492,7 @@ function syncMarketChrome() {
   const meta = MARKET_META[m];
   const f = state.filters;
   paintMobile(state.mobile);
-  $("#deals-eyebrow").textContent = meta.eyebrow;
   $("#deals-title").textContent = meta.title;
-  $("#deals-sub").textContent = meta.sub;
   $$("#market-tabs button").forEach((b) => {
     const on = b.dataset.market === m;
     b.classList.toggle("on", on);
@@ -616,8 +611,8 @@ function announce(v, loading) {
 function tabHint(k) {
   if (k === "gangas") {
     return state.market === "international"
-      ? "Te sirven (60 puntos o más) y puestas en Chile quedan al menos 10% bajo lo que normalmente cuesta importar ese modelo. Primero las comprobadas, ordenadas por descuento."
-      : "Te sirven (60 puntos o más) y están al menos 10% bajo el precio justo en Chile. Primero las comprobadas, ordenadas por descuento.";
+      ? "Puestas en Chile quedan al menos 10% bajo lo que normalmente cuesta importar ese modelo. Primero las que más te sirven, ordenadas por descuento; las de menos puntaje quedan al final."
+      : "Están al menos 10% bajo el precio justo en Chile. Primero las que más te sirven, ordenadas por descuento; las de menos puntaje quedan al final.";
   }
   if (k === "revisar") {
     return state.market === "international"
@@ -835,7 +830,6 @@ function renderStatsData(s, scope = state.market) {
   const num = (n) => Number(n || 0).toLocaleString("es-CL");
   $("#stats").innerHTML = `
     <button type="button" class="stat" data-stat-act="all" title="${esc(parts.join(" · "))}. Clic: ver todos, sin filtros"><b>${num(s.total)}</b> avisos vigentes</button>
-    <span class="stat" title="Todos parten con una nota según su texto. Después, de a poco y por importancia, se revisan las fotos y se investigan a fondo"><b>${num(s.ranked)}</b> con nota${scope === "local" ? ` · <b>${num(s.looked)}</b> con fotos revisadas · <b>${num(s.deep)}</b> a fondo` : ""}</span>
     <button type="button" class="stat${state.filters.favorites ? " active" : ""}" data-stat-act="fav" title="Ver solo tus favoritos"><b>${num(s.favorites)}</b> favorito${s.favorites === 1 ? "" : "s"}</button>
     <span class="stat">${scope === "international" ? "Última captura" : "Última búsqueda"} <b>${s.last_run ? timeAgo(s.last_run) : "nunca"}</b></span>`;
   const btn = $("#btn-rank");
@@ -912,7 +906,6 @@ async function loadDeals({ revalidate = false, forceNetwork = false } = {}) {
   const seq = ++state.loadSeq;
   const isCurrent = () => seq === state.loadSeq && scope === state.market;
   const stats = loadStats(scope, { forceNetwork });
-  refreshDeep();
   const slow = setTimeout(() => {
     if (isCurrent()) updateRankingStatus("listings", state.listings.length
       ? "Estos son los avisos guardados en este dispositivo. Buscando cambios…"
@@ -1199,7 +1192,7 @@ const podHTML = (l, tag) => `
       <div class="pod-body">
         <div class="pod-head">${ring(l.ai_score)}${levelChip(l)}${dealChip(l)}${worthChip(l)}</div>
         <div class="pod-title" title="${esc(l.title)}">${esc(displayTitle(l))}</div>
-        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}${l.ai.fair_price_clp && !sure(l.ai) ? `<small class="muted" title="Su valor es una estimación: todavía no hay ventas comprobadas de este modelo">est.</small>` : ""}</div>
+        <div class="price-row"><span class="price">${clp(l.price)}</span>${fxChip(l)}${verdictChip(l)}${delta(l)}${unseenChip(l)}</div>
         ${upTab() && upgrade(l) ? upSteps(l, upgrade(l)) : ""}
         <div class="pod-why">${upTab() && upgrade(l) ? `<b>Ponle:</b> ${esc(upgrade(l).que)}` : DECISION[l.ai.decision] ? `<b>${esc(DECISION[l.ai.decision][0])}.</b> ${esc(l.ai.decision_why || "")}` : esc(gist(l.ai))}</div>
       </div>
@@ -2391,14 +2384,15 @@ async function pollJob() {
 const num = (n) => Number(n || 0).toLocaleString("es-CL");
 // La barra: lo claro ya tiene fotos y análisis escrito; lo tenue, solo puntaje.
 function paintDeep(s) {
-  const heavy = s.modo && s.modo !== "light", show = heavy && s.estado !== "listo" && state.market === "local";
+  const heavy = s.modo && s.modo !== "light", show = Boolean(heavy && s.estado !== "listo");
   $("#deep-progress").classList.toggle("hidden", !show);
+  if (state.cloud) $("#deep-panel").classList.toggle("hidden", !show); // en el celular el panel solo trae esta barra
   if (!show) return;
   const pct = (n) => (s.total ? (100 * n) / s.total : 0), deep = pct(s.a_fondo);
   const shown = deep.toLocaleString("es-CL", { maximumFractionDigits: deep < 10 ? 1 : 0 });
   $("#deep-title").textContent = `Análisis a fondo: ${num(s.a_fondo)} de ${num(s.total)} (${shown}%)`;
   const back = s.vuelve * 1000 > Date.now() ? new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-  $("#deep-state").textContent = s.estado === "detenido" ? "Detenido" : back ? `${/cuota/i.test(s.motivo) ? "Sin cuota por ahora" : "Descansando"} · sigue ${back}` : state.cloud ? "Avanza cuando la app del PC está abierta" : s.estado === "andando" ? "En curso" : "Sigue en un momento";
+  $("#deep-state").textContent = s.estado === "detenido" ? "Detenido" : back ? `${/cuota/i.test(s.motivo) ? "Sin cuota por ahora" : "Descansando"} · sigue ${back}` : state.cloud ? "Avanza cuando la app del PC está abierta" : s.espera ? `Espera que termine: ${s.espera}` : s.estado === "andando" ? "En curso" : "Sigue en un momento";
   const bar = $("#deep-bar"), [done, scored] = bar.children;
   bar.setAttribute("aria-valuenow", Math.round(deep));
   done.style.width = `${deep}%`;
@@ -2413,8 +2407,9 @@ async function loadCatalog() {
   const live = ["andando", "pausa"].includes(s.estado);
   const back = s.vuelve ? ` Sigue solo el ${new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}.` : "";
   $("#catalog-status").textContent = !s.modo ? "Vuelve a analizar todas las guitarras."
-    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? "" : `Importantes: ${s.importantes_listas} de ${s.importantes_total} completas. `}En total, ${s.puntuadas} de ${s.total} con puntaje${s.modo === "light" ? "" : `, ${s.a_fondo} con análisis a fondo`}. ${s.motivo || ""}${back}`;
-  $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live);
+    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? `${num(s.puntuadas)} de ${num(s.total)} con puntaje.` : `${num(s.a_fondo)} de ${num(s.total)} a fondo.`} ${s.motivo || ""}${back}${s.atento && s.estado !== "detenido" ? " Ahora solo analiza a fondo las nuevas." : ""}`;
+  $("#catalog-more").classList.toggle("hidden", $("#deep-progress").classList.contains("hidden"));
+  $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live && !(s.atento && s.estado === "listo"));
   const heavy = live && s.modo !== "light";
   $("#catalog [data-catalog=corrido]").classList.toggle("hidden", !heavy || Boolean(s.corrido));
   $("#catalog [data-catalog=pausado]").classList.toggle("hidden", !heavy || !s.corrido);
@@ -2550,6 +2545,7 @@ async function loadSettings() {
     return;
   }
   refreshAiStatus().catch(() => {});
+  refreshDeep();
   if (!state.cloud) {
     loadProviderBalances().catch(() => {});
     loadDeepStatus().catch(() => {});
@@ -2875,9 +2871,15 @@ function bind() {
   });
   $("#btn-ml").addEventListener("click", () => openMl());
   $("#btn-ml-top").addEventListener("click", () => openMl());
-  setInterval(() => { if (state.authenticated && !document.hidden && !$("#deep-progress").classList.contains("hidden")) refreshDeep(); }, 20000);
+  setInterval(() => { if (state.authenticated && !document.hidden && !$("#view-settings").classList.contains("hidden")) refreshDeep(); }, 20000);
   $("#catalog").addEventListener("toggle", (e) => { if (e.target.open) loadCatalog().catch((x) => toast(x.message, true)); });
   $("#catalog").addEventListener("click", async (e) => {
+    if (e.target.closest("#catalog-more")) {
+      $("#catalog").open = false;
+      $(".tab[data-view=settings]").click();
+      $("#deep-panel").scrollIntoView({ block: "center" });
+      return;
+    }
     const mode = e.target.closest("[data-catalog]")?.dataset.catalog;
     if (!mode || (CATALOG_ASK[mode] && !confirm(CATALOG_ASK[mode]))) return;
     if (mode === "corrido" || mode === "pausado") {

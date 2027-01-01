@@ -69,7 +69,7 @@ class CatalogTest(unittest.TestCase):
         self.enterContext(patch.object(catalogo.portero, "clean"))
         jobs_ = Mock(rank_pending=ranked, verify_listings=looked, explain_one=lambda i, **_: rows[i]["ai"].update(analysis="Texto"))
         team = Mock(guarded=lambda fn, *_: fn)
-        with patch.object(catalogo, "_rows", lambda: list(rows.values())), patch.object(catalogo, "_models", return_value=0), patch.object(db, "get_listing", rows.get):
+        with patch.object(catalogo, "_rows", lambda: list(rows.values())), patch.object(catalogo, "_models", return_value=0), patch.object(db, "get_listing", rows.get), patch.object(db, "update_listing", lambda i, ai: rows[i].update(ai=ai)):
             go = lambda: catalogo._step(Mock(), "opus", "a", {"puntuadas": 0, "a_fondo": 0}, jobs_, team)
             self.assertEqual([go() for _ in range(4)], ["sigue", "sigue", "sigue", "descansa"])
             self.assertEqual(made, [("puntaje", 2, True), ("fotos", 2, True)])  # solo las importantes, y completas
@@ -97,6 +97,64 @@ class CatalogTest(unittest.TestCase):
         with patch.object(catalogo, "_quota", return_value=None), patch.object(catalogo, "_step", return_value="descansa") as step:
             catalogo.run(Mock())
         self.assertEqual((step.call_count, catalogo.state()["motivo"]), (1, catalogo.RESTING))
+
+    def test_when_finished_only_new_ones_are_studied_and_nothing_is_repeated(self):
+        full = {"at": "2026-12-31T06", "llm": "Claude · Opus 5.6", "verified": True, "analysis": "Texto"}
+        rows = {i: {"id": i, "ai_score": 30, "ai": ai, "first_seen": seen} for i, ai, seen in [
+            ("lista", dict(full), "2026-12-01"), ("fallida", {}, "2026-12-01"), ("nueva", {}, "2027-01-03")]}
+        self.saved.update(modo="opus", desde="2026-12-31T05", estado="listo", termino="2027-01-02", corrido=True, modelos=True, importantes=True)
+        seen = []
+
+        def ranked(_log, ids):
+            for i in ids:
+                rows[i]["ai"] = {"at": "2027-01-03", "llm": "Claude · Opus 5.6"}
+            return {"ranked": len(ids)}
+
+        def looked(_log, part, lean):
+            seen.extend(l["id"] for l in part)
+            for l in part:
+                l["ai"].update(verified=True)
+
+        for target, name, value in [(catalogo, "_rows", lambda: list(rows.values())), (db, "get_listing", rows.get), (db, "update_listing", lambda i, ai: rows[i].update(ai=ai)),
+                                    (catalogo.portero, "clean", Mock()), (jobs, "rank_pending", ranked), (jobs, "verify_listings", looked), (catalogo, "_looked", 0.0),
+                                    (catalogo, "_quota", lambda _m: None), (jobs, "explain_one", lambda i, **_: rows[i]["ai"].update(analysis="Texto"))]:
+            self.enterContext(patch.object(target, name, value))
+        models = self.enterContext(patch.object(catalogo, "_models"))
+        self.assertTrue(catalogo.resume_due())
+        catalogo.run(Mock())
+        self.assertEqual((seen, self.saved["estado"], self.saved["termino"]), (["nueva"], "listo", "2027-01-02"))
+        models.assert_not_called()
+        # Si después la revisa el piloto con otro modelo o cambia su precio, no vuelve a la fila.
+        for i in ("lista", "nueva"):
+            self.assertEqual(rows[i]["ai"]["fondo"], "2026-12-31T05")
+            rows[i]["ai"].update(llm="ChatGPT · luna", analysis_old=True)
+        catalogo._looked = 0.0
+        self.assertFalse(catalogo.resume_due())
+        catalogo.stop()
+        self.assertEqual(self.saved["estado"], "detenido")
+
+    def test_running_out_of_quota_is_not_a_failed_try(self):
+        for quota, tries in ((("x", 1), 0), (None, 1)):
+            catalogo._tried.clear()
+            with patch.object(catalogo, "_quota", return_value=quota), self.assertRaises(ranker.ClaudeError):
+                catalogo._score(Mock(), [{"id": "a", "ai": {}}], 5, "opus", "z", {"puntuadas": 0}, Mock(rank_pending=Mock(side_effect=ranker.ClaudeError("cuota"))))
+            self.assertEqual(catalogo._tried["a"], tries)
+
+    def test_outdated_texts_wait_until_everything_is_done(self):
+        ai = {"at": "b", "llm": "Claude · Opus 5.6", "verified": True, "analysis": "Texto", "analysis_old": True}
+        rows = {"vieja": {"id": "vieja", "ai": ai}}
+        wrote = []
+        team = Mock(guarded=lambda fn, *_: fn)
+        with patch.object(db, "get_listing", rows.get), patch.object(db, "update_listing"):
+            for final in (False, True):
+                catalogo._study(Mock(), list(rows.values()), "opus", "a", {"a_fondo": 0}, Mock(explain_one=lambda i, **_: wrote.append(final)), team, final=final)
+        self.assertEqual(wrote, [True])
+
+    def test_a_new_evaluation_keeps_the_seal(self):
+        row = {"id": "x", "title": "Ibanez RG", "ai": {"fondo": "s", "analysis": "Texto"}}
+        with patch.object(db, "update_listing") as save, patch.object(db, "get_note_thread", return_value=[]), patch.object(jobs, "ficha_of", return_value=None):
+            jobs._save_ai(row, {"score": 50, "verdict": "x", "at": "z"})
+        self.assertEqual(save.call_args.kwargs["ai"]["fondo"], "s")
 
     def test_stopping_does_not_come_back_by_itself(self):
         catalogo.begin("astra")

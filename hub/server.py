@@ -771,7 +771,8 @@ class CatalogBody(BaseModel):
 
 @app.get("/api/catalog")
 def catalog_status() -> dict:
-    return jobs.catalogo.status()
+    now = jobs.current() if jobs.busy() else None  # mientras corre otra tarea, el catálogo espera su turno
+    return {**jobs.catalogo.status(), "espera": now["label"] if now and now["kind"] != "catalogo" else ""}
 
 
 @app.post("/api/catalog")

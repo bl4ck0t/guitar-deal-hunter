@@ -104,9 +104,8 @@
     <section id="view-deals" class="view">
       <div class="page-heading deals-heading">
         <div>
-          <span class="eyebrow" id="deals-eyebrow">✦ RADAR DE GUITARRAS · CHILE</span>
           <h1 id="deals-title">Ofertas locales</h1>
-          <p id="deals-sub">Oportunidades en Chile (Facebook Marketplace, Mercado Libre y permutas) filtradas según tu setup y gustos.</p>
+          <div class="stats" id="stats"></div>
         </div>
         <div class="market-bar">
           <div class="market-switch" id="market-tabs" role="tablist" aria-label="Mercado de ofertas">
@@ -124,6 +123,7 @@
               <button type="button" data-catalog="corrido" class="hidden" title="Una tanda tras otra. Solo para si se acaba la cuota, y ahí sigue solo cuando vuelve">⏩ Seguir sin descansos</button>
               <button type="button" data-catalog="pausado" class="hidden" title="Descansa una hora después de cada tanda, para cuidar la cuota">Ir de a poco</button>
               <button type="button" data-catalog="parar" class="hidden">Detener</button>
+              <button type="button" id="catalog-more" class="hidden">Ver el progreso en Ajustes</button>
             </div>
           </details>
           <button type="button" id="btn-ml-top" class="btn sm hidden" title="Abre Mercado Libre en una ventana de la app: guarda avisos y precios de cada página que recorres">↻ Mercado Libre</button>
@@ -152,12 +152,6 @@
           <button type="button" class="btn ghost sm hidden" data-mobile="cancel">Cancelar solicitud</button></div>
       </section>
       <div class="hidden" id="deals-freshness" role="status"></div>
-      <div class="stats" id="stats"></div>
-      <section id="deep-progress" class="deep-progress hidden" aria-label="Progreso del análisis a fondo">
-        <div class="deep-line"><b id="deep-title"></b><span id="deep-state" class="muted"></span></div>
-        <div class="deep-bar" id="deep-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i><i></i></div>
-        <p id="deep-detail" class="muted"></p>
-      </section>
 
       <!-- Compositor estilo Antigravity -->
       <section class="ask">
@@ -196,9 +190,6 @@
       <div class="rank-bar">
         <nav id="rank-tabs" class="rank-tabs" role="tablist" aria-label="Separar el ranking"></nav>
         <select id="rank-more" class="brand-select rank-more" aria-label="Ver por rol u otra lista" title="Tus roles y las demás listas"></select>
-      </div>
-      <div class="rank-line">
-        <div id="price-chips" class="price-chips" role="group" aria-label="Ver solo según el precio"></div>
         <div class="brand-picker" id="brand-picker">
           <select id="f-brand" class="brand-select" aria-label="Filtrar ranking por marca" title="Ver mejores, gangas y pestañas solo de esta marca">
             <option value="">Todas las marcas</option>
@@ -211,7 +202,10 @@
         <button type="button" class="btn sm" id="scout-run">Investigar</button>
       </aside>
 
-      <h2 class="section-title"><span id="podium-title">Las mejores para ti</span> <span id="rank-hint" class="muted"></span></h2>
+      <div class="list-head">
+        <h2 class="section-title"><span id="podium-title">Las mejores para ti</span> <span id="rank-hint" class="muted"></span></h2>
+        <div id="price-chips" class="price-chips" role="group" aria-label="Ver solo según el precio"></div>
+      </div>
       <div id="podium-wrap" class="podium-wrap hidden">
         <div id="podium" class="podium"></div>
       </div>
@@ -301,7 +295,6 @@
     <section id="view-imports" class="view hidden">
       <div class="page-heading deals-heading">
         <div>
-          <span class="eyebrow">✦ MERCADO INTERNACIONAL</span>
           <h1>Importación internacional → Chile</h1>
           <p>Busca o agrega guitarras de Reverb (todo el mundo), Japón, Europa, Reino Unido y EE. UU., calcula su costo real puesto en Chile y compáralas contra el mercado local.</p>
         </div>
@@ -473,7 +466,6 @@
     <section id="view-setup" class="view hidden">
       <div class="page-heading">
         <div>
-          <span class="eyebrow">✦ TU COLECCIÓN</span>
           <h1>Mi setup</h1>
           <p>Lo que tienes, qué entregarías en una permuta y qué buscas para cada rol.</p>
         </div>
@@ -524,7 +516,6 @@
     <section id="view-trades" class="view hidden">
       <div class="page-heading">
         <div>
-          <span class="eyebrow">✦ NEGOCIACIÓN</span>
           <h1>Permutas</h1>
           <p>Evalúa ofertas con análisis de mercado, fotos y veredicto claro en un solo lugar.</p>
         </div>
@@ -568,7 +559,6 @@
     <section id="view-searches" class="view hidden">
       <div class="page-heading">
         <div>
-          <span class="eyebrow">✦ EXPLORAR</span>
           <h1>Búsquedas</h1>
           <p>Define los avisos que Guitar Hub debe rastrear en Chile.</p>
         </div>
@@ -612,7 +602,6 @@
     <section id="view-settings" class="view hidden">
       <div class="page-heading">
         <div>
-          <span class="eyebrow">✦ PREFERENCIAS</span>
           <h1>Ajustes</h1>
           <p>Tu perfil de comprador, proveedores de IA y sincronización.</p>
         </div>
@@ -743,6 +732,11 @@
         <div>
           <section class="panel balance-panel hidden" id="deep-panel">
             <h3>Cómo va la revisión</h3>
+            <div id="deep-progress" class="deep-progress hidden">
+              <div class="deep-line"><b id="deep-title"></b><span id="deep-state" class="muted"></span></div>
+              <div class="deep-bar" id="deep-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i><i></i></div>
+              <p id="deep-detail" class="muted"></p>
+            </div>
             <div id="deep-status" aria-live="polite"></div>
           </section>
           <section class="panel balance-panel" id="balance-panel">

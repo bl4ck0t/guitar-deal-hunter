@@ -224,7 +224,7 @@ def _save_ai(listing: dict, res: dict) -> None:
         # Si el título no nombra ninguna («2025 Ford Ranger»), Claude tiene razón y se descarta al tiro.
         res = {**res, "verdict": "sin_datos", "score": 25, "dijo_no_guitarra": True}
     old = listing.get("ai") or {}
-    res = _with_facts({**res, **{k: old[k] for k in FROM_NOTES if k in old}})
+    res = _with_facts({**res, **{k: old[k] for k in (*FROM_NOTES, "fondo") if k in old}})  # fondo: el sello de catalogo.py
     if old.get("identification") and not res.get("identification"):
         res = {**res, "identification": old["identification"]}
     if old.get("analysis"):

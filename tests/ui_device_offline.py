@@ -143,6 +143,12 @@ def exercise(browser, width, height):
             wait_for("#settings-form [type=submit]:enabled")
             return saved_settings[-1]
 
+        def check_progress():
+            wait_for("#deep-progress #deep-bar[aria-valuenow='22']")
+            assert page.locator("#deep-title").inner_text() == "Análisis a fondo: 2 de 9 (22%)" and "Importantes: 1 de 3" in page.locator("#deep-detail").inner_text()
+            if SHOTS:
+                page.locator("#deep-panel").screenshot(path=f"{SHOTS}/ajustes-{width}.png")
+
         activate(".tab[data-view=settings]")
         wait_for("#settings-form [type=submit]:enabled")
         check_width()
@@ -151,12 +157,14 @@ def exercise(browser, width, height):
         if mobile:
             assert bridge.is_hidden() and mobile_search.is_hidden()
             assert page.locator("[name=llm_provider]").is_hidden()
-            assert page.locator("#balance-panel").is_hidden() and page.locator("#deep-panel").is_hidden()
+            assert page.locator("#balance-panel").is_hidden() and page.locator("#deep-status").inner_text() == ""
+            check_progress()
             page.wait_for_function("document.querySelector('#ai-conn-desc').textContent.includes('IA del PC disponible')")
             data = save()
             assert not {"chatgpt_enabled", "claude_enabled", "llm_provider", "mobile_refresh_enabled", "cloud_ai_bridge",
                         "cloud_url", "cloud_sync_token"}.intersection(data)
             return
+        check_progress()
         wait_for("#provider-balances [role=progressbar]")
         wait_for("#deep-status [aria-valuenow='25']")
         wait_for("#deep-status [aria-valuenow='50']")
@@ -249,13 +257,12 @@ def exercise(browser, width, height):
         """El nivel va en cada tarjeta, y el botón de catálogo solo está en el PC."""
         assert page.locator("[data-id=fb-1] .level-chip").first.inner_text() == "Nivel 8"
         assert page.locator("#catalog").is_visible() == (not mobile)
-        assert page.locator("#deep-title").inner_text() == "Análisis a fondo: 2 de 9 (22%)"
-        assert page.locator("#deep-bar").get_attribute("aria-valuenow") == "22" and "Importantes: 1 de 3" in page.locator("#deep-detail").inner_text()
+        assert page.locator("#view-deals #deep-progress").count() == 0 and "fondo" not in page.locator("#stats").inner_text()  # el progreso va en Ajustes
         if SHOTS:
             page.screenshot(path=f"{SHOTS}/progreso-{width}.png")
         if not mobile:
             activate("#catalog > summary")
-            page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('Importantes: 1 de 3 completas. En total, 7 de 9 con puntaje, 2 con análisis')")
+            page.wait_for_function("document.querySelector('#catalog-status').textContent.includes('2 de 9 a fondo.')")
             assert page.locator("#catalog [data-catalog=parar]").is_visible()
             assert page.locator("#catalog [data-catalog=corrido]").is_visible() and page.locator("#catalog [data-catalog=pausado]").is_hidden()
             if SHOTS:

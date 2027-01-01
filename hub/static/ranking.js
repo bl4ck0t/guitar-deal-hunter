@@ -67,9 +67,9 @@ function worth(l) {
 }
 
 // Upgradeables: buena base, te alcanza, y solo con otras pastillas (hub/mejoras.py leyó el aviso y sabe cuáles trae hoy) sube de liga.
-// Solo las que llegan a nivel 7 o más. Arriba las que terminan con más nivel en su última etapa; si empatan, manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el precio del aviso (MONEY). Lo que cuestan los upgrades no cuenta aquí: se ve al entrar;
+// Las que llegan a nivel 6 o más. Arriba las que terminan con más nivel en su última etapa; si empatan, manda cuánto sube (GAIN) y cómo queda frente a lo que se consigue normalmente por el precio del aviso (MONEY). Lo que cuestan los upgrades no cuenta aquí: se ve al entrar;
 // el puntaje final pesa la mitad y tu primer rol tiene ventaja (FIRST).
-const UP = { base: 7, queda: 7, gana: 1, cal: 7, score: 50 };
+const UP = { base: 6.5, queda: 6, gana: 1, cal: 5 };
 const SANE = 1.5; // mejoras que cuestan más que esto, frente al precio de la guitarra, llevan una advertencia en su ficha
 const GAIN = 3, MONEY = 6, FIRST = 10;
 const levelPoints = (n) => 45 * (n / 10) ** 1.5; // los mismos puntos que da el nivel en hub/scoring.py
@@ -106,10 +106,12 @@ function role(l) {
   return bridge !== "trémolo" && /^Para tu rol.*dropeado/i.test(l.ai?.level?.sirve || "") ? "dropeo" : "";
 }
 
+// Ninguna lista pide puntaje mínimo: se muestran todas y las flojas quedan al final (ver rankedRows).
+const FIT = 60;
 const TABS = {
-  para_mi: ["La más idónea para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => l.ai_score >= 60 && !BAD.includes(l.ai?.verdict)],
-  gangas: ["Las gangas", "Te sirven (60 puntos o más) y cuestan al menos 10% menos de lo que valen. Primero las comprobadas, de mayor a menor descuento.", (l) => l.ai_score >= 60 && discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
-  mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas llega a nivel 7 o más. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por el precio del aviso. El costo de los upgrades se ve al entrar a cada una.", (l) => l.ai_score >= UP.score && Boolean(upgrade(l))],
+  para_mi: ["La más idónea para mí", "De mayor a menor puntaje. Cuenta la calidad, lo que buscas y cómo la consigues.", (l) => !["sospechosa", "no_es_guitarra"].includes(l.ai?.verdict)],
+  gangas: ["Las gangas", "Cuestan al menos 10% menos de lo que valen. Primero las que más te sirven, de mayor a menor descuento; las de menos puntaje quedan al final.", (l) => discount(l) >= 0.10 - Number.EPSILON && discount(l) <= 0.50 && !BAD.includes(l.ai?.verdict)],
+  mejorables: ["Las upgradeables", "Buena base, te alcanza la plata, y solo con cambiarle las pastillas sube al menos un nivel. Se revisa en cada aviso qué trae hoy: si ya son buenas, no aparece. Primero las que terminan con más nivel en su máximo potencial; si empatan, las que más suben por el precio del aviso. Las de menos puntaje quedan al final. El costo de los upgrades se ve al entrar a cada una.", (l) => Boolean(upgrade(l))],
   hardware: ["Hardware", "Floyds y pastillas sueltos, primero los más nuevos. No llevan puntaje.", (l) => isHardware(l)],
   siete: ["Las de 7", "Guitarras de 7 cuerdas, de mayor a menor puntaje.", (l) => role(l) === "siete"],
   thrasher: ["Las thrasher", "6 cuerdas con Floyd o Edge, o de forma puntuda, hechas para metal.", (l) => role(l) === "thrasher"],
@@ -117,7 +119,7 @@ const TABS = {
   ocho: ["Las de 8", "Guitarras de 8 cuerdas o más.", (l) => role(l) === "ocho"],
   dropeo: ["Drop con puente fijo", "6 cuerdas de puente fijo que te sirven para tocar dropeado.", (l) => role(l) === "dropeo"],
   explorer: ["Explorer, RD y Destroyer", "Las de forma Explorer, RD o Destroyer.", (l) => role(l) === "explorer"],
-  calidad: ["Precio/calidad", "Te sirven (60 puntos o más) y traen más nivel de lo que se consigue normalmente por esa plata, sin pasarse de su precio justo. Primero la que más guitarra te da por peso.", (l) => l.ai_score >= 60 && (worth(l)?.edge ?? 0) >= WORTH_MIN],
+  calidad: ["Precio/calidad", "Traen más nivel de lo que se consigue normalmente por esa plata, sin pasarse de su precio justo. Primero la que más guitarra te da por peso; las de menos puntaje quedan al final.", (l) => (worth(l)?.edge ?? 0) >= WORTH_MIN],
   permuta: ["Aceptan permuta", "El vendedor acepta permuta. Primero las de Marketplace, donde el cambio se hace en persona; al final las de Mercado Libre, que pueden estar en otra región.", (l) => acceptsTrade(l) && l.ai?.verdict !== "sospechosa"],
   bajaron: ["↓ Bajaron", "Avisos cuyo precio bajó respecto a la última revisión. Primero las mayores rebajas.", (l) => lastDrop(l) > 0 && l.ai?.verdict !== "sospechosa"],
   nuevas: ["Nuevas", "Aparecieron en las últimas 24 horas.", isNew],
@@ -279,6 +281,12 @@ function tabCount(base, tab, group) {
   return count;
 }
 
+// Las que no llegan a FIT van después de todas las demás, de mayor a menor puntaje.
+function weakLast(a, b) {
+  const weak = (l) => Number((l.ai_score ?? -1) < FIT);
+  return weak(a) - weak(b) || (weak(a) && byScore(a, b));
+}
+
 function rankedRows(base, tab, filters, group) {
   if (filters.discarded) return base; // los descartados se miran aparte
   const rows = rowsInTab(base, tab, group);
@@ -288,12 +296,12 @@ function rankedRows(base, tab, filters, group) {
   }
   if (tab === "gangas") {
     const backed = (l) => (["ganga", "muy_buena"].includes(l.ai?.verdict) ? 0 : 1);
-    return rows.sort((a, b) => backed(a) - backed(b) || discount(b) - discount(a));
+    return rows.sort((a, b) => weakLast(a, b) || backed(a) - backed(b) || discount(b) - discount(a));
   }
   if (tab === "calidad" || tab === "mejorables") {
     const by = new Map(rows.map((l) => [l, (tab === "calidad" ? worth : upgrade)(l)]));
     const edge = new Map(rows.map((l) => [l, by.get(l).edge])), top = (l) => by.get(l).tope || 0; // upgradeables: arriba las que llegan más lejos
-    return rows.sort((a, b) => top(b) - top(a) || edge.get(b) - edge.get(a) || byScore(a, b));
+    return rows.sort((a, b) => weakLast(a, b) || top(b) - top(a) || edge.get(b) - edge.get(a) || byScore(a, b));
   }
   if (tab === "permuta") {
     const far = (l) => Number(l.source === "mercadolibre");

@@ -347,7 +347,7 @@ main {
   margin: 0 auto;
   padding: 28px clamp(16px, 3vw, 38px) 84px;
 }
-.page-heading { margin: 2px 0 22px; }
+.page-heading { margin: 0 0 18px; }
 #view-deals .page-heading { margin: 0 0 14px; }
 .deals-heading {
   display: flex;
@@ -407,9 +407,9 @@ main {
   opacity: 0.85;
 }
 .page-heading h1 {
-  margin: 5px 0 4px;
-  font-size: clamp(28px, 3.2vw, 36px);
-  line-height: 1.12;
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.3;
   letter-spacing: -0.04em;
   font-weight: 680;
   background: linear-gradient(180deg, #ffffff 0%, #c8d4eb 100%);
@@ -417,7 +417,7 @@ main {
   background-clip: text;
   color: transparent;
 }
-.page-heading p { margin: 4px 0 0; color: var(--muted); font-size: 14px; max-width: 720px; }
+.page-heading p { margin: 2px 0 0; color: var(--muted); font-size: 14px; max-width: 720px; }
 .section-title { margin: 8px 0 12px; font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
 .section-title .muted { font-weight: 450; font-size: 13px; margin-left: 6px; }
 
@@ -434,15 +434,14 @@ main {
 .claude-alert p { margin: 3px 0 0; color: var(--text-2); font-size: 13px; }
 
 /* ---------- Resumen en una línea ---------- */
-.stats { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.stats { display: flex; flex-wrap: wrap; gap: 2px 18px; margin-top: 2px; }
 .stat {
-  display: inline-block; padding: 6px 13px; border-radius: 999px;
-  background: var(--surface); border: 1px solid var(--line);
-  color: var(--text-2); font: 450 13px/1.45 var(--font);
+  padding: 0; border: 0; background: none;
+  color: var(--text-3); font: 450 13px/1.5 var(--font);
 }
-.stat b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
-button.stat { cursor: pointer; transition: border-color .15s, background .15s; }
-button.stat:hover, .stat.active { border-color: rgba(138, 180, 248, 0.5); background: rgba(24, 30, 48, 0.85); }
+.stat b { color: var(--text-2); font-weight: 650; font-variant-numeric: tabular-nums; }
+button.stat { cursor: pointer; }
+button.stat:hover, button.stat:hover b, .stat.active, .stat.active b { color: var(--accent); }
 
 /* ---------- Compositor cápsula espacial (Antigravity) ---------- */
 .ask { position: relative; z-index: 13; margin-bottom: 16px; }
@@ -616,7 +615,7 @@ button.stat:hover, .stat.active { border-color: rgba(138, 180, 248, 0.5); backgr
 .level-chip { flex: none; padding: 3px 9px; border-radius: 8px; background: rgba(138,180,248,.16); color: #b9d0ff; font-size: 11.5px; font-weight: 650; white-space: nowrap; }
 #catalog-status { margin: 0; padding: 6px 10px; max-width: 260px; font-size: 12px; line-height: 1.4; }
 .rank-more { flex: none; }
-.brand-picker { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.brand-picker { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: auto; }
 .brand-select {
   min-height: 34px;
   max-width: 240px;
@@ -651,7 +650,10 @@ button.stat:hover, .stat.active { border-color: rgba(138, 180, 248, 0.5); backgr
   transition: background .15s, border-color .15s;
 }
 .brand-clear:hover { background: rgba(255, 107, 123, 0.18); border-color: rgba(255, 107, 123, 0.45); color: #fff; }
-.rank-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
+/* Título de la lista a la izquierda y sus filtros de precio a la derecha */
+.list-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; margin: 0 0 12px; }
+.list-head .section-title { flex: 1 1 300px; min-width: 0; margin: 0; }
+.list-head .section-title .muted { display: block; margin: 2px 0 0; }
 /* Juicio del precio: un clic por cada uno que quieras ver */
 .price-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .price-chip, .price-clear { flex: none; padding: 5px 12px; border-radius: 999px; font: 600 12.5px/1.45 var(--font); cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
@@ -1685,11 +1687,10 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
     padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
     gap: 8px;
   }
-  .brand-sub, .composer:focus-within .composer-hint, .composer-left, .ai-pill, .tabs, #deals-sub { display: none; }
+  .brand-sub, .composer:focus-within .composer-hint, .composer-left, .ai-pill, .tabs { display: none; }
   .deals-heading { flex-wrap: nowrap; align-items: center; gap: 10px; }
-  .stats { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; }
-  .stats::-webkit-scrollbar { display: none; }
-  .stat { flex: none; }
+  button.stat { min-height: 32px; }
+  .stats { align-items: center; gap: 0 14px; }
   main { padding: 14px 14px calc(86px + env(safe-area-inset-bottom)); }
   .mobile-nav {
     display: grid;
@@ -1713,18 +1714,19 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
   .scroll-top { right: 14px; bottom: calc(74px + env(safe-area-inset-bottom)); }
   .modal-top-bar { top: calc(10px + env(safe-area-inset-top)); right: 10px; }
   .modal-nav .btn.sm { padding: 2px 7px; }
-  .page-heading h1 { font-size: 24px; }
-  .rank-bar { flex-direction: column; align-items: stretch; gap: 8px; }
+  .page-heading h1 { font-size: 22px; }
+  .rank-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .rank-tabs { grid-column: 1 / -1; }
   .rank-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 4px; }
   .rank-tabs::-webkit-scrollbar { display: none; }
   .rank-tabs button { flex: none; white-space: nowrap; }
   .rank-bar .rank-more { max-width: none; width: 100%; min-height: 44px; }
-  /* Marca y precios en una sola fila que se desliza */
-  .rank-line { gap: 6px; overflow-x: auto; scrollbar-width: none; margin-inline: -14px; padding-inline: 14px; justify-content: flex-start; }
-  .rank-line::-webkit-scrollbar { display: none; }
-  .brand-picker { order: -1; }
-  .brand-select { max-width: 165px; min-height: 40px; }
-  .price-chips { flex-wrap: nowrap; }
+  .brand-picker { margin: 0; }
+  .brand-select { width: 100%; max-width: none; min-height: 44px; }
+  .list-head { display: block; }
+  /* Los precios, en una sola fila que se desliza */
+  .price-chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 10px -14px 0; padding-inline: 14px; }
+  .price-chips::-webkit-scrollbar { display: none; }
   .price-chip, .price-clear { min-height: 40px; white-space: nowrap; }
   .price-chip:disabled { display: none; }
   .section-title .muted { display: block; margin: 2px 0 0; font-size: 12.5px; }
@@ -2027,9 +2029,17 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
 .win-frame .lb-bar { padding-top: 60px; }
 
 /* Progreso del análisis a fondo */
-.deep-progress { margin: 12px 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.deep-progress { margin: 10px 0 14px; }
 .deep-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 14px; }
 .deep-bar { display: flex; height: 8px; margin: 9px 0 8px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, .08); }
 .deep-bar i { transition: width .4s; background: var(--great); }
 .deep-bar i + i { background: var(--accent); opacity: .35; }
 #deep-detail { margin: 0; font-size: 12.5px; }
+
+/* En pantallas grandes todos los filtros van juntos, arriba; las mejores y el resto quedan seguidas */
+@media (min-width: 761px) {
+  #view-deals { display: flex; flex-direction: column; }
+  #view-deals > :is(.list-head, .podium-wrap) { order: 1; }
+  #view-deals > :is(.grid, .grid-more, .empty) { order: 2; }
+  #view-deals .podium-wrap { margin: 0 0 14px; }
+}

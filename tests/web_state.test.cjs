@@ -105,7 +105,7 @@ test("precio/calidad premia el nivel frente a lo normal a ese precio, sin copias
   const row = (id, price, niv, ai = {}, extra = {}) => ({ ...listing, id, price, ...extra, ai: { verdict: "buena", fair_price_clp: price * 1.1, level: { niv }, parts: { est: 8, niv: 1 }, ...ai } });
   const rows = [
     row("normal", 1000000, 6), row("buena", 1000000, 8), row("mejor", 600000, 8), row("top", 2600000, 10),
-    row("copia", 300000, 10, { price_basis: { otra_version: true } }), row("cara", 600000, 8, { verdict: "cara" }), row("sin identificar", 400000, 8, { model: "RG (modelo por confirmar)" }),
+    row("copia", 300000, 10, { price_basis: { otra_version: true } }), row("cara", 600000, 8, { verdict: "cara" }), row("conversable", 400000, 8, { verdict: "conversable", fair_price_clp: 350000 }), row("sin identificar", 400000, 8, { model: "RG (modelo por confirmar)" }),
     row("sospechosamente barata", 600000, 8, { fair_price_clp: 1500000 }), row("no te sirve", 600000, 8, {}, { ai_score: 45 }),
     row("maltratada", 1000000, 8, { parts: { est: 4 } }), row("abreviada", 650, 8), { ...trade, ai: { ...trade.ai, level: { niv: 10 } } }, listing,
   ];

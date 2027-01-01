@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -99,6 +100,7 @@ class MiSetupTests(unittest.TestCase):
         from hub import cambios, sync
         gid, other = self._two()
         before, mine = db.get_settings(), db.marks()
+        time.sleep(.05)  # el reloj de Windows avanza a saltos: en el mismo milisegundo no habría un cambio más nuevo
         self.client.post(f"/api/setup/{gid}/vender", json={"monto": 650000, "recibido": {"marca": "ESP", "modelo": "MH-417"}})
         phone, theirs = db.get_settings(), db.marks()
         db.update_settings({k: before[k] for k in ("my_guitars", "my_roles", "my_sales", "budget_max_clp")})  # así estaba el PC

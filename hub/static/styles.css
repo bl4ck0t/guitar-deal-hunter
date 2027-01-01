@@ -665,7 +665,7 @@ button.stat:hover, button.stat:hover b, .stat.active, .stat.active b { color: va
 .price-chip.on b { color: inherit; }
 .price-chip:disabled { opacity: .42; cursor: default; }
 .p-ganga { --c: var(--great); } .p-muy_buena { --c: var(--good); } .p-buena { --c: var(--ok); }
-.p-precio_justo { --c: var(--fair); } .p-cara { --c: var(--bad); } .p-sospechosa { --c: var(--warn); }
+.p-precio_justo, .p-conversable { --c: var(--fair); } .p-cara { --c: var(--bad); } .p-sospechosa { --c: var(--warn); }
 .price-clear { border: 0; background: none; color: var(--accent-2); }
 .price-clear:hover { color: #fff; }
 
@@ -892,7 +892,7 @@ button.stat:hover, button.stat:hover b, .stat.active, .stat.active b { color: va
 .v-ganga { color: #031510; background: var(--great); }
 .v-muy_buena { color: var(--great); background: rgba(60,228,184,.12); }
 .v-buena { color: var(--ok); background: rgba(166,218,124,.12); }
-.v-precio_justo { color: var(--fair); background: rgba(229,203,107,.12); }
+.v-precio_justo, .v-conversable { color: var(--fair); background: rgba(229,203,107,.12); }
 .v-cara { color: var(--bad); background: rgba(240,137,109,.12); }
 .v-sospechosa { color: #fff; background: var(--warn); }
 .v-sin_datos, .v-no_es_guitarra { color: var(--muted); background: rgba(255,255,255,.06); }
@@ -2033,7 +2033,6 @@ button.price-abbr:hover { background: rgba(251, 191, 36, 0.24); }
 .deep-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; font-size: 14px; }
 .deep-bar { display: flex; height: 8px; margin: 9px 0 8px; border-radius: 99px; overflow: hidden; background: rgba(255, 255, 255, .08); }
 .deep-bar i { transition: width .4s; background: var(--great); }
-.deep-bar i + i { background: var(--accent); opacity: .35; }
 #deep-detail { margin: 0; font-size: 12.5px; }
 
 /* En pantallas grandes todos los filtros van juntos, arriba; las mejores y el resto quedan seguidas */

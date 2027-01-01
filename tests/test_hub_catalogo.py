@@ -17,7 +17,9 @@ class CatalogTest(unittest.TestCase):
     def test_heavy_uses_one_model_for_every_agent_and_only_while_it_runs(self):
         cfg = {"llm_provider": "smart", "chatgpt_enabled": True}
         with ranker.heavy("opus", "2026-01-01"):
-            self.assertEqual({tuple(ranker._steps(t, cfg)) for t in ranker.PLAN}, {(("claude", "claude-opus-5-6"),)})
+            self.assertEqual({tuple(ranker._steps(t, cfg)) for t in ranker.PLAN if t != "research"}, {(("claude", "claude-opus-5-6"),)})
+            self.assertEqual([p for p, _ in ranker._steps("research", cfg)][-1:] + [m for _, m in ranker._steps("research", cfg)][-1:], ["claude", "haiku"])  # solo copia datos de internet: va con los baratos
+            self.assertNotIn(("claude", "claude-opus-5-6"), ranker._steps("research", cfg))
             mine = {"at": "2026-02", "por": "Claude · Opus 5.6"}
             self.assertEqual([ranker.outdated(x) for x in (mine, {**mine, "at": "2025"}, {**mine, "por": "ChatGPT · gpt-6.3-astra"})], [False, True, True])
         with ranker.heavy(None, "x"):  # light: cada agente con el suyo
@@ -132,6 +134,23 @@ class CatalogTest(unittest.TestCase):
         self.assertFalse(catalogo.resume_due())
         catalogo.stop()
         self.assertEqual(self.saved["estado"], "detenido")
+
+    def test_only_mid_range_and_up_is_studied_and_not_paid_twice(self):
+        row = lambda i, niv, **k: {"id": i, "ai_score": 20, "ai": {"parts": {"niv": niv}}, **k}
+        rows = [row("rg320", 4.0), row("gio", 3.0), row("gio_favorita", 3.0, favorite=1), {**row("gio_arriba", 3.0), "ai_score": 70}, {"id": "sin_puntaje", "ai": None}]
+        rows[0]["ai"]["level"] = {"niv": 4.5}
+        self.assertEqual([l["id"] for l in rows if catalogo._worth(l)], ["rg320", "gio_favorita", "gio_arriba", "sin_puntaje"])
+        self.assertFalse(catalogo._worth({"ai": {"parts": {"niv": 6}, "level": {"niv": 3}}}))  # manda la vara única, no la primera impresión
+        scored = {}
+        for mode in ("opus", "light"):
+            catalogo._tried.clear()
+            go = Mock(side_effect=lambda _log, ids: scored.update({mode: ids}) or {"ranked": len(ids)})
+            catalogo._score(Mock(), rows, 9, mode, "z", {"puntuadas": 0}, Mock(rank_pending=go))
+        self.assertEqual((scored["opus"], len(scored["light"])), (["gio", "sin_puntaje"], 5))
+        looked = []
+        with patch.object(db, "get_listing", lambda i: None):
+            catalogo._study(Mock(), rows[:2], "opus", "z", {"a_fondo": 0}, Mock(verify_listings=lambda _l, part, lean: looked.extend(l["id"] for l in part)), Mock(guarded=lambda fn, *_: fn))
+        self.assertEqual(looked, ["rg320"])
 
     def test_running_out_of_quota_is_not_a_failed_try(self):
         for quota, tries in ((("x", 1), 0), (None, 1)):

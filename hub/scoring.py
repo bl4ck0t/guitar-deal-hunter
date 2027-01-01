@@ -15,9 +15,10 @@ GUESS_ERROR = .15
 PRICE_MAX = 5.0  # «Mejores para mí» es calidad y gusto: un precio normal solo desempata (las gangas tienen su pestaña)…
 OVERPRICED, OVERPRICED_MAX = 40, 20  # …pero uno inflado sí resta: 4 puntos por cada 10% sobre el precio justo, hasta 20,
 NOT_GREAT = 15  # y otros 15 si no es buenísima: con precio alto solo esas se quedan arriba
+HAGGLE_PRICE, HAGGLE = 600_000, 60_000  # en una barata, pedir un poco de más se conversa: hasta ese precio y ese sobreprecio es «Conversable» y no resta
 AVOIDED = 20  # vendedor que prefieres evitar
 SPECTACULAR = 9  # nivel de una guitarra buenísima
-PRICED = ("ganga", "muy_buena", "buena", "precio_justo", "cara")
+PRICED = ("ganga", "muy_buena", "buena", "precio_justo", "conversable", "cara")
 MAX_BY_VERDICT = {"sin_datos": (45, "Falta saber qué guitarra es"), "sospechosa": (24, "Aviso sospechoso"), "no_es_guitarra": (10, "No es una guitarra eléctrica")}
 # La comparación entre finalistas suma o resta poco y a la vista: así el número de la tarjeta es siempre el orden de la lista.
 DECIDED = {"ver": ("Recomendada al compararla con las demás", 4), "pasar": ("Otra finalista la supera", -6)}
@@ -57,6 +58,8 @@ def price_verdict(verdict: str, price: int | None, fair: int | None, sure: bool 
 
     Sin ventas que lo respalden, el valor lo estimó la IA y suele errar en 15% o más: solo se llama bueno o caro lo que se aleja más que eso.
     """
+    if verdict == "conversable":  # lo decide `apply` cada vez, con el precio de hoy
+        verdict = "precio_justo"
     if verdict not in PRICED or not fair or not price:
         return verdict
     if price < FAKE_PRICE:
@@ -125,6 +128,8 @@ def apply(
         extra.append(["Tu nota", p["nota"]])
     extra += deal.rows(ai.get("trato"), price, settings)
     verdict = "buena" if too_cheap and given in PRICED else price_verdict(given, price, fair, not unsure)
+    if verdict == "cara" and not fair_override and real and fair and real <= HAGGLE_PRICE and real - fair <= HAGGLE:  # las importadas de tienda no se regatean
+        verdict = "conversable"
     if verdict == "cara" and real and fair and real > fair:
         extra.append([f"Pide {round(100 * (real / fair - 1))}% más de lo que vale", -min(OVERPRICED_MAX, OVERPRICED * (real / fair - 1))])
         if p["niv"] < SPECTACULAR:

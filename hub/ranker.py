@@ -1101,7 +1101,9 @@ PLAN = {
     **dict.fromkeys(("tasar", "mejoras", "potencial"), ("astra", "opus")),
     "vara": ("astra", "opus"),  # juzga cada modelo una sola vez: el que mejor conoce los catálogos
 }
-# Catálogo pesado: mientras corre, todos los agentes usan este único modelo, pensando al máximo. Un solo proveedor, para que quede parejo.
+# Catálogo pesado: mientras corre, todos los agentes que juzgan usan este único modelo, pensando al máximo. Un solo proveedor, para que quede parejo.
+# El investigador solo copia especificaciones de internet y era el mayor gasto: sigue con el barato de siempre.
+LOOKUP = ("research",)
 SIGNS = {"opus": "Opus 5.6", "astra": "astra"}  # cómo firma cada uno lo que hace
 HEAVY = {"opus": ("claude", "claude-opus-5-6"), "astra": ("gpt", "astra")}
 NAMES = {"claude-opus-5-6": "Opus 5.6"}
@@ -1153,13 +1155,13 @@ def _steps(task: str, cfg: dict, only: tuple[str, ...] = ()) -> list[tuple[str, 
     """Quién atiende, en orden: [(proveedor, modelo)]."""
     if task == "ping":  # «Probar Google»
         return [("gemini", "")]
-    if only_one := _heavy.get("step"):
+    if (only_one := _heavy.get("step")) and task not in LOOKUP:
         return [only_one]
     gpt, claude = PLAN.get(task, ("sol", "sonnet"))
     steps = [("gemini", "")]
     if cfg.get("llm_provider") == "smart" and cfg.get("chatgpt_enabled") is True:
         steps.insert(1 if _codex_low() else 0, ("gpt", gpt))
-    if cfg.get("claude_enabled") is True:
+    if cfg.get("claude_enabled") is True or (_heavy.get("step") or ("",))[0] == "claude":  # en el pesado de Claude, su barato es el último recurso: si no, se trabaría sin ChatGPT
         steps.append(("claude", claude))
     return [s for s in steps if not only or s[0] in only]
 
@@ -1223,7 +1225,7 @@ def _call(stdin: str, *, model: str, system: str, schema: dict | None = None, im
                 on_text(remote["result"])
             return remote
 
-    if _heavy.get("step"):
+    if _heavy.get("step") and task not in LOOKUP:
         effort, thinking, timeout = "high", True, max(timeout, 900)
     cfg = {} if config.IS_CLOUD else _router_settings()
     smart = cfg.get("llm_provider") == "smart"

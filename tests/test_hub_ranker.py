@@ -241,6 +241,22 @@ class PriceVerdictTest(unittest.TestCase):
                          ["buena", "buena", "precio_justo", "precio_justo", "cara"], "con un valor solo estimado, una diferencia chica no dice nada")
 
 
+class HaggleTest(unittest.TestCase):
+    def test_a_cheap_one_slightly_over_is_negotiable_but_not_an_expensive_one(self):
+        from hub import scoring
+        def rate(price, base, verdict="precio_justo", **k):
+            ai = {"parts": {"cal": 6, "niv": 5, "est": 8, "base": base, "riesgo": 0, "nota": 0, "tope": None}, "verdict": verdict, "verified": 1, "brand": "Ibanez", "model": "RG350", "price_basis": {"certeza": "alta"}}
+            return scoring.apply(ai, price, {}, **k)
+        near = rate(360_000, 300_000)
+        self.assertEqual((near["verdict"], near["breakdown"]["extra"]), ("conversable", []))
+        for price, base in ((370_000, 300_000), (660_000, 600_000)):  # se pasa de $60.000, o ya no es barata
+            self.assertEqual(rate(price, base)["verdict"], "cara")
+        self.assertGreater(near["score"], rate(370_000, 300_000)["score"] + 15)
+        self.assertEqual(rate(360_000, 300_000, fair_override=300_000)["verdict"], "cara")
+        # Se decide de nuevo con cada precio.
+        self.assertEqual([rate(p, 300_000, "conversable")["verdict"] for p in (200_000, 300_000, 450_000)], ["ganga", "buena", "cara"])
+
+
 class ModelKeyTest(unittest.TestCase):
     def test_same_model_written_differently(self):
         from hub.scoring import model_key as k

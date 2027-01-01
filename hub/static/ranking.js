@@ -1,7 +1,7 @@
 // Reglas del radar. Las consultas, la interfaz y el almacenamiento viven fuera de este módulo.
 const realPrice = (l) => l.price >= 10000; // menos que eso es precio de relleno o abreviado (650 = 650 mil)
 // Con un precio de relleno o abreviado no hay nada que juzgar: «650» no es un buen precio, falta confirmarlo.
-const priceVerdict = (l) => (l.price > 0 && !realPrice(l) && ["ganga", "muy_buena", "buena", "precio_justo", "cara"].includes(l.ai?.verdict) ? "" : l.ai?.verdict || "");
+const priceVerdict = (l) => (l.price > 0 && !realPrice(l) && ["ganga", "muy_buena", "buena", "precio_justo", "conversable", "cara"].includes(l.ai?.verdict) ? "" : l.ai?.verdict || "");
 const lastDrop = (l) => {
   if (!realPrice(l) || l.source === "permuta") return 0;
   const h = (l.price_history || []).filter((x) => x.price >= 10000);
@@ -61,7 +61,7 @@ function reliable(l) {
 }
 function worth(l) {
   const p = reliable(l);
-  if (!p) return null;
+  if (!p || l.ai.verdict === "conversable") return null; // aquí van solo las que ya están a su precio o menos
   const usual = usualLevel(l.price);
   return { level: p.niv, usual, edge: p.niv - usual + ((p.est ?? 8) - 8) * 0.3 - (p.riesgo || 0) * 0.15 };
 }

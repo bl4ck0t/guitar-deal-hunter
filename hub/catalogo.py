@@ -2,7 +2,8 @@
 
 Light: cada agente con su modelo de siempre. Pesado: todos con el mejor (Opus 5.6 o Astra), pensando al máximo y sin mezclar proveedores.
 El pesado hace primero las importantes (tus favoritas y las de 60 puntos o más) completas: puntaje, nivel, precios, upgrades, fotos y análisis escrito.
-El resto va después de a poco, en tandas chicas con descanso entre una y otra, de la mejor a la peor.
+El resto va después de a poco, en tandas chicas con descanso entre una y otra, de la mejor a la peor, y solo desde la gama media (MIN_LEVEL):
+bajo eso queda el puntaje. Una guitarra de entrada cuesta lo mismo de analizar que una buena, y no se compraría.
 Al terminar queda atento: de ahí en adelante solo analiza a fondo los avisos nuevos. Lo que ya pasó por aquí lleva un sello (`fondo`) y no se repite.
 Cada avance queda guardado en el aviso: si se corta la app o se acaba la cuota, sigue solo desde donde quedó. Trabaja por turnos para no frenar las búsquedas.
 """
@@ -20,6 +21,7 @@ MODES = {"light": "Catálogo light", "opus": "Catálogo pesado · Opus 5.6", "as
 TURN = 20 * 60  # después de esto deja pasar a las búsquedas que toquen y retoma
 GROUP = 8
 TOP = 60  # desde este puntaje es importante
+MIN_LEVEL = 4  # gama mínima para el análisis a fondo: la de una Ibanez RG320 (ver la escala en vara.py)
 SOME, REST = 40, 3600  # cada tanda del resto: cuántas puntúa, y cuánto descansa después
 RESTING = "Terminó una tanda; las que faltan van de a poco."
 WATCH = 600  # ya terminado, cada cuánto mira si llegaron avisos nuevos
@@ -75,9 +77,9 @@ def status() -> dict:
     if not s.get("modo"):
         return {"modo": None}
     rows, since, mode = _rows(), s["desde"], s["modo"]
-    top = [l for l in rows if _important(l)]
+    top, goal = [l for l in rows if _important(l)], [l for l in rows if _worth(l) or _deep(l, since, mode)]
     hour = datetime.fromtimestamp(time.time() - 3600, timezone.utc).isoformat(timespec="seconds")
-    return {**s, "atento": _watching(s), "ultima_hora": sum(_deep(l, since, mode) and l["ai"]["at"] >= hour for l in rows), "nombre": MODES[mode], "importantes_total": len(top), "importantes_listas": sum(_deep(l, since, mode) for l in top), "total": len(rows), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
+    return {**s, "atento": _watching(s), "ultima_hora": sum(_deep(l, since, mode) and l["ai"]["at"] >= hour for l in rows), "nombre": MODES[mode], "importantes_total": len(top), "importantes_listas": sum(_deep(l, since, mode) for l in top), "total": len(rows), "meta": len(goal), "puntuadas": sum(_scored(l, since, mode) for l in rows), "a_fondo": sum(_deep(l, since, mode) for l in rows)}
 
 
 def begin(mode: str) -> None:
@@ -109,7 +111,7 @@ def _watching(s: dict) -> bool:
 
 def _new(s: dict) -> list[dict]:
     """Avisos llegados después de terminar y que aún no se analizan a fondo."""
-    return [l for l in _rows() if l["first_seen"] >= s["termino"] and _tried[f"fondo:{l['id']}"] < 2 and not _deep(l, s["desde"], s["modo"])]
+    return [l for l in _rows() if l["first_seen"] >= s["termino"] and _tried[f"fondo:{l['id']}"] < 2 and _worth(l) and not _deep(l, s["desde"], s["modo"])]
 
 
 def resume_due() -> bool:
@@ -184,6 +186,16 @@ def _important(l: dict) -> bool:
     return bool(l.get("favorite") or l.get("stage")) or (l.get("ai_score") or 0) >= TOP
 
 
+def _level(l: dict) -> float | None:
+    ai = l.get("ai") or {}
+    return (ai.get("level") or {}).get("niv", (ai.get("parts") or {}).get("niv"))
+
+
+def _worth(l: dict) -> bool:
+    """¿Merece el análisis a fondo? Las importantes y las de gama media para arriba. Sin nivel aún no se descarta: primero se puntúa."""
+    return _important(l) or (n := _level(l)) is None or n >= MIN_LEVEL
+
+
 @contextmanager
 def _unless_quota(mode: str, keys: list[str]):
     """Si se cortó porque se acabó la cuota, no cuenta como intento: esas guitarras no tienen la culpa."""
@@ -196,8 +208,10 @@ def _unless_quota(mode: str, keys: list[str]):
 
 
 def _score(log, rows: list[dict], size: int, mode: str, since: str, done: dict, jobs) -> bool:
-    """Lo ya evaluado con sus fotos no vuelve al filtro por texto: en el pesado se rehace entero al analizarlo a fondo."""
-    left = [l for l in rows if not _scored(l, since, mode) and _tried[l["id"]] < 2 and not (l.get("ai") or {}).get("verified")]
+    """Lo ya evaluado con sus fotos no vuelve al filtro por texto: en el pesado se rehace entero al analizarlo a fondo.
+    Tampoco lo que ya se sabe que va a fondo: ahí recibe su puntaje, y hacerlo antes por texto era pagarlo dos veces."""
+    left = [l for l in rows if not _scored(l, since, mode) and _tried[l["id"]] < 2 and not (l.get("ai") or {}).get("verified")
+            and (mode == "light" or _level(l) is None or not _worth(l))]
     if not (part := left[:size]):
         return False
     log(f"{MODES[mode]}: puntuando {len(part)} de {len(left)} que faltan…")
@@ -216,6 +230,7 @@ def _models(log, limit: int) -> int:
 def _study(log, rows: list[dict], mode: str, since: str, done: dict, jobs, equipo, final: bool = False) -> bool:
     """Ficha, fotos y análisis escrito de las siguientes. Los textos que quedaron atrás por un cambio de precio se reescriben una sola vez, al final:
     hacerlo sobre la marcha los escribía de nuevo cada vez que se movía un precio."""
+    rows = [l for l in rows if _worth(l) or _deep(l, since, mode)]
     left = [l for l in rows if _tried[f"fondo:{l['id']}"] < 2]
     todo = [l for l in left if not _deep(l, since, mode)][:GROUP]
     if not todo and final:

@@ -12,7 +12,7 @@ const img = (u) => (u ? `/img?u=${encodeURIComponent(u)}` : "");
 
 const VERDICT = {
   ganga: "Ganga", muy_buena: "Muy buen precio", buena: "Buen precio", precio_justo: "Precio justo",
-  cara: "Precio alto", sospechosa: "Sospechosa", sin_datos: "Faltan datos", no_es_guitarra: "No es guitarra",
+  conversable: "Conversable", cara: "Precio alto", sospechosa: "Sospechosa", sin_datos: "Faltan datos", no_es_guitarra: "No es guitarra",
 };
 const STAGE = { interesa: "Me interesa", contactado: "Contactado", negociando: "Negociando", visita: "Visita agendada", comprada: "Comprada" };
 const SRC = {
@@ -402,7 +402,8 @@ function unseenChip(l) {
 
 function verdictChip(l) {
   const v = priceVerdict(l);
-  return v ? `<span class="verdict v-${esc(v)}">${esc(VERDICT[v] || v)}</span>` : "";
+  const less = v === "conversable" ? l.price - l.ai.fair_price_clp : 0; // cuánto tendría que bajar para quedar en su precio justo
+  return v ? `<span class="verdict v-${esc(v)}"${less > 0 ? ` title="Pide ${clp(less)} más de lo que vale. En una guitarra de este precio eso se conversa."` : ""}>${esc(VERDICT[v] || v)}${less > 0 ? ` · bájale ${mil(less)}` : ""}</span>` : "";
 }
 
 const sure = (ai) => ["alta", "media"].includes(ai?.price_basis?.certeza); // hay precios reales que respaldan el precio justo
@@ -640,7 +641,7 @@ function brandRows(rows = state.listings) {
 }
 
 // Juicio del precio: se pueden marcar varios. El número es cuántas hay en la pestaña, con los demás filtros puestos.
-const PRICE_KEYS = ["ganga", "muy_buena", "buena", "precio_justo", "cara", "sospechosa", "sin_datos"];
+const PRICE_KEYS = ["ganga", "muy_buena", "buena", "precio_justo", "conversable", "cara", "sospechosa", "sin_datos"];
 const pricesOn = () => new Set((state.filters.verdict || "").split(",").filter(Boolean));
 function renderPriceChips() {
   const box = $("#price-chips"), on = pricesOn();
@@ -2382,22 +2383,21 @@ async function pollJob() {
 
 // Catálogo completo: el pesado puede tomar días y sigue solo cuando vuelve la cuota.
 const num = (n) => Number(n || 0).toLocaleString("es-CL");
-// La barra: lo claro ya tiene fotos y análisis escrito; lo tenue, solo puntaje.
+// La barra: cuántas de gama media para arriba ya tienen fotos y análisis escrito.
 function paintDeep(s) {
   const heavy = s.modo && s.modo !== "light", show = Boolean(heavy && s.estado !== "listo");
   $("#deep-progress").classList.toggle("hidden", !show);
   if (state.cloud) $("#deep-panel").classList.toggle("hidden", !show); // en el celular el panel solo trae esta barra
   if (!show) return;
-  const pct = (n) => (s.total ? (100 * n) / s.total : 0), deep = pct(s.a_fondo);
+  const goal = s.meta ?? s.total, deep = goal ? (100 * s.a_fondo) / goal : 0; // la meta son las de gama media para arriba
   const shown = deep.toLocaleString("es-CL", { maximumFractionDigits: deep < 10 ? 1 : 0 });
-  $("#deep-title").textContent = `Análisis a fondo: ${num(s.a_fondo)} de ${num(s.total)} (${shown}%)`;
+  $("#deep-title").textContent = `Análisis a fondo: ${num(s.a_fondo)} de ${num(goal)} (${shown}%)`;
   const back = s.vuelve * 1000 > Date.now() ? new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   $("#deep-state").textContent = s.estado === "detenido" ? "Detenido" : back ? `${/cuota/i.test(s.motivo) ? "Sin cuota por ahora" : "Descansando"} · sigue ${back}` : state.cloud ? "Avanza cuando la app del PC está abierta" : s.espera ? `Espera que termine: ${s.espera}` : s.estado === "andando" ? "En curso" : "Sigue en un momento";
-  const bar = $("#deep-bar"), [done, scored] = bar.children;
+  const bar = $("#deep-bar");
   bar.setAttribute("aria-valuenow", Math.round(deep));
-  done.style.width = `${deep}%`;
-  scored.style.width = `${Math.max(0, pct(s.puntuadas) - deep)}%`;
-  $("#deep-detail").textContent = `Importantes: ${num(s.importantes_listas)} de ${num(s.importantes_total)} · Con puntaje nuevo: ${num(s.puntuadas)}${s.ultima_hora ? ` · En la última hora: ${num(s.ultima_hora)} a fondo` : ""}`;
+  bar.children[0].style.width = `${deep}%`;
+  $("#deep-detail").textContent = `Importantes: ${num(s.importantes_listas)} de ${num(s.importantes_total)} · Con puntaje nuevo: ${num(s.puntuadas)} de ${num(s.total)}${s.ultima_hora ? ` · En la última hora: ${num(s.ultima_hora)} a fondo` : ""}`;
 }
 const refreshDeep = () => api("/api/catalog").then(paintDeep).catch(() => {}); // sin conexión se queda lo último
 
@@ -2407,7 +2407,7 @@ async function loadCatalog() {
   const live = ["andando", "pausa"].includes(s.estado);
   const back = s.vuelve ? ` Sigue solo el ${new Date(s.vuelve * 1000).toLocaleString("es-CL", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}.` : "";
   $("#catalog-status").textContent = !s.modo ? "Vuelve a analizar todas las guitarras."
-    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? `${num(s.puntuadas)} de ${num(s.total)} con puntaje.` : `${num(s.a_fondo)} de ${num(s.total)} a fondo.`} ${s.motivo || ""}${back}${s.atento && s.estado !== "detenido" ? " Ahora solo analiza a fondo las nuevas." : ""}`;
+    : `${s.nombre}: ${{ andando: "en marcha", pausa: "en pausa", detenido: "detenido", listo: "terminado" }[s.estado]}. ${s.modo === "light" ? `${num(s.puntuadas)} de ${num(s.total)} con puntaje.` : `${num(s.a_fondo)} de ${num(s.meta ?? s.total)} a fondo.`} ${s.motivo || ""}${back}${s.atento && s.estado !== "detenido" ? " Ahora solo analiza a fondo las nuevas." : ""}`;
   $("#catalog-more").classList.toggle("hidden", $("#deep-progress").classList.contains("hidden"));
   $("#catalog [data-catalog=parar]").classList.toggle("hidden", !live && !(s.atento && s.estado === "listo"));
   const heavy = live && s.modo !== "light";
@@ -2416,8 +2416,8 @@ async function loadCatalog() {
 }
 const CATALOG_ASK = {
   light: "Vuelve a puntuar todas las guitarras con los modelos de siempre. ¿Partir?",
-  opus: "Analiza con Opus 5.6: primero las importantes completas, después el resto de a poco. Usa mucha cuota de tu plan de Claude y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
-  astra: "Analiza con Astra: primero las importantes completas, después el resto de a poco. Usa mucha cuota de tu plan de ChatGPT y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+  opus: "Analiza con Opus 5.6: primero las importantes completas, después de a poco el resto desde gama media (nivel 4, como una Ibanez RG320). Usa mucha cuota de tu plan de Claude y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
+  astra: "Analiza con Astra: primero las importantes completas, después de a poco el resto desde gama media (nivel 4, como una Ibanez RG320). Usa mucha cuota de tu plan de ChatGPT y puede tomar varios días; sigue solo cuando se renueva. ¿Partir?",
 };
 
 async function startJob(path, body = {}) {
